@@ -1,6 +1,17 @@
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class BootstrapRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(default="supreme-governor", min_length=1)
+
+
+class ActorCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1)
+    actor_type: str = Field(min_length=1)
+
+
 class ProjectCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1)
@@ -12,6 +23,12 @@ class AgentCreate(BaseModel):
     name: str = Field(min_length=1)
     kind: str = Field(pattern="^(human|agent|system)$")
     role: str = Field(min_length=1)
+
+
+class ProjectMemberCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    actor_id: str = Field(min_length=1)
+    project_role: str = Field(min_length=1)
 
 
 class WorkerCreate(BaseModel):
@@ -32,11 +49,22 @@ class TaskCreate(BaseModel):
     project_id: str = Field(min_length=1)
     title: str = Field(min_length=1)
     goal: str = Field(min_length=1)
-    priority: str = Field(default="P2")
-    difficulty: str = Field(default="D2")
+    priority: str = "P2"
+    difficulty: str = "D2"
     acceptance_criteria: list[str] = Field(default_factory=list)
     constraints: list[str] = Field(default_factory=list)
-    created_by: str = Field(min_length=1)
+    created_by: str | None = None
+
+
+class TaskPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision_no: int = Field(ge=1)
+    title: str | None = Field(default=None, min_length=1)
+    goal: str | None = Field(default=None, min_length=1)
+    priority: str | None = None
+    difficulty: str | None = None
+    acceptance_criteria: list[str] | None = None
+    constraints: list[str] | None = None
 
 
 class RevisionCreate(BaseModel):
@@ -46,7 +74,7 @@ class RevisionCreate(BaseModel):
     goal: str = Field(min_length=1)
     acceptance_criteria: list[str] = Field(default_factory=list)
     constraints: list[str] = Field(default_factory=list)
-    created_by: str = Field(min_length=1)
+    created_by: str | None = None
 
 
 class TransitionRequest(BaseModel):
@@ -55,14 +83,12 @@ class TransitionRequest(BaseModel):
     expected_lifecycle_status: str = Field(min_length=1)
     expected_version: int = Field(ge=1)
     payload: dict = Field(default_factory=dict)
-    actor_id: str | None = None
 
 
 class AttemptCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision_id: str = Field(min_length=1)
     worker_id: str = Field(min_length=1)
-    agent_id: str = Field(min_length=1)
     lease_id: str | None = None
 
 
@@ -71,4 +97,3 @@ class AttemptTransition(BaseModel):
     expected_status: str = Field(min_length=1)
     status: str = Field(min_length=1)
     evidence: dict = Field(default_factory=dict)
-    actor_id: str | None = None

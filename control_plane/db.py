@@ -24,6 +24,8 @@ class Database:
             @event.listens_for(self.engine, "connect")
             def _sqlite_pragmas(connection, _record):
                 cursor = connection.cursor()
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA synchronous=NORMAL")
                 cursor.execute("PRAGMA foreign_keys=ON")
                 cursor.execute("PRAGMA busy_timeout=5000")
                 cursor.close()

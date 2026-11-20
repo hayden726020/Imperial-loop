@@ -20,3 +20,6 @@ class SyncASGIClient:
 
     def post(self, path: str, **kwargs):
         return self.request("POST", path, **kwargs)
+
+    def patch(self, path: str, **kwargs):
+        return self.request("PATCH", path, **kwargs)

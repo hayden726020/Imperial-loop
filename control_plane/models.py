@@ -26,9 +26,26 @@ class AgentIdentity(Base):
     kind: Mapped[str] = mapped_column(String, nullable=False)
     role: Mapped[str] = mapped_column(String, nullable=False)
     status: Mapped[str] = mapped_column(String, default="active", nullable=False)
+    actor_type: Mapped[str] = mapped_column(
+        String, default="agent_service", nullable=False
+    )
+    token_hash: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
     updated_at: Mapped[str] = mapped_column(String, nullable=False)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+ActorIdentity = AgentIdentity
+
+
+class ProjectMembership(Base):
+    __tablename__ = "project_memberships"
+
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), primary_key=True)
+    actor_id: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), primary_key=True)
+    project_role: Mapped[str] = mapped_column(String, nullable=False)
+    granted_by: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
 
 
 class Worker(Base):
@@ -71,7 +88,11 @@ class Task(Base):
     execution_status: Mapped[str] = mapped_column(String, default="pending", nullable=False)
     test_status: Mapped[str] = mapped_column(String, default="pending", nullable=False)
     merge_status: Mapped[str] = mapped_column(String, default="not_applicable", nullable=False)
+    build_status: Mapped[str] = mapped_column(String, default="not_applicable", nullable=False)
     release_status: Mapped[str] = mapped_column(String, default="not_applicable", nullable=False)
+    acceptance_status: Mapped[str] = mapped_column(String, default="pending", nullable=False)
+    created_by: Mapped[str | None] = mapped_column(String, nullable=True)
+    owner_actor_id: Mapped[str | None] = mapped_column(String, nullable=True)
     current_revision_id: Mapped[str | None] = mapped_column(String, nullable=True)
     current_revision_no: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
@@ -139,6 +160,7 @@ class AuditEvent(Base):
     action: Mapped[str] = mapped_column(String, nullable=False)
     object_type: Mapped[str] = mapped_column(String, nullable=False)
     object_id: Mapped[str] = mapped_column(String, nullable=False)
+    project_id: Mapped[str | None] = mapped_column(String, nullable=True)
     payload: Mapped[dict] = mapped_column("payload_json", JSON, default=dict, nullable=False)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
 

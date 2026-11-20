@@ -13,22 +13,23 @@ from tests.stage1 import test_ledger, test_restart
 from tests.stage1.asgi_client import SyncASGIClient
 
 TESTS = [
-    ("P1-A", test_ledger.test_p1_a_project_agent_task_are_readable),
-    ("P1-B", test_ledger.test_p1_b_stable_task_id_and_idempotent_create),
-    ("P1-C", test_ledger.test_p1_c_revision_optimistic_version_protection),
-    ("P1-D", test_restart.test_p1_d_restart_keeps_task_and_events),
-    ("P1-E", test_ledger.test_p1_e_worker_heartbeat_is_idempotent),
-    ("P1-F", test_ledger.test_p1_f_execution_attempt_and_status_preconditions),
-    ("P1-G", test_ledger.test_p1_g_execution_test_merge_release_are_distinct),
-    ("P1-H", test_ledger.test_p1_h_idempotency_and_state_conflicts),
-    ("P1-I", test_ledger.test_p1_i_read_contract_for_future_gui),
-    ("P1-J", test_ledger.test_p1_j_migration_replay_and_health),
+    ("TEST-01", test_ledger.test_test_01_task_creation_and_sqlite_persistence),
+    ("TEST-02", test_ledger.test_test_02_task_version_increment_and_history),
+    ("TEST-03", test_ledger.test_test_03_stale_and_concurrent_revision_protection),
+    ("TEST-04", test_ledger.test_test_04_idempotency),
+    ("TEST-05", test_ledger.test_test_05_authentication_rbac_and_project_isolation),
+    ("TEST-06", test_ledger.test_test_06_six_state_lifecycle_and_illegal_transitions),
+    ("TEST-07", test_restart.test_test_07_restart_persists_task_revision_event_audit),
+    ("TEST-08", test_ledger.test_test_08_event_and_audit_consistency),
+    ("TEST-09", test_ledger.test_test_09_errors_and_not_found),
 ]
 
 
 def run_one(name: str, function) -> None:
     parameters = inspect.signature(function).parameters
-    with tempfile.TemporaryDirectory(prefix="imperial-stage1-") as directory:
+    with tempfile.TemporaryDirectory(
+        prefix="imperial-stage1-", ignore_cleanup_errors=True
+    ) as directory:
         db_url = f"sqlite:///{(Path(directory) / 'ledger.db').as_posix()}"
         app = create_app(db_url)
         try:

@@ -21,13 +21,15 @@
 第一批已实现持久化账本与服务契约，不包含完整阶段 2 闭环：
 
 - [阶段 1 子 PRD](docs/stage1/01-sub-prd-control-plane.md)
+- [中央任务账本 V0.1 子 PRD](docs/stage1/06-sub-prd-ledger-v01.md)
 - [控制面架构](docs/stage1/02-architecture.md)
 - [API 契约](docs/stage1/03-api-contract.md)
 - [任务计划与 P1 映射](docs/stage1/04-stage1-task-plan.md)
 - [DSH 扩展接口探测](docs/stage1/05-dsh-interface-probe.md)
 - [第一批交付与验证记录](docs/reports/stage1-batch1-report.md)
+- [P0 中央任务账本 V0.1 交付与验证记录](docs/reports/stage1-p0-report.md)
 
-本批 CORE：CORE-001（中央账本）、CORE-003（权限，后续）、CORE-004（身份）、CORE-005（Worker，后续）、CORE-012（GUI 契约）、CORE-015（审计）。
+本批 CORE：CORE-001（中央账本）、CORE-003（最小 V0.1 鉴权与项目隔离；生产限制见子 PRD）、CORE-004（身份）、CORE-005（Worker 注册基础）、CORE-012（GUI 契约）、CORE-015（审计）。
 
 ## 阶段 0 范围
 

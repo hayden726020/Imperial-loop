@@ -1,70 +1,56 @@
 from control_plane.api import create_app
 from tests.stage1.asgi_client import SyncASGIClient
+from tests.stage1.test_ledger import (
+    add_member,
+    auth,
+    bootstrap,
+    create_actor,
+    create_project,
+    create_task,
+)
 
 
-def post(client, path, payload, key):
-    return client.post(path, json=payload, headers={"Idempotency-Key": key})
-
-
-def bootstrap(client):
-    project = post(client, "/api/v1/projects", {"name": "Restart Project"}, "p-1").json()
-    agent = post(
-        client,
-        "/api/v1/agents",
-        {"name": "吏部", "kind": "agent", "role": "personnel"},
-        "a-1",
-    ).json()
-    task_body = post(
-        client,
-        "/api/v1/tasks",
-        {
-            "project_id": project["id"],
-            "title": "Restart evidence",
-            "goal": "Keep task state after restart",
-            "priority": "P1",
-            "difficulty": "D2",
-            "acceptance_criteria": ["state survives"],
-            "constraints": [],
-            "created_by": agent["id"],
-        },
-        "t-1",
-    ).json()
-    task = task_body["task"]
-    ready = post(
-        client,
-        f"/api/v1/tasks/{task['id']}/transitions",
-        {
-            "transition": "ready",
-            "expected_lifecycle_status": "draft",
-            "expected_version": task["version"],
-            "payload": {},
-        },
-        "ready-1",
-    )
-    assert ready.status_code == 200, ready.text
-    return task["id"]
-
-
-def test_p1_d_restart_keeps_task_and_events(db_url):
+def test_test_07_restart_persists_task_revision_event_audit(db_url):
     first_app = create_app(db_url)
     try:
-        first_client = SyncASGIClient(first_app)
-        task_id = bootstrap(first_client)
-        before = first_client.get(f"/api/v1/tasks/{task_id}").json()
-        events_before = first_client.get(f"/api/v1/tasks/{task_id}/events").json()
-        assert before["lifecycle_status"] == "ready"
-        assert len(events_before) >= 2
+        first = SyncASGIClient(first_app)
+        governor_token, governor = bootstrap(first)
+        developer_token, developer = create_actor(first, governor_token, "Developer", "developer")
+        project = create_project(first, governor_token, "Restart Project")
+        add_member(first, governor_token, project["id"], developer["id"], "developer")
+        task = create_task(first, developer_token, project["id"])["task"]
+        event_snapshot = first.get(
+            f"/api/v1/tasks/{task['id']}/events", headers=auth(developer_token)
+        ).json()
+        assert event_snapshot
     finally:
         first_app.state.database.dispose()
 
     second_app = create_app(db_url)
     try:
-        second_client = SyncASGIClient(second_app)
-        after = second_client.get(f"/api/v1/tasks/{task_id}")
-        assert after.status_code == 200
-        assert after.json()["lifecycle_status"] == "ready"
-        events = second_client.get(f"/api/v1/tasks/{task_id}/events").json()
-        assert events == events_before
-        assert second_client.get("/health").json()["migrations"] == 1
+        second = SyncASGIClient(second_app)
+        stored = second.get(f"/api/v1/tasks/{task['id']}", headers=auth(developer_token))
+        assert stored.status_code == 200, stored.text
+        assert stored.json()["current_revision_no"] == 1
+        assert stored.json()["lifecycle_status"] == "draft"
+
+        events = second.get(
+            f"/api/v1/tasks/{task['id']}/events", headers=auth(developer_token)
+        ).json()
+        assert events == event_snapshot
+
+        revisions = second.get(
+            f"/api/v1/tasks/{task['id']}/revisions", headers=auth(developer_token)
+        ).json()
+        assert revisions[0]["revision_no"] == 1
+
+        audit = second.get(
+            "/api/v1/audit",
+            params={"project_id": project["id"]},
+            headers=auth(governor_token),
+        )
+        assert audit.status_code == 200
+        assert audit.json()
+        assert second.get("/health").json()["migrations"] == 2
     finally:
         second_app.state.database.dispose()

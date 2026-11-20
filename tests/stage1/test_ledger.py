@@ -1,54 +1,75 @@
+import contextlib
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
 import uuid
 
-from control_plane.api import create_app
+from sqlalchemy.exc import OperationalError
+
+from control_plane.models import TaskRevision
+from control_plane.service import LedgerService
 from tests.stage1.asgi_client import SyncASGIClient
 
 
-def post(client, path, payload, key):
-    return client.post(path, json=payload, headers={"Idempotency-Key": key})
+def auth(token):
+    return {"Authorization": f"Bearer {token}"}
 
 
-def make_project(client, key="project-1", name="Imperial Demo"):
-    response = post(client, "/api/v1/projects", {"name": name, "description": "demo"}, key)
+def post_auth(client, token, path, payload, key):
+    return client.post(
+        path,
+        json=payload,
+        headers={**auth(token), "Idempotency-Key": key},
+    )
+
+
+def bootstrap(client):
+    response = client.post("/api/v1/auth/bootstrap", json={"name": "Governor"})
     assert response.status_code == 200, response.text
-    return response.json()
+    return response.json()["token"], response.json()["actor"]
 
 
-def make_agent(client, key="agent-1", name="内阁"):
-    response = post(
-        client,
-        "/api/v1/agents",
-        {"name": name, "kind": "agent", "role": "cabinet"},
-        key,
+def create_actor(client, token, name, actor_type):
+    response = client.post(
+        "/api/v1/actors",
+        json={"name": name, "actor_type": actor_type},
+        headers={**auth(token), "Idempotency-Key": f"actor-{name}"},
     )
     assert response.status_code == 200, response.text
-    return response.json()
+    return response.json()["token"], response.json()["actor"]
 
 
-def make_worker(client, key="worker-1", name="worker-a"):
-    response = post(
-        client,
-        "/api/v1/workers",
-        {"name": name, "capabilities": ["git"], "resource_limits": {"cpu": 2}},
-        key,
-    )
+def create_project(client, token, name="P0 Project"):
+    response = post_auth(client, token, "/api/v1/projects", {"name": name, "description": ""}, f"project-{name}")
     assert response.status_code == 200, response.text
     return response.json()
 
 
-def make_task(client, project_id, agent_id, key="task-1"):
-    response = post(
+def add_member(client, token, project_id, actor_id, role):
+    response = post_auth(
         client,
+        token,
+        f"/api/v1/projects/{project_id}/members",
+        {"actor_id": actor_id, "project_role": role},
+        f"member-{actor_id}-{project_id}",
+    )
+    assert response.status_code == 200, response.text
+
+
+def create_task(client, token, project_id, key="task-1", title="P0 task"):
+    response = post_auth(
+        client,
+        token,
         "/api/v1/tasks",
         {
             "project_id": project_id,
-            "title": "Persist the ledger",
-            "goal": "Create a durable task",
+            "title": title,
+            "goal": "Persist and transition",
             "priority": "P1",
             "difficulty": "D2",
-            "acceptance_criteria": ["restart keeps state"],
-            "constraints": ["no model call"],
-            "created_by": agent_id,
+            "acceptance_criteria": ["state survives"],
+            "constraints": [],
         },
         key,
     )
@@ -56,240 +77,529 @@ def make_task(client, project_id, agent_id, key="task-1"):
     return response.json()
 
 
-def transition(client, task, transition_name, expected_status, expected_version, key):
-    return post(
+def transition(client, token, task, name, expected, key):
+    response = post_auth(
         client,
+        token,
         f"/api/v1/tasks/{task['id']}/transitions",
         {
-            "transition": transition_name,
-            "expected_lifecycle_status": expected_status,
-            "expected_version": expected_version,
+            "transition": name,
+            "expected_lifecycle_status": expected,
+            "expected_version": task["version"],
             "payload": {},
         },
         key,
     )
+    assert response.status_code == 200, response.text
+    return response.json()["task"]
 
 
-def test_p1_a_project_agent_task_are_readable(client):
-    project = make_project(client)
-    agent = make_agent(client)
-    task_body = make_task(client, project["id"], agent["id"])
-    task = task_body["task"]
+def setup_team(client):
+    governor_token, governor = bootstrap(client)
+    developer_token, developer = create_actor(client, governor_token, "Developer", "developer")
+    tester_token, tester = create_actor(client, governor_token, "Tester", "tester")
+    agent_token, agent = create_actor(client, governor_token, "Agent", "agent_service")
+    worker_token, worker = create_actor(client, governor_token, "Worker", "worker_service")
+    project = create_project(client, governor_token)
+    other_project = create_project(client, governor_token, "Other Project")
+    for actor, token in [
+        (developer, developer_token),
+        (tester, tester_token),
+        (agent, agent_token),
+        (worker, worker_token),
+    ]:
+        add_member(client, governor_token, project["id"], actor["id"], actor["actor_type"])
+    return {
+        "governor_token": governor_token,
+        "governor": governor,
+        "developer_token": developer_token,
+        "developer": developer,
+        "tester_token": tester_token,
+        "tester": tester,
+        "agent_token": agent_token,
+        "agent": agent,
+        "worker_token": worker_token,
+        "worker": worker,
+        "project": project,
+        "other_project": other_project,
+    }
 
-    assert client.get(f"/api/v1/projects/{project['id']}").json()["name"] == "Imperial Demo"
-    assert client.get(f"/api/v1/agents/{agent['id']}").json()["role"] == "cabinet"
-    stored = client.get(f"/api/v1/tasks/{task['id']}")
-    assert stored.status_code == 200
-    assert stored.json()["current_revision_no"] == 1
-    assert stored.json()["lifecycle_status"] == "draft"
+
+def test_test_01_task_creation_and_sqlite_persistence(client, db_url):
+    team = setup_team(client)
+    created = create_task(client, team["developer_token"], team["project"]["id"])
+    task = created["task"]
+    assert task["project_id"] == team["project"]["id"]
+    assert task["created_by"] == team["developer"]["id"]
+    assert task["current_revision_no"] == 1
+
+    db_path = Path(db_url.removeprefix("sqlite:///"))
+    with contextlib.closing(sqlite3.connect(db_path)) as connection:
+        row = connection.execute(
+            "SELECT project_id, created_by, current_revision_no FROM tasks WHERE id=?",
+            (task["id"],),
+        ).fetchone()
+    assert row == (team["project"]["id"], team["developer"]["id"], 1)
 
 
-def test_p1_b_stable_task_id_and_idempotent_create(client):
-    project = make_project(client)
-    agent = make_agent(client)
-    first = make_task(client, project["id"], agent["id"], key="same-task")
-    second = make_task(client, project["id"], agent["id"], key="same-task")
-    third = make_task(client, project["id"], agent["id"], key="other-task")
+def test_test_02_task_version_increment_and_history(client):
+    team = setup_team(client)
+    task = create_task(client, team["developer_token"], team["project"]["id"])["task"]
 
-    task_id = first["task"]["id"]
-    assert task_id.startswith("TASK-")
-    parsed = uuid.UUID(task_id[5:])
-    assert parsed.version == 7
-    assert second["task"]["id"] == task_id
-    assert third["task"]["id"] != task_id
+    patched = client.patch(
+        f"/api/v1/tasks/{task['id']}",
+        json={"expected_revision_no": 1, "title": "Task v2", "goal": "Goal v2"},
+        headers={**auth(team["developer_token"]), "Idempotency-Key": "patch-1"},
+    )
+    assert patched.status_code == 200, patched.text
+    task = patched.json()["task"]
+    assert task["title"] == "Task v2"
+    assert task["current_revision_no"] == 2
+
+    revision = post_auth(
+        client,
+        team["developer_token"],
+        f"/api/v1/tasks/{task['id']}/revisions",
+        {
+            "expected_revision_no": 2,
+            "title": "Task v3",
+            "goal": "Goal v3",
+            "acceptance_criteria": [],
+            "constraints": [],
+        },
+        "revision-3",
+    )
+    assert revision.status_code == 200, revision.text
+    assert revision.json()["task"]["current_revision_no"] == 3
+
+    history = client.get(f"/api/v1/tasks/{task['id']}/revisions", headers=auth(team["developer_token"]))
+    assert history.status_code == 200
+    assert [item["revision_no"] for item in history.json()] == [1, 2, 3]
+    assert history.json()[2]["title"] == "Task v3"
+
+
+def test_test_03_stale_and_concurrent_revision_protection(client):
+    team = setup_team(client)
+    task = create_task(client, team["developer_token"], team["project"]["id"])["task"]
+
+    stale = client.patch(
+        f"/api/v1/tasks/{task['id']}",
+        json={"expected_revision_no": 99, "title": "stale"},
+        headers={**auth(team["developer_token"]), "Idempotency-Key": "stale"},
+    )
+    assert stale.status_code == 409
+    assert stale.json()["error"]["code"] == "revision_conflict"
+
+    app = client.app
+
+    def concurrent(index):
+        worker_client = SyncASGIClient(app)
+        response = worker_client.patch(
+            f"/api/v1/tasks/{task['id']}",
+            json={"expected_revision_no": 1, "title": f"Concurrent {index}"},
+            headers={**auth(team["developer_token"]), "Idempotency-Key": f"concurrent-{index}"},
+        )
+        return response.status_code, response.json()
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        results = list(pool.map(concurrent, range(5)))
+    assert sum(1 for status, _ in results if status == 200) == 1, results
+    assert sum(1 for status, _ in results if status == 409) == 4, results
+    current = client.get(f"/api/v1/tasks/{task['id']}", headers=auth(team["developer_token"]))
+    assert current.json()["current_revision_no"] == 2
+
+
+def test_test_04_idempotency(client):
+    team = setup_team(client)
+    first = create_task(client, team["developer_token"], team["project"]["id"], key="same")
+    second = create_task(client, team["developer_token"], team["project"]["id"], key="same")
+    assert first["task"]["id"] == second["task"]["id"]
+
+    mismatch = post_auth(
+        client,
+        team["developer_token"],
+        "/api/v1/tasks",
+        {
+            "project_id": team["project"]["id"],
+            "title": "Different",
+            "goal": "Different",
+            "priority": "P1",
+            "difficulty": "D2",
+            "acceptance_criteria": [],
+            "constraints": [],
+        },
+        "same",
+    )
+    assert mismatch.status_code == 409
+    assert mismatch.json()["error"]["code"] == "idempotency_conflict"
 
     missing = client.post(
         "/api/v1/tasks",
         json={
-            "project_id": project["id"],
+            "project_id": team["project"]["id"],
             "title": "No key",
-            "goal": "reject",
+            "goal": "No key",
             "priority": "P2",
             "difficulty": "D1",
             "acceptance_criteria": [],
             "constraints": [],
-            "created_by": agent["id"],
         },
+        headers=auth(team["developer_token"]),
     )
     assert missing.status_code == 422
     assert missing.json()["error"]["code"] == "idempotency_key_required"
 
 
-def test_p1_c_revision_optimistic_version_protection(client):
-    project = make_project(client)
-    agent = make_agent(client)
-    task = make_task(client, project["id"], agent["id"])["task"]
+def test_test_05_authentication_rbac_and_project_isolation(client):
+    team = setup_team(client)
+    task = create_task(client, team["developer_token"], team["project"]["id"])["task"]
 
-    first = post(
-        client,
-        f"/api/v1/tasks/{task['id']}/revisions",
-        {
-            "expected_revision_no": 1,
-            "title": "Revision two",
-            "goal": "Add persistence evidence",
-            "acceptance_criteria": ["restart"],
-            "constraints": [],
-            "created_by": agent["id"],
-        },
-        "revision-1",
-    )
-    assert first.status_code == 200, first.text
-    assert first.json()["task"]["current_revision_no"] == 2
+    assert client.get("/api/v1/tasks").status_code == 401
 
-    stale = post(
+    tester_create = post_auth(
         client,
-        f"/api/v1/tasks/{task['id']}/revisions",
+        team["tester_token"],
+        "/api/v1/tasks",
         {
-            "expected_revision_no": 1,
-            "title": "Stale revision",
-            "goal": "Must not overwrite",
+            "project_id": team["project"]["id"],
+            "title": "Tester task",
+            "goal": "No",
             "acceptance_criteria": [],
             "constraints": [],
-            "created_by": agent["id"],
         },
-        "revision-stale",
+        "tester-task",
     )
-    assert stale.status_code == 409
-    assert stale.json()["error"]["code"] == "revision_conflict"
+    assert tester_create.status_code == 403
 
-
-def test_p1_e_worker_heartbeat_is_idempotent(client):
-    worker = make_worker(client)
-    payload = {"status": "online", "metrics": {"cpu": 0.2}}
-    first = post(client, f"/api/v1/workers/{worker['id']}/heartbeats", payload, "beat-1")
-    second = post(client, f"/api/v1/workers/{worker['id']}/heartbeats", payload, "beat-1")
-    assert first.status_code == 200, first.text
-    assert second.status_code == 200, second.text
-    assert first.json()["heartbeat"]["id"] == second.json()["heartbeat"]["id"]
-
-    beats = client.get(f"/api/v1/workers/{worker['id']}/heartbeats")
-    assert beats.status_code == 200
-    assert len(beats.json()) == 1
-    assert client.get(f"/api/v1/workers/{worker['id']}").json()["status"] == "online"
-
-
-def test_p1_f_execution_attempt_and_status_preconditions(client):
-    project = make_project(client)
-    agent = make_agent(client)
-    worker = make_worker(client)
-    task = make_task(client, project["id"], agent["id"])["task"]
-    ready = transition(client, task, "ready", "draft", 1, "ready-1")
-    assert ready.status_code == 200, ready.text
-    task = ready.json()["task"]
-
-    created = post(
+    tester_merge = post_auth(
         client,
-        f"/api/v1/tasks/{task['id']}/attempts",
-        {"revision_id": task["current_revision_id"], "worker_id": worker["id"], "agent_id": agent["id"]},
-        "attempt-1",
+        team["tester_token"],
+        f"/api/v1/tasks/{task['id']}/transitions",
+        {
+            "transition": "merge",
+            "expected_lifecycle_status": "draft",
+            "expected_version": task["version"],
+            "payload": {},
+        },
+        "tester-merge",
     )
-    assert created.status_code == 200, created.text
-    attempt = created.json()["attempt"]
-    assert attempt["status"] == "pending"
+    assert tester_merge.status_code == 403
 
-    running = post(
+    assert client.get(
+        f"/api/v1/projects/{team['other_project']['id']}",
+        headers=auth(team["developer_token"]),
+    ).status_code == 403
+
+    audit = client.get(
+        "/api/v1/audit",
+        params={"object_type": "auth"},
+        headers=auth(team["governor_token"]),
+    )
+    assert audit.status_code == 200
+    assert any(item["action"] == "auth.forbidden" and item["actor_id"] == team["tester"]["id"] for item in audit.json())
+
+
+def test_test_05_project_role_and_auth_order(client):
+    team = setup_team(client)
+    create_task(client, team["developer_token"], team["project"]["id"], key="auth-order")
+
+    forbidden_same_key = post_auth(
         client,
-        f"/api/v1/attempts/{attempt['id']}/transitions",
-        {"expected_status": "pending", "status": "running", "evidence": {}},
-        "attempt-running",
+        team["tester_token"],
+        "/api/v1/tasks",
+        {
+            "project_id": team["project"]["id"],
+            "title": "Same key must not leak",
+            "goal": "must be forbidden before idempotency",
+            "priority": "P2",
+            "difficulty": "D2",
+            "acceptance_criteria": [],
+            "constraints": [],
+        },
+        "auth-order",
     )
-    assert running.status_code == 200, running.text
-    assert running.json()["attempt"]["status"] == "running"
+    assert forbidden_same_key.status_code == 403, forbidden_same_key.text
 
-    invalid = post(
+    invalid_role = post_auth(
         client,
-        f"/api/v1/attempts/{attempt['id']}/transitions",
-        {"expected_status": "pending", "status": "succeeded", "evidence": {}},
-        "attempt-invalid",
+        team["governor_token"],
+        f"/api/v1/projects/{team['project']['id']}/members",
+        {"actor_id": team["developer"]["id"], "project_role": "owner"},
+        "invalid-role",
     )
-    assert invalid.status_code == 409
-    assert invalid.json()["error"]["code"] == "invalid_attempt_transition"
+    assert invalid_role.status_code == 422
+    assert invalid_role.json()["error"]["code"] == "invalid_project_role"
+
+    role_project = create_project(client, team["governor_token"], "Role Project")
+    add_member(client, team["governor_token"], role_project["id"], team["developer"]["id"], "tester")
+    add_member(client, team["governor_token"], role_project["id"], team["agent"]["id"], "agent_service")
+    role_task = create_task(client, team["governor_token"], role_project["id"], "role-task", "Role task")["task"]
+    role_task = transition(client, team["governor_token"], role_task, "ready", "draft", "role-ready")
+    role_task = transition(client, team["agent_token"], role_task, "start_execution", "ready", "role-run")
+    role_task = transition(client, team["agent_token"], role_task, "execution_succeeded", "running", "role-done")
+
+    assert post_auth(
+        client,
+        team["developer_token"],
+        "/api/v1/tasks",
+        {
+            "project_id": role_project["id"],
+            "title": "No elevation",
+            "goal": "developer joined as tester",
+            "priority": "P2",
+            "difficulty": "D2",
+            "acceptance_criteria": [],
+            "constraints": [],
+        },
+        "role-create",
+    ).status_code == 403
+    role_test = post_auth(
+        client,
+        team["developer_token"],
+        f"/api/v1/tasks/{role_task['id']}/transitions",
+        {
+            "transition": "start_test",
+            "expected_lifecycle_status": "awaiting_test",
+            "expected_version": role_task["version"],
+            "payload": {},
+        },
+        "role-test",
+    )
+    assert role_test.status_code == 200, role_test.text
+
+    me = client.get("/api/v1/auth/me", headers=auth(team["developer_token"]))
+    assert me.status_code == 200
+    assert any(
+        item["project_id"] == role_project["id"] and item["project_role"] == "tester"
+        for item in me.json()["memberships"]
+    )
+
+    role_project2 = create_project(client, team["governor_token"], "Role Project 2")
+    add_member(client, team["governor_token"], role_project2["id"], team["tester"]["id"], "developer")
+    add_member(client, team["governor_token"], role_project2["id"], team["agent"]["id"], "agent_service")
+    role_task2 = create_task(client, team["governor_token"], role_project2["id"], "role-task-2", "Role task 2")["task"]
+    role_task2 = transition(client, team["governor_token"], role_task2, "ready", "draft", "role2-ready")
+    role_task2 = transition(client, team["agent_token"], role_task2, "start_execution", "ready", "role2-run")
+    role_task2 = transition(client, team["agent_token"], role_task2, "execution_succeeded", "running", "role2-done")
+    assert post_auth(
+        client,
+        team["tester_token"],
+        "/api/v1/tasks",
+        {
+            "project_id": role_project2["id"],
+            "title": "Tester must not elevate",
+            "goal": "no developer capability",
+            "priority": "P2",
+            "difficulty": "D2",
+            "acceptance_criteria": [],
+            "constraints": [],
+        },
+        "tester-create-2",
+    ).status_code == 403
+    role_test2 = post_auth(
+        client,
+        team["tester_token"],
+        f"/api/v1/tasks/{role_task2['id']}/transitions",
+        {
+            "transition": "start_test",
+            "expected_lifecycle_status": "awaiting_test",
+            "expected_version": role_task2["version"],
+            "payload": {},
+        },
+        "role2-test",
+    )
+    assert role_test2.status_code == 200, role_test2.text
 
 
-def test_p1_g_execution_test_merge_release_are_distinct(client):
-    project = make_project(client)
-    agent = make_agent(client)
-    task = make_task(client, project["id"], agent["id"])["task"]
-    version = task["version"]
-
-    steps = [
-        ("ready", "draft", "ready"),
-        ("start_execution", "ready", "running"),
-        ("execution_succeeded", "running", "awaiting_test"),
-        ("start_test", "awaiting_test", "testing"),
-        ("test_passed", "testing", "test_passed"),
-        ("begin_merge", "test_passed", "merge_pending"),
-        ("merge", "merge_pending", "merged"),
-        ("begin_release", "merged", "release_pending"),
-        ("release", "release_pending", "released"),
-    ]
-    for index, (name, expected, target) in enumerate(steps):
-        response = transition(client, task, name, expected, version, f"step-{index}")
-        assert response.status_code == 200, response.text
-        task = response.json()["task"]
-        assert task["lifecycle_status"] == target
-        version = task["version"]
-        if target == "merged":
-            assert task["merge_status"] == "merged"
-        if target == "released":
-            assert task["release_status"] == "released"
+def test_test_06_six_state_lifecycle_and_illegal_transitions(client):
+    team = setup_team(client)
+    task = create_task(client, team["developer_token"], team["project"]["id"])["task"]
+    task = transition(client, team["developer_token"], task, "ready", "draft", "s1")
+    task = transition(client, team["agent_token"], task, "start_execution", "ready", "s2")
+    task = transition(client, team["agent_token"], task, "execution_succeeded", "running", "s3")
+    task = transition(client, team["tester_token"], task, "start_test", "awaiting_test", "s4")
+    task = transition(client, team["tester_token"], task, "test_passed", "testing", "s5")
+    task = transition(client, team["developer_token"], task, "begin_merge", "test_passed", "s6")
+    task = transition(client, team["developer_token"], task, "merge", "merge_pending", "s7")
+    task = transition(client, team["developer_token"], task, "begin_build", "merged", "s8")
+    task = transition(client, team["developer_token"], task, "build_succeeded", "build_pending", "s9")
+    task = transition(client, team["developer_token"], task, "begin_release", "built", "s10")
+    task = transition(client, team["developer_token"], task, "release", "release_pending", "s11")
+    task = transition(client, team["tester_token"], task, "begin_acceptance", "released", "s12")
+    task = transition(client, team["tester_token"], task, "user_accepted", "awaiting_acceptance", "s13")
 
     assert task["execution_status"] == "succeeded"
     assert task["test_status"] == "passed"
+    assert task["merge_status"] == "merged"
+    assert task["build_status"] == "succeeded"
+    assert task["release_status"] == "released"
+    assert task["acceptance_status"] == "accepted"
 
-
-def test_p1_h_idempotency_and_state_conflicts(client):
-    project = make_project(client)
-    agent = make_agent(client)
-    task = make_task(client, project["id"], agent["id"], key="task-conflict")
-
-    mismatched = post(
+    illegal = create_task(client, team["developer_token"], team["project"]["id"], "illegal", "Illegal")
+    response = post_auth(
         client,
-        "/api/v1/projects",
-        {"name": "Another Project", "description": "different"},
-        "project-1",
+        team["developer_token"],
+        f"/api/v1/tasks/{illegal['task']['id']}/transitions",
+        {
+            "transition": "merge",
+            "expected_lifecycle_status": "draft",
+            "expected_version": illegal["task"]["version"],
+            "payload": {},
+        },
+        "illegal-merge",
     )
-    assert mismatched.status_code == 409
-    assert mismatched.json()["error"]["code"] == "idempotency_conflict"
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "invalid_transition"
 
-    wrong_version = transition(client, task["task"], "ready", "draft", 99, "ready-wrong-version")
-    assert wrong_version.status_code == 409
-    assert wrong_version.json()["error"]["code"] == "version_conflict"
+    failed = create_task(client, team["developer_token"], team["project"]["id"], "reopen-api", "Reopen")
+    failed = transition(client, team["developer_token"], failed["task"], "ready", "draft", "reopen-ready")
+    failed = transition(client, team["agent_token"], failed, "start_execution", "ready", "reopen-run")
+    failed = transition(client, team["agent_token"], failed, "execution_failed", "running", "reopen-fail")
+    assert failed["execution_status"] == "failed"
+    failed = transition(client, team["developer_token"], failed, "reopen", "failed", "reopen")
+    assert failed["lifecycle_status"] == "ready"
+    assert failed["execution_status"] == "pending"
+    assert failed["test_status"] == "pending"
+    assert failed["build_status"] == "not_applicable"
+    assert failed["acceptance_status"] == "pending"
 
-    invalid = transition(client, task["task"], "release", "draft", 1, "release-invalid")
-    assert invalid.status_code == 409
-    assert invalid.json()["error"]["code"] == "invalid_transition"
+    ready = create_task(client, team["developer_token"], team["project"]["id"], "ready-illegal", "Ready illegal")["task"]
+    ready = transition(client, team["developer_token"], ready, "ready", "draft", "ready-illegal-ready")
+    for name, key in [("begin_release", "ready-release"), ("begin_acceptance", "ready-accept")]:
+        bad = post_auth(
+            client,
+            team["developer_token"],
+            f"/api/v1/tasks/{ready['id']}/transitions",
+            {
+                "transition": name,
+                "expected_lifecycle_status": "ready",
+                "expected_version": ready["version"],
+                "payload": {},
+            },
+            key,
+        )
+        assert bad.status_code == 409
+        assert bad.json()["error"]["code"] == "invalid_transition"
+
+    merged = create_task(client, team["developer_token"], team["project"]["id"], "merged-illegal", "Merged illegal")["task"]
+    for name, expected, key, token in [
+        ("ready", "draft", "m1", team["developer_token"]),
+        ("start_execution", "ready", "m2", team["agent_token"]),
+        ("execution_succeeded", "running", "m3", team["agent_token"]),
+        ("start_test", "awaiting_test", "m4", team["tester_token"]),
+        ("test_passed", "testing", "m5", team["tester_token"]),
+        ("begin_merge", "test_passed", "m6", team["developer_token"]),
+        ("merge", "merge_pending", "m7", team["developer_token"]),
+    ]:
+        merged = transition(client, token, merged, name, expected, key)
+    bad = post_auth(
+        client,
+        team["developer_token"],
+        f"/api/v1/tasks/{merged['id']}/transitions",
+        {
+            "transition": "begin_release",
+            "expected_lifecycle_status": "merged",
+            "expected_version": merged["version"],
+            "payload": {},
+        },
+        "merged-release",
+    )
+    assert bad.status_code == 409
+    assert bad.json()["error"]["code"] == "invalid_transition"
+
+    built = merged
+    built = transition(client, team["developer_token"], built, "begin_build", "merged", "b1")
+    built = transition(client, team["developer_token"], built, "build_succeeded", "build_pending", "b2")
+    bad = post_auth(
+        client,
+        team["tester_token"],
+        f"/api/v1/tasks/{built['id']}/transitions",
+        {
+            "transition": "begin_acceptance",
+            "expected_lifecycle_status": "built",
+            "expected_version": built["version"],
+            "payload": {},
+        },
+        "built-accept",
+    )
+    assert bad.status_code == 409
+    assert bad.json()["error"]["code"] == "invalid_transition"
 
 
-def test_p1_i_read_contract_for_future_gui(client):
-    project = make_project(client)
-    agent = make_agent(client)
-    task = make_task(client, project["id"], agent["id"])["task"]
-    transition(client, task, "ready", "draft", 1, "ready-read")
+def test_test_08_event_and_audit_consistency(client):
+    team = setup_team(client)
+    task = create_task(client, team["developer_token"], team["project"]["id"])["task"]
+    task = transition(client, team["developer_token"], task, "ready", "draft", "e1")
+    task = transition(client, team["agent_token"], task, "start_execution", "ready", "e2")
+    task = transition(client, team["agent_token"], task, "execution_succeeded", "running", "e3")
 
-    events = client.get(f"/api/v1/tasks/{task['id']}/events")
+    stored = client.get(f"/api/v1/tasks/{task['id']}", headers=auth(team["developer_token"]))
+    assert stored.status_code == 200
+    assert stored.json()["current_revision_no"] == 1
+    assert stored.json()["revision"]["revision_no"] == 1
+
+    events = client.get(f"/api/v1/tasks/{task['id']}/events", headers=auth(team["developer_token"]))
     assert events.status_code == 200
     assert any(item["event_type"] == "task.transition" for item in events.json())
 
-    audit = client.get("/api/v1/audit", params={"object_type": "task", "object_id": task["id"]})
+    audit = client.get(
+        "/api/v1/audit",
+        params={"project_id": team["project"]["id"]},
+        headers=auth(team["developer_token"]),
+    )
     assert audit.status_code == 200
-    assert audit.json()
-
-    health = client.get("/health")
-    assert health.status_code == 200
-    assert health.json()["status"] == "ok"
-    assert health.json()["migrations"] >= 1
+    assert any(item["action"] == "task.transition" for item in audit.json())
 
 
-def test_p1_j_migration_replay_and_health(client, db_url):
-    health = client.get("/health").json()
-    assert health["schema_version"] == "001_initial"
-    assert health["migrations"] == 1
+def test_test_09_errors_and_not_found(client, monkeypatch):
+    team = setup_team(client)
+    missing = client.get("/api/v1/tasks/TASK-missing", headers=auth(team["developer_token"]))
+    assert missing.status_code == 404
 
-    second_app = create_app(db_url)
-    try:
-        second_client = SyncASGIClient(second_app)
-        second_health = second_client.get("/health").json()
-        assert second_health["migrations"] == 1
-    finally:
-        second_app.state.database.dispose()
+    invalid = client.post(
+        "/api/v1/tasks",
+        json={"project_id": team["project"]["id"], "title": ""},
+        headers={**auth(team["developer_token"]), "Idempotency-Key": "invalid"},
+    )
+    assert invalid.status_code == 422
+    assert invalid.json()["error"]["code"] == "validation_error"
+
+    task = create_task(client, team["developer_token"], team["project"]["id"])["task"]
+
+    def failing_new_revision(self, session, actor, task_row, **kwargs):
+        session.add(
+            TaskRevision(
+                id="REV-simulated-failure",
+                task_id=task_row.id,
+                revision_no=99,
+                title="failure",
+                goal="failure",
+                constraints=[],
+                acceptance_criteria=[],
+                created_by=actor.actor_id,
+                created_at="2026-11-21T00:00:00+00:00",
+                content_hash="simulated",
+            )
+        )
+        session.flush()
+        raise OperationalError("INSERT", {}, Exception("simulated database failure"))
+
+    monkeypatch.setattr(LedgerService, "_new_revision", failing_new_revision)
+    response = client.patch(
+        f"/api/v1/tasks/{task['id']}",
+        json={"expected_revision_no": 1, "title": "Must roll back"},
+        headers={**auth(team["developer_token"]), "Idempotency-Key": "db-failure"},
+    )
+    assert response.status_code == 500, response.text
+    assert response.json()["error"]["code"] == "internal_error"
+    assert "Traceback" not in response.text
+    assert "E:\\" not in response.text
+    assert "C:\\" not in response.text
+
+    history = client.get(
+        f"/api/v1/tasks/{task['id']}/revisions",
+        headers=auth(team["developer_token"]),
+    )
+    assert [item["revision_no"] for item in history.json()] == [1]
+    stored = client.get(f"/api/v1/tasks/{task['id']}", headers=auth(team["developer_token"]))
+    assert stored.json()["current_revision_no"] == 1
