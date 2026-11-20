@@ -6,7 +6,7 @@
 | 日期 | 2026-11-20 |
 | 分支 | `chore/stage0-bootstrap-v2` |
 | 远端基点 | `b345cafca3cc1e8ec4bc7d94a273b79d8a4998e3` |
-| 状态 | 分支已建立并本地验证；推送被沙箱拦截，未创建 PR |
+| 状态 | 已推送（head `1db01db...`）；PR #1 open、base `main`、未合并 |
 
 ## 1. 远端核对
 
@@ -39,13 +39,14 @@ git status --porcelain
 git diff --check
 ```
 
-结果以最终交付说明为准；通过后默认检查不得改变工作区。
+结果：默认自检 10/10 PASS；unittest 25 项 OK；默认检查不改变工作区（详见交付说明）。
 
 ## 5. 推送与 PR
 
-- 已尝试一次 `GIT_TERMINAL_PROMPT=0 git push -u origin chore/stage0-bootstrap-v2`，被执行环境拦截：`用户拒绝了执行此命令的请求。命令被沙箱拦截`；未获得退出码，未重试 `[实测]`。
-- 未创建 PR；环境无 `gh`，也未使用明文 Token `[实测]`。
-- 保留本地提交 `7bcaf8e...`；由有现有凭据的成员/环境推送后再创建 PR，不合并、不修改 `main`、不强制推送、不搬运孤立历史。
+- 本会话当时尝试一次 `GIT_TERMINAL_PROMPT=0 git push -u origin chore/stage0-bootstrap-v2`，被执行环境拦截：`用户拒绝了执行此命令的请求。命令被沙箱拦截`；未获得退出码，未重试 `[实测]`。
+- 后续（2026-11-20 15:14 记录）共享工作区使用现有合法 Git 凭据推送成功：远端 `chore/stage0-bootstrap-v2` head = `1db01db16ed6e400ed39469105ece80a7b75433e` `[实测]`。
+- PR #1 已创建：<https://github.com/hayden726020/Imperial-loop/pull/1>；共享工作区 API 核实 `state=open`、`draft=False`、`merged=False`、`base=main`、`head=chore/stage0-bootstrap-v2` `[实测]`。
+- 未合并、未修改 `main`、未强制推送、未搬运孤立历史；本会话未使用明文 Token `[实测]`。
 
 ## 6. 边界
 

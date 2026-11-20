@@ -15,7 +15,7 @@
 3. Codex CLI 在 PowerShell 中复测：`codex-cli 0.169.0-alpha.11.1`，退出码 0；`codex exec`、`-m/--model`、`-s/--sandbox`、`-C/--cd`、`--json`、`--skip-git-repo-check` 等参数存在 `[实测]`。Git Bash 直接执行同一入口仍报 `Exec format error`，属于 shell 入口差异，不是 CLI 不可用 `[实测]`。
 4. Claude CLI 在 PowerShell 中复测：`2.1.143 (Claude Code)`，退出码 0；`-p/--print`、`--output-format`、`--model`、`--permission-mode`、`--allowedTools`、`--max-budget-usd` 等参数存在 `[实测]`。此前 Git Bash 组合命令未返回，不能据此判定 CLI 不可用 `[实测]`。
 5. `gh`、`opencode`、`dsh` CLI 不在 PATH；`emulator`、`gradle` 不在 PATH；WSL 有自定义发行版（名称已脱敏），但未验证其工具链 `[实测]；[待验证]`。
-6. 共享工作区已由大肥龙规划师执行 `git fetch origin main`（EXIT 0），`origin/main` = `b345cafca3cc1e8ec4bc7d94a273b79d8a4998e3`，远端仅 `README.md`；本会话直接 Git 网络命令仍被沙箱拦截，且无 `gh`/写凭据，因此仅推送/PR 受阻 `[实测]`。
+6. 共享工作区已由大肥龙规划师执行 `git fetch origin main`（EXIT 0），`origin/main` = `b345cafca3cc1e8ec4bc7d94a273b79d8a4998e3`，远端仅 `README.md`；本会话直接 Git 网络命令当时被沙箱拦截，且无 `gh`/写凭据。后续（2026-11-20 15:14 记录）共享工作区推送 v2 成功，远端 head = `1db01db16ed6e400ed39469105ece80a7b75433e`，PR #1 open、未合并 `[实测]`。
 7. 中央 Ubuntu 主机、五台 Worker、宿舍断电与恢复均未在本机实测；V3.2 中的硬件描述只能作为设计背景 `[文档依据·未实测]`。
 
 ## 1. 机器与系统
@@ -126,7 +126,7 @@ CLAUDE_VERSION_EXIT=0
 | GitHub API 访问 | 本会话 API 404；共享工作区 `git fetch origin main` EXIT 0 | `[实测]` |
 | GitHub SSH | 连接被关闭，未获得认证成功信息 | `[实测]` |
 | 远端 fetch | 共享工作区已取得 `b345caf...`；远端仅 `README.md` | `[实测]` |
-| 远端推送/PR | 本会话 push 被沙箱拦截；未创建 PR | `[实测]` |
+| 远端推送/PR | 本会话当时 push 被沙箱拦截；后续共享工作区推送 `1db01db...` 成功，PR #1 open、未合并 | `[实测]` |
 
 补充：
 
@@ -175,7 +175,7 @@ CLAUDE_VERSION_EXIT=0
 | 运行 Python 自检/单测 | 是 | 已实际执行 `[实测]` |
 | 本地 Git 初始化/提交 | 是 | 需本地临时身份，不改全局配置 `[实测]` |
 | 拉取 GitHub 仓库 | 是（共享工作区） | 大肥龙规划师已 fetch `origin/main`，`b345caf...` `[实测]` |
-| 推送 GitHub 仓库 | 否（本会话） | push 被沙箱拦截；无 `gh`/Token `[实测]` |
+| 推送 GitHub 仓库 | 是（后续共享工作区完成） | 本会话当时被拦截；共享工作区推送 `1db01db...`，PR #1 open、未合并 `[实测]` |
 | Codex CLI 版本/help | 是 | PowerShell 实测 0.169.0-alpha.11.1，非交互参数存在 `[实测]` |
 | Codex 非交互任务/许可 | 待验证 | 认证、模型固定、额度、跨机许可未验证 `[待验证]` |
 | Claude CLI 版本/help | 是 | PowerShell 实测 2.1.143，`--print` 等参数存在 `[实测]` |
