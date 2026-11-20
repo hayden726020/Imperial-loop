@@ -21,8 +21,12 @@ Desktop.ini
 # Local runtime and scratch
 .runtime/
 .codeartsdoer/
+data/
 tmp/
 *.tmp
+*.db
+*.sqlite
+*.sqlite3
 
 # Secrets and credentials
 .env

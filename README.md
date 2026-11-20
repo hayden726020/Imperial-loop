@@ -1,6 +1,6 @@
 # Imperial-loop
 
-阶段 0（预研验证）工程基线 · 朝廷式 DS Bot。当前阶段只做技术事实核查、工程骨架和阶段 2 验收准备，**不开发正式 MVP**。
+阶段 0（预研验证）已完成；当前进入阶段 1（中央基础），目标为身份/项目、中央账本、Worker 注册、基础 GUI 与任务状态。阶段 2 的完整研发闭环尚未实现。
 
 ## 基线
 
@@ -11,10 +11,23 @@
 
 ## 远端基线
 
-- `origin/main`：`b345cafca3cc1e8ec4bc7d94a273b79d8a4998e3`
-- 远端原有 `README.md` 仅有 `# Imperial-loop`；本文件保留该标题并补充阶段 0 内容
-- 本分支从 `origin/main` 创建，不包含本地孤立历史
-- 远端接入记录见 [阶段 0 远端接入记录](docs/reports/stage0-remote-integration.md)
+- `origin/main`：`7c068887ea726de072d1c8f59e6330a2d625be09`（阶段 0 PR #1 已合并）
+- 远端原有 `README.md` 仅有 `# Imperial-loop`；本文件保留该标题并补充阶段 0/1 内容
+- 当前阶段 1 分支从 `origin/main` 创建，不包含本地孤立历史
+- 阶段 0 接入记录见 [阶段 0 远端接入记录](docs/reports/stage0-remote-integration.md)
+
+## 阶段 1 中央基础（进行中）
+
+第一批已实现持久化账本与服务契约，不包含完整阶段 2 闭环：
+
+- [阶段 1 子 PRD](docs/stage1/01-sub-prd-control-plane.md)
+- [控制面架构](docs/stage1/02-architecture.md)
+- [API 契约](docs/stage1/03-api-contract.md)
+- [任务计划与 P1 映射](docs/stage1/04-stage1-task-plan.md)
+- [DSH 扩展接口探测](docs/stage1/05-dsh-interface-probe.md)
+- [第一批交付与验证记录](docs/reports/stage1-batch1-report.md)
+
+本批 CORE：CORE-001（中央账本）、CORE-003（权限，后续）、CORE-004（身份）、CORE-005（Worker，后续）、CORE-012（GUI 契约）、CORE-015（审计）。
 
 ## 阶段 0 范围
 
@@ -40,15 +53,20 @@
 ```text
 .
 ├─ Plan/                         # 只读基线文档（DOCX 原件）
+├─ control_plane/                # 阶段 1 FastAPI/账本服务/适配层
+├─ migrations/                   # SQL 迁移
 ├─ docs/
-│  ├─ reports/                   # 阶段 0 事实报告、集成记录与风险清单
+│  ├─ reports/                   # 阶段 0 报告与阶段 1 证据
 │  ├─ plans/                     # 阶段 2 测试与验收方案
+│  ├─ stage1/                    # 阶段 1 子 PRD/架构/API/任务计划
 │  ├─ standards/                 # Git 协作规范
 │  └─ templates/                 # 子 PRD 模板
 ├─ scripts/
-│  └─ verify_stage0.py           # 阶段 0 工件与环境自检（默认零写入）
+│  ├─ verify_stage0.py           # 阶段 0 工件与环境自检（默认零写入）
+│  └─ stage1_checks.py           # 阶段 1 服务层行为检查
 ├─ tests/
-│  └─ test_stage0_artifacts.py   # 标准库 unittest 自测（tempfile 隔离）
+│  ├─ test_stage0_artifacts.py   # 阶段 0 unittest
+│  └─ stage1/                    # 阶段 1 pytest 目标测试
 ├─ evidence/
 │  └─ stage0/                    # 证据说明（不追踪动态 JSON）
 ├─ .github/
@@ -62,9 +80,18 @@
 要求：Python 3.11+（当前机器为 3.14.0）。脚本只读取本机信息，不联网、不安装依赖、不产生费用。
 
 ```powershell
+python scripts/stage1_checks.py
 python scripts/verify_stage0.py
 python -m unittest discover -s tests -v
 ```
+
+阶段 1 服务层检查使用临时 SQLite，不写仓库；阶段 0 自检默认零写入。API pytest 目标：
+
+```powershell
+python -m pytest tests/stage1 -v
+```
+
+本会话 TestClient/ASGI 被执行环境拒绝，HTTP 层尚未实测；不得以服务层通过冒充 HTTP 通过。
 
 `verify_stage0.py` 默认**不写任何文件**，只检查必需工件、章节、证据标签、DOCX SHA-256、相对链接和敏感性模式；任一检查失败时退出码为非零。需要留证据时显式指定输出目录：
 
@@ -76,10 +103,9 @@ python scripts/verify_stage0.py --output-dir .runtime/stage0-evidence
 
 ## 阶段边界
 
-- 本阶段不实现中央账本、Worker 调度、GUI、模型调度、刑部验收或发布链；这些属于阶段 1 及以后。
-- 本阶段不声称任何待验证能力已经可用；报告中的结论必须带证据等级。
-- `origin/main` 已获取；本分支从该提交创建；未修改 `main`，未强制推送。
-- 远端 `main` 当前仅含 `README.md`；本分支新增阶段 0 文件与批准 Plan 基线，以保证五份交付和验证完整。
-- 当前本地 `chore/stage0-bootstrap` 含历史敏感信息，未被带入本分支，**绝不可推送**。
-- 推送/PR 状态见 [阶段 0 远端接入记录](docs/reports/stage0-remote-integration.md)。
+- 阶段 1 尚未实现完整阶段 2 闭环、真实 Worker 调度、GUI 页面、模型路由或发布链。
+- 当前只提供本地 loopback API，未实现认证/项目隔离；不得在非可信网络暴露。
+- 不声称任何待验证能力已经可用；报告中的结论必须带证据等级。
+- `origin/main` 为 `7c06888`；当前分支从该提交创建；未修改 `main`，未强制推送。
+- 当前本地 `chore/stage0-bootstrap` 含历史敏感信息，未被带入当前分支，**绝不可推送**。
 - 不修改系统设置、仓库权限、账号授权；不开放公网端口；不产生付费调用。

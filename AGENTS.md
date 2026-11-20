@@ -10,10 +10,10 @@
 
 ## 1. 阶段边界
 
-- 当前处于**阶段 0（预研验证）**。只做事实核查、工程骨架、模板、验证脚本和阶段 2 验收准备。
-- **不得**在阶段 0 开发正式 MVP、中央账本、Worker 调度器、GUI 业务功能、模型路由或发布流程。
+- 阶段 0（预研验证）已完成；当前处于**阶段 1（中央基础）**，用户已授权身份/项目、中央账本、Worker 注册、基础 GUI 与任务状态开发。
+- 阶段 1 不得提前实现完整阶段 2 闭环、真实模型调度、完整 GUI 或发布流程；各批范围以阶段 1 子 PRD/任务计划为准。
 - 需要新增产品能力时，先对照 Master PRD 的 CORE 编号与阶段路线，提交正式变更或任务修订，不得由 Agent 自行扩围。
-- 阶段 0 的产出是报告与可复现的验证证据；不得把“文档已写”表述为“能力已实现”。
+- 所有技术结论区分实测、文档依据、需开发、暂不可行、待验证；不得把“文档已写”表述为“能力已实现”。
 
 ## 2. 只读与保留
 
@@ -25,8 +25,8 @@
 
 ## 3. 分支与提交
 
-- 当前本地审查分支：`chore/stage0-bootstrap`；它是孤立根历史，**不可推送**。
-- 远端接入分支：从 `origin/main` 创建 `chore/stage0-bootstrap-v2`，仅应用脱敏后的阶段 0 必要文件；不得 rebase 或 cherry-pick 当前孤立根提交。
+- 阶段 1 开发分支：`feat/stage1-control-plane`，从 `origin/main` 创建；不得 rebase 或 cherry-pick 本地孤立历史。
+- 本地 `chore/stage0-bootstrap` 是孤立根历史，含敏感环境文本，**绝不可推送**；不得把其历史带入阶段 1。
 - 后续分支：`feat/<task-id>-<slug>`、`fix/<bug-id>-<slug>`、`docs/<slug>`、`chore/<slug>`。
 - 提交信息使用 Conventional Commits：`type(scope): summary`，正文写明关联 CORE/Task、变更范围、验证命令与结果。
 - 一个提交只表达一个逻辑变更；不把格式化、重构和功能混在一起。
@@ -37,9 +37,12 @@
 任何代码、脚本或文档结构改动完成后，必须实际运行：
 
 ```powershell
+python scripts/stage1_checks.py
 python scripts/verify_stage0.py
 python -m unittest discover -s tests -v
 ```
+
+阶段 1 服务层检查使用临时 SQLite；目标 API 测试为 `python -m pytest tests/stage1 -v`。若 TestClient/ASGI 被执行环境拒绝，必须如实记录“HTTP 未实测”，不得用服务层结果冒充。
 
 验证纪律：
 
