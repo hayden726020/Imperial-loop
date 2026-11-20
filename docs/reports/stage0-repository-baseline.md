@@ -7,7 +7,7 @@
 | 阶段 | 阶段 0（预研验证） |
 | 编写 | 哦鲸鲸（日常开发 Bot） |
 | 依据 | Master PRD V1.0（2026-11-20 批准）、V3.2 详细设计、仓库实际状态 |
-| 状态 | 远端 `origin/main` 已获取；v2 分支已建立；推送/PR 待验证 |
+| 状态 | 远端 `origin/main` 已获取；v2 分支已建立并本地验证；推送被沙箱拦截，PR 未创建 |
 
 ## 0. 结论摘要
 
@@ -18,7 +18,7 @@
 5. 本分支 `chore/stage0-bootstrap-v2` 从 `origin/main` 创建；本地孤立历史 `chore/stage0-bootstrap` 未带入、未 rebase、未 cherry-pick `[实测]`。
 6. 远端缺少 `Plan/`；为使五份交付与验证完整，本分支加入批准 Plan 基线（原文件复制，SHA-256 与第 2.3 节一致）`[实测]`。
 7. 阶段 0 最小结构、五份交付物、模板、验证脚本与测试已加入；默认验证零写入 `[实测]`。
-8. 推送 `chore/stage0-bootstrap-v2` 与创建 PR 尚未执行；若被权限/工具阻断，将在接入记录与交付说明中列明 `[待验证]`。
+8. 已尝试推送 `chore/stage0-bootstrap-v2`，被沙箱拦截；未创建 PR，未重试 `[实测]`。
 9. 未修改 `origin/main`、未强推、未改写历史、未删除远端资产 `[实测]`。
 
 ## 1. 核对范围与方法
@@ -109,7 +109,7 @@ Master PRD 的关键约束：
 | SSH 到 GitHub | `ssh -T git@github.com` → 连接被关闭，未获得认证成功信息 | `[实测]` |
 | `git ls-remote` / `git fetch` 直连 | 本会话被执行环境拦截；大肥龙规划师已在共享工作区 fetch 成功 | `[实测]` |
 
-结论：当前会话没有直接网络 Git 权限，但共享工作区已有 `origin/main`，本分支可安全从该引用创建。SSH 密钥存在不等于已在 GitHub 注册；未做公钥比对或登录测试 `[待验证]`。推送/PR 仍需验证凭据。
+结论：当前会话没有直接网络 Git 权限，但共享工作区已有 `origin/main`，本分支已安全从该引用创建。SSH 密钥存在不等于已在 GitHub 注册；未做公钥比对或登录测试 `[待验证]`。推送已被沙箱拦截，PR 需由有现有凭据的环境创建。
 
 ### 3.3 阻塞说明
 
@@ -240,7 +240,7 @@ python scripts/verify_stage0.py --output-dir .runtime/stage0-evidence
 - 已有中央任务账本、Worker、租约、Git Worktree、刑部验收或 GUI 中台
 - 已满足阶段 2 任一门禁
 - 已推送 v2 或已创建 PR
-- 远端存在其他 Bot 的未获取改动
+- 远端未来仍可能出现其他 Bot 的改动
 
 ## 8. v2 接入记录与后续
 
@@ -254,8 +254,8 @@ python scripts/verify_stage0.py --output-dir .runtime/stage0-evidence
 
 后续：
 
-6. 推送 `chore/stage0-bootstrap-v2`；仅在该分支操作。
-7. 创建 PR 供所有者审核；**不合并**。
+6. 由有现有凭据的成员/环境推送 `chore/stage0-bootstrap-v2`；本会话 push 已被沙箱拦截。
+7. 推送后创建 PR 供所有者审核；**不合并**。
 8. 在 PR 中说明：远端 README 已合并、Plan 基线已加入、孤立历史未推送、历史敏感信息未带入。
 9. **不要**把当前孤立提交 rebase/cherry-pick 到 `origin/main`，不要推送孤立历史。
 

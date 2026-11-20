@@ -15,7 +15,7 @@
 3. Codex CLI 在 PowerShell 中复测：`codex-cli 0.169.0-alpha.11.1`，退出码 0；`codex exec`、`-m/--model`、`-s/--sandbox`、`-C/--cd`、`--json`、`--skip-git-repo-check` 等参数存在 `[实测]`。Git Bash 直接执行同一入口仍报 `Exec format error`，属于 shell 入口差异，不是 CLI 不可用 `[实测]`。
 4. Claude CLI 在 PowerShell 中复测：`2.1.143 (Claude Code)`，退出码 0；`-p/--print`、`--output-format`、`--model`、`--permission-mode`、`--allowedTools`、`--max-budget-usd` 等参数存在 `[实测]`。此前 Git Bash 组合命令未返回，不能据此判定 CLI 不可用 `[实测]`。
 5. `gh`、`opencode`、`dsh` CLI 不在 PATH；`emulator`、`gradle` 不在 PATH；WSL 有自定义发行版（名称已脱敏），但未验证其工具链 `[实测]；[待验证]`。
-6. 没有可用的 GitHub 写凭据；`Imperial-loop` 在本会话无法核实，且推送/PR 无证据 `[实测]`。
+6. 共享工作区已由大肥龙规划师执行 `git fetch origin main`（EXIT 0），`origin/main` = `b345cafca3cc1e8ec4bc7d94a273b79d8a4998e3`，远端仅 `README.md`；本会话直接 Git 网络命令仍被沙箱拦截，且无 `gh`/写凭据，因此仅推送/PR 受阻 `[实测]`。
 7. 中央 Ubuntu 主机、五台 Worker、宿舍断电与恢复均未在本机实测；V3.2 中的硬件描述只能作为设计背景 `[文档依据·未实测]`。
 
 ## 1. 机器与系统
@@ -123,9 +123,10 @@ CLAUDE_VERSION_EXIT=0
 | 系统凭据 helper | `manager` | `[实测]` |
 | Windows 凭据中的 GitHub 目标 | 未发现 | `[实测]` |
 | `GITHUB_TOKEN` / `GH_TOKEN` | 不存在 | `[实测]` |
-| GitHub API 访问 | 可访问公共 API；`Imperial-loop` 返回 404 | `[实测]` |
+| GitHub API 访问 | 本会话 API 404；共享工作区 `git fetch origin main` EXIT 0 | `[实测]` |
 | GitHub SSH | 连接被关闭，未获得认证成功信息 | `[实测]` |
-| 远端推送/PR | 未执行，无写权限证据 | `[实测]` |
+| 远端 fetch | 共享工作区已取得 `b345caf...`；远端仅 `README.md` | `[实测]` |
+| 远端推送/PR | 本会话 push 被沙箱拦截；未创建 PR | `[实测]` |
 
 补充：
 
@@ -173,7 +174,8 @@ CLAUDE_VERSION_EXIT=0
 | 写文档、模板、报告 | 是 | 已实际完成 `[实测]` |
 | 运行 Python 自检/单测 | 是 | 已实际执行 `[实测]` |
 | 本地 Git 初始化/提交 | 是 | 需本地临时身份，不改全局配置 `[实测]` |
-| 拉取/推送 GitHub 仓库 | 否 | 本会话无法核实且无写凭据 `[实测]` |
+| 拉取 GitHub 仓库 | 是（共享工作区） | 大肥龙规划师已 fetch `origin/main`，`b345caf...` `[实测]` |
+| 推送 GitHub 仓库 | 否（本会话） | push 被沙箱拦截；无 `gh`/Token `[实测]` |
 | Codex CLI 版本/help | 是 | PowerShell 实测 0.169.0-alpha.11.1，非交互参数存在 `[实测]` |
 | Codex 非交互任务/许可 | 待验证 | 认证、模型固定、额度、跨机许可未验证 `[待验证]` |
 | Claude CLI 版本/help | 是 | PowerShell 实测 2.1.143，`--print` 等参数存在 `[实测]` |
