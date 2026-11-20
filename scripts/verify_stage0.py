@@ -160,7 +160,7 @@ DOC_RULES = {
     ],
 }
 
-SCAN_DIRS = [".github", "docs", "scripts", "tests", "evidence"]
+SCAN_DIRS = [".github", "docs", "scripts", "tests", "evidence", "control_plane/web"]
 ROOT_TEXT_NAMES = {".gitignore", ".gitattributes", ".editorconfig"}
 TEXT_SUFFIXES = {
     ".md",
@@ -175,6 +175,9 @@ TEXT_SUFFIXES = {
     ".cfg",
     ".ini",
     ".conf",
+    ".js",
+    ".css",
+    ".html",
 }
 EVIDENCE_TAG_RE = re.compile(r"\[(实测|文档依据|需开发|暂不可行|待验证)[^\]]*\]")
 NONSTANDARD_LITERALS = ["[安全约束]"]

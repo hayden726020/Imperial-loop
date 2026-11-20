@@ -4,7 +4,8 @@ import os
 
 from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from .db import Database
@@ -26,6 +27,7 @@ from .schemas import (
 from .service import ActorContext, DomainError, LedgerService
 
 router = APIRouter(prefix="/api/v1")
+WEB_DIR = os.path.join(os.path.dirname(__file__), "web")
 
 
 def get_service(request: Request) -> LedgerService:
@@ -449,7 +451,15 @@ def create_app(db_url: str | None = None) -> FastAPI:
 
     @app.get("/health")
     def health():
-        return service.health()
+        result = service.health()
+        result["bootstrapped"] = service.has_governor()
+        return result
+
+    @app.get("/", include_in_schema=False)
+    def index():
+        return FileResponse(os.path.join(WEB_DIR, "index.html"))
+
+    app.mount("/assets", StaticFiles(directory=WEB_DIR), name="assets")
 
     @app.exception_handler(DomainError)
     async def domain_error(_request: Request, exc: DomainError):

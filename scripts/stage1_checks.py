@@ -470,6 +470,40 @@ def run() -> None:
             )["task"]
             assert role_task2["test_status"] == "running"
 
+            attempt_task = service.create_task(
+                developer, project_id=project["id"], title="Attempt concurrency",
+                goal="concurrent attempt transition", priority="P2", difficulty="D2",
+                acceptance_criteria=[], constraints=[], idempotency_key="attempt-concurrency-task",
+            )["task"]
+            attempt_task = service.transition_task(
+                developer, attempt_task["id"], transition="ready",
+                expected_lifecycle_status="draft", expected_version=attempt_task["version"],
+                payload={}, idempotency_key="attempt-concurrency-ready",
+            )["task"]
+            concurrent_attempt = service.create_attempt(
+                agent, attempt_task["id"], revision_id=attempt_task["current_revision_id"],
+                worker_id=worker_created["id"], lease_id="attempt-lease",
+                idempotency_key="attempt-concurrency",
+            )["attempt"]
+
+            def concurrent_attempt_transition(index):
+                try:
+                    return "ok", service.transition_attempt(
+                        agent, concurrent_attempt["id"], expected_status="pending",
+                        status="running", evidence={},
+                        idempotency_key=f"attempt-concurrent-{index}",
+                    )
+                except DomainError as exc:
+                    return "error", exc.code
+
+            with ThreadPoolExecutor(max_workers=5) as pool:
+                attempt_results = list(pool.map(concurrent_attempt_transition, range(5)))
+            assert sum(1 for kind, _ in attempt_results if kind == "ok") == 1, attempt_results
+            assert sum(
+                1 for kind, code in attempt_results
+                if kind == "error" and code == "invalid_attempt_transition"
+            ) == 4, attempt_results
+
             failed_task = service.create_task(
                 developer, project_id=project["id"], title="Reopen task", goal="reopen",
                 priority="P2", difficulty="D2", acceptance_criteria=[], constraints=[],

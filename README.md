@@ -63,6 +63,7 @@
 │  ├─ stage1/                    # 阶段 1 子 PRD/架构/API/任务计划
 │  ├─ standards/                 # Git 协作规范
 │  └─ templates/                 # 子 PRD 模板
+├─ control_plane/web/            # 零构建 GUI（index/styles/app.js）
 ├─ scripts/
 │  ├─ verify_stage0.py           # 阶段 0 工件与环境自检（默认零写入）
 │  └─ stage1_checks.py           # 阶段 1 服务层行为检查
@@ -93,7 +94,24 @@ python -m unittest discover -s tests -v
 python -m pytest tests/stage1 -v
 ```
 
-本会话 TestClient/ASGI 被执行环境拒绝，HTTP 层尚未实测；不得以服务层通过冒充 HTTP 通过。
+HTTP/ASGI、真实 `uvicorn` 重启与 GUI HTTP 端到端链路已在具备端口权限的审查环境实测通过 `[实测]`；浏览器真实 DOM 点击/无头浏览器渲染仍需打开页面或使用无头浏览器验证 `[待验证]`。本会话的服务层检查不能替代 HTTP/浏览器验收。
+
+## 启动与 GUI
+
+```powershell
+python -m control_plane
+```
+
+默认访问 `http://127.0.0.1:8765/`。静态页面由 FastAPI 同源托管，无 Node 构建依赖。
+
+环境变量：
+
+- `IMPERIAL_HOST`：监听地址，默认 `127.0.0.1`，不要开放公网
+- `IMPERIAL_PORT`：端口，默认 `8765`
+- `IMPERIAL_DB_URL`：SQLite URL，默认 `sqlite:///data/control-plane.db`
+- `IMPERIAL_BOOTSTRAP_TOKEN`：仅当库中无最高治理者时用于自动初始化；不要把真实值写入仓库
+
+GUI 覆盖任务列表/创建/详情/六维状态/版本历史/事件与审计；所有数据来自真实 API。首次使用可初始化最高治理者并复制一次性 Token，之后用 Token 登录；Token 仅存 `sessionStorage`。
 
 `verify_stage0.py` 默认**不写任何文件**，只检查必需工件、章节、证据标签、DOCX SHA-256、相对链接和敏感性模式；任一检查失败时退出码为非零。需要留证据时显式指定输出目录：
 
@@ -105,8 +123,8 @@ python scripts/verify_stage0.py --output-dir .runtime/stage0-evidence
 
 ## 阶段边界
 
-- 阶段 1 尚未实现完整阶段 2 闭环、真实 Worker 调度、GUI 页面、模型路由或发布链。
-- 当前只提供本地 loopback API，未实现认证/项目隔离；不得在非可信网络暴露。
+- 阶段 1 已实现最小 V0.1 鉴权/项目隔离、六维账本与基础 GUI；尚未实现完整阶段 2 闭环、真实 Worker 调度、通知或模型路由/发布链。
+- 当前只提供本地 loopback API/GUI；Token 无过期/轮换/限流/TLS，不得在非可信网络暴露 `[需开发]`。
 - 不声称任何待验证能力已经可用；报告中的结论必须带证据等级。
 - `origin/main` 为 `7c06888`；当前分支从该提交创建；未修改 `main`，未强制推送。
 - 当前本地 `chore/stage0-bootstrap` 含历史敏感信息，未被带入当前分支，**绝不可推送**。

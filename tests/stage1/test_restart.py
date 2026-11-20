@@ -10,7 +10,8 @@ from tests.stage1.test_ledger import (
 )
 
 
-def test_test_07_restart_persists_task_revision_event_audit(db_url):
+def test_test_07_restart_persists_task_revision_event_audit(db_url, monkeypatch):
+    monkeypatch.delenv("IMPERIAL_BOOTSTRAP_TOKEN", raising=False)
     first_app = create_app(db_url)
     try:
         first = SyncASGIClient(first_app)

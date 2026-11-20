@@ -411,6 +411,49 @@ def test_test_05_project_role_and_auth_order(client):
     assert role_test2.status_code == 200, role_test2.text
 
 
+def test_test_05_attempt_concurrency(client):
+    team = setup_team(client)
+    worker = post_auth(
+        client,
+        team["worker_token"],
+        "/api/v1/workers",
+        {"name": "attempt-worker", "capabilities": ["git"], "resource_limits": {"cpu": 1}},
+        "attempt-worker",
+    ).json()
+    created = create_task(client, team["developer_token"], team["project"]["id"], "attempt-concurrency-task")
+    task = transition(client, team["developer_token"], created["task"], "ready", "draft", "attempt-ready")
+    attempt = post_auth(
+        client,
+        team["agent_token"],
+        f"/api/v1/tasks/{task['id']}/attempts",
+        {
+            "revision_id": task["current_revision_id"],
+            "worker_id": worker["id"],
+            "lease_id": "attempt-lease",
+        },
+        "attempt-concurrency",
+    ).json()["attempt"]
+
+    app = client.app
+
+    def concurrent(index):
+        worker_client = SyncASGIClient(app)
+        response = worker_client.post(
+            f"/api/v1/attempts/{attempt['id']}/transitions",
+            json={"expected_status": "pending", "status": "running", "evidence": {}},
+            headers={**auth(team["agent_token"]), "Idempotency-Key": f"attempt-concurrent-{index}"},
+        )
+        return response.status_code, response.json()
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        results = list(pool.map(concurrent, range(5)))
+    assert sum(1 for status, _ in results if status == 200) == 1, results
+    assert sum(1 for status, _ in results if status == 409) == 4, results
+    stored = client.get(f"/api/v1/attempts/{attempt['id']}", headers=auth(team["agent_token"]))
+    assert stored.status_code == 200
+    assert stored.json()["status"] == "running"
+
+
 def test_test_06_six_state_lifecycle_and_illegal_transitions(client):
     team = setup_team(client)
     task = create_task(client, team["developer_token"], team["project"]["id"])["task"]
