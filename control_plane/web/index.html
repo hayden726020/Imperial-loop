@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Imperial · 中央控制面</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">御</span>
+      <div>
+        <strong>Imperial</strong>
+        <small>中央控制面 · V0.1</small>
+      </div>
+    </div>
+    <div class="topbar-meta">
+      <span id="health-state" class="pill neutral">检查系统状态…</span>
+      <span id="session-state" class="pill neutral">未登录</span>
+    </div>
+  </header>
+
+  <div id="error-banner" class="error-banner hidden" role="alert"></div>
+
+  <main class="shell">
+    <aside class="sidebar">
+      <section class="panel session-panel">
+        <h2>身份会话</h2>
+        <p id="bootstrap-hint" class="hint">首次使用可初始化最高治理者；已有 Token 可直接登录。</p>
+        <form id="login-form" class="stack">
+          <label for="token-input">Actor Token</label>
+          <input id="token-input" type="password" autocomplete="off" placeholder="X-Actor-Token">
+          <div class="row">
+            <button type="submit" class="primary">登录</button>
+            <button type="button" id="logout-button" class="ghost">退出</button>
+          </div>
+        </form>
+        <div class="row bootstrap-row">
+          <input id="bootstrap-name" type="text" value="Governor" aria-label="初始化主体名称">
+          <button type="button" id="bootstrap-button" class="secondary">初始化</button>
+        </div>
+        <div id="bootstrap-token-wrap" class="token-once hidden">
+          <p class="hint">一次性 Token，仅显示这一次，请立即复制。</p>
+          <code id="bootstrap-token" class="token-display"></code>
+          <button type="button" id="copy-token-button" class="ghost">复制</button>
+        </div>
+        <div id="identity-card" class="identity-card hidden">
+          <div class="identity-line"><span id="actor-name"></span><span id="actor-type" class="role-badge"></span></div>
+          <p id="actor-id" class="mono subtle"></p>
+          <div id="memberships" class="memberships"></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="section-heading">
+          <h2>授权项目</h2>
+          <button type="button" id="refresh-projects" class="ghost compact">刷新</button>
+        </div>
+        <select id="project-select" aria-label="项目切换"></select>
+        <div id="project-empty" class="empty compact hidden">暂无授权项目。</div>
+        <form id="project-form" class="stack hidden">
+          <label for="project-name">新建项目</label>
+          <input id="project-name" type="text" placeholder="项目名称">
+          <input id="project-description" type="text" placeholder="描述（可选）">
+          <button type="submit" class="secondary">创建项目</button>
+        </form>
+      </section>
+    </aside>
+
+    <section class="workspace">
+      <div class="panel list-panel">
+        <div class="section-heading">
+          <h2>任务列表</h2>
+          <button type="button" id="refresh-tasks" class="ghost compact">刷新</button>
+        </div>
+        <div class="filter-row">
+          <select id="lifecycle-filter" aria-label="生命周期筛选">
+            <option value="">全部生命周期</option>
+            <option value="draft">draft</option>
+            <option value="ready">ready</option>
+            <option value="running">running</option>
+            <option value="failed">failed</option>
+            <option value="awaiting_test">awaiting_test</option>
+            <option value="testing">testing</option>
+            <option value="test_passed">test_passed</option>
+            <option value="test_failed">test_failed</option>
+            <option value="merge_pending">merge_pending</option>
+            <option value="merged">merged</option>
+            <option value="build_pending">build_pending</option>
+            <option value="built">built</option>
+            <option value="build_failed">build_failed</option>
+            <option value="release_pending">release_pending</option>
+            <option value="released">released</option>
+            <option value="awaiting_acceptance">awaiting_acceptance</option>
+            <option value="accepted">accepted</option>
+            <option value="acceptance_rejected">acceptance_rejected</option>
+            <option value="blocked">blocked</option>
+            <option value="cancelled">cancelled</option>
+          </select>
+          <button type="button" id="apply-filter" class="secondary compact">筛选</button>
+        </div>
+        <div id="task-loading" class="state-line hidden">加载任务…</div>
+        <div id="task-empty" class="empty hidden">当前项目暂无任务。可在下方创建。</div>
+        <div id="task-list" class="task-list"></div>
+
+        <form id="task-form" class="stack create-form">
+          <h3>创建任务</h3>
+          <label for="task-title">标题</label>
+          <input id="task-title" type="text" required placeholder="例如：实现登录页">
+          <label for="task-goal">目标</label>
+          <textarea id="task-goal" rows="2" required placeholder="要解决的真实问题"></textarea>
+          <div class="two-col">
+            <div><label for="task-priority">优先级</label><select id="task-priority"><option>P1</option><option selected>P2</option><option>P3</option></select></div>
+            <div><label for="task-difficulty">难度</label><select id="task-difficulty"><option>D1</option><option selected>D2</option><option>D3</option><option>D4</option></select></div>
+          </div>
+          <label for="task-acceptance">验收条件（每行一条）</label>
+          <textarea id="task-acceptance" rows="2"></textarea>
+          <label for="task-constraints">约束（每行一条）</label>
+          <textarea id="task-constraints" rows="2"></textarea>
+          <button type="submit" class="primary">创建任务</button>
+        </form>
+      </div>
+    </section>
+
+    <aside class="inspector">
+      <div id="detail-empty" class="empty">选择任务查看详情。</div>
+      <div id="detail-root" class="hidden">
+        <section class="panel">
+          <div class="section-heading">
+            <h2 id="detail-title"></h2>
+            <span id="detail-lifecycle" class="pill"></span>
+          </div>
+          <p id="detail-goal" class="goal"></p>
+          <dl class="meta-grid">
+            <div><dt>优先级</dt><dd id="detail-priority"></dd></div>
+            <div><dt>难度</dt><dd id="detail-difficulty"></dd></div>
+            <div><dt>创建者</dt><dd id="detail-creator" class="mono"></dd></div>
+            <div><dt>当前版本</dt><dd id="detail-revision"></dd></div>
+            <div><dt>版本号</dt><dd id="detail-version"></dd></div>
+          </dl>
+          <div class="detail-block"><h3>验收条件</h3><ul id="detail-acceptance"></ul></div>
+          <div class="detail-block"><h3>约束</h3><ul id="detail-constraints"></ul></div>
+        </section>
+
+        <section class="panel">
+          <h2>六维状态</h2>
+          <div id="status-grid" class="status-grid"></div>
+          <div class="detail-block">
+            <h3>推进状态</h3>
+            <div id="transition-buttons" class="button-cloud"></div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h2>修订任务</h2>
+          <form id="patch-form" class="stack">
+            <label for="patch-title">标题</label>
+            <input id="patch-title" type="text">
+            <label for="patch-goal">目标</label>
+            <textarea id="patch-goal" rows="2"></textarea>
+            <label for="patch-priority">优先级</label>
+            <input id="patch-priority" type="text">
+            <label for="patch-difficulty">难度</label>
+            <input id="patch-difficulty" type="text">
+            <button type="submit" class="secondary">生成不可变修订</button>
+          </form>
+        </section>
+
+        <section class="panel tabs-panel">
+          <div class="tabs" role="tablist">
+            <button type="button" class="tab active" data-tab="revisions">版本历史</button>
+            <button type="button" class="tab" data-tab="events">事件记录</button>
+            <button type="button" class="tab" data-tab="audit">审计记录</button>
+          </div>
+          <div id="tab-revisions" class="tab-body"></div>
+          <div id="tab-events" class="tab-body hidden"></div>
+          <div id="tab-audit" class="tab-body hidden"></div>
+        </section>
+      </div>
+    </aside>
+  </main>
+
+  <script src="/assets/app.js"></script>
+</body>
+</html>

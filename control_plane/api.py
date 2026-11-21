@@ -1,0 +1,492 @@
+from __future__ import annotations
+
+import os
+
+from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+
+from .db import Database
+from .schemas import (
+    ActorCreate,
+    AgentCreate,
+    AttemptCreate,
+    AttemptTransition,
+    BootstrapRequest,
+    HeartbeatCreate,
+    ProjectCreate,
+    ProjectMemberCreate,
+    RevisionCreate,
+    TaskCreate,
+    TaskPatch,
+    TransitionRequest,
+    WorkerCreate,
+)
+from .service import ActorContext, DomainError, LedgerService
+
+router = APIRouter(prefix="/api/v1")
+WEB_DIR = os.path.join(os.path.dirname(__file__), "web")
+
+
+def get_service(request: Request) -> LedgerService:
+    return request.app.state.service
+
+
+def _extract_token(authorization: str | None, x_actor_token: str | None) -> str | None:
+    if authorization:
+        value = authorization.strip()
+        if value.lower().startswith("bearer "):
+            return value[7:].strip()
+        return value
+    return x_actor_token
+
+
+def get_actor(
+    request: Request,
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    x_actor_token: str | None = Header(default=None, alias="X-Actor-Token"),
+) -> ActorContext:
+    return request.app.state.service.authenticate(_extract_token(authorization, x_actor_token))
+
+
+@router.post("/auth/bootstrap")
+def bootstrap(
+    body: BootstrapRequest,
+    service: LedgerService = Depends(get_service),
+):
+    actor, token = service.bootstrap_actor(body.name)
+    return {"actor": actor, "token": token}
+
+
+@router.get("/auth/me")
+def me(actor: ActorContext = Depends(get_actor), service: LedgerService = Depends(get_service)):
+    return service.me(actor)
+
+
+@router.post("/actors")
+def create_actor(
+    body: ActorCreate,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_actor(actor, name=body.name, actor_type=body.actor_type)
+
+
+@router.get("/actors")
+def list_actors(
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_actors(actor)
+
+
+@router.get("/actors/{actor_id}")
+def get_actor_by_id(
+    actor_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_actor(actor, actor_id)
+
+
+@router.post("/agents")
+def create_agent_legacy(
+    body: AgentCreate,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_actor(actor, name=body.name, actor_type="agent_service")
+
+
+@router.get("/agents")
+def list_agents_legacy(
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_actors(actor)
+
+
+@router.get("/agents/{agent_id}")
+def get_agent_legacy(
+    agent_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_actor(actor, agent_id)
+
+
+@router.post("/projects")
+def create_project(
+    body: ProjectCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_project(
+        actor,
+        name=body.name,
+        description=body.description,
+        idempotency_key=idempotency_key,
+    )["project"]
+
+
+@router.get("/projects")
+def list_projects(
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_projects(actor)
+
+
+@router.get("/projects/{project_id}")
+def get_project(
+    project_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_project(actor, project_id)
+
+
+@router.post("/projects/{project_id}/members")
+def add_member(
+    project_id: str,
+    body: ProjectMemberCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.add_member(
+        actor,
+        project_id,
+        actor_id=body.actor_id,
+        project_role=body.project_role,
+        idempotency_key=idempotency_key,
+    )["membership"]
+
+
+@router.get("/projects/{project_id}/members")
+def list_members(
+    project_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_members(actor, project_id)
+
+
+@router.post("/workers")
+def create_worker(
+    body: WorkerCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_worker(
+        actor,
+        name=body.name,
+        capabilities=body.capabilities,
+        resource_limits=body.resource_limits,
+        idempotency_key=idempotency_key,
+    )["worker"]
+
+
+@router.get("/workers")
+def list_workers(
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_workers(actor)
+
+
+@router.get("/workers/{worker_id}")
+def get_worker(
+    worker_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_worker(actor, worker_id)
+
+
+@router.post("/workers/{worker_id}/heartbeats")
+def heartbeat(
+    worker_id: str,
+    body: HeartbeatCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.heartbeat(
+        actor,
+        worker_id,
+        status=body.status,
+        metrics=body.metrics,
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.get("/workers/{worker_id}/heartbeats")
+def list_heartbeats(
+    worker_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_heartbeats(actor, worker_id)
+
+
+@router.post("/tasks")
+def create_task(
+    body: TaskCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_task(
+        actor,
+        project_id=body.project_id,
+        title=body.title,
+        goal=body.goal,
+        priority=body.priority,
+        difficulty=body.difficulty,
+        acceptance_criteria=body.acceptance_criteria,
+        constraints=body.constraints,
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.get("/tasks")
+def list_tasks(
+    project_id: str | None = None,
+    lifecycle_status: str | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_tasks(
+        actor,
+        project_id=project_id,
+        lifecycle_status=lifecycle_status,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/tasks/{task_id}")
+def get_task(
+    task_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_task(actor, task_id)
+
+
+@router.patch("/tasks/{task_id}")
+def patch_task(
+    task_id: str,
+    body: TaskPatch,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.patch_task(
+        actor,
+        task_id,
+        expected_revision_no=body.expected_revision_no,
+        title=body.title,
+        goal=body.goal,
+        priority=body.priority,
+        difficulty=body.difficulty,
+        acceptance_criteria=body.acceptance_criteria,
+        constraints=body.constraints,
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.post("/tasks/{task_id}/revisions")
+def create_revision(
+    task_id: str,
+    body: RevisionCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_revision(
+        actor,
+        task_id,
+        expected_revision_no=body.expected_revision_no,
+        title=body.title,
+        goal=body.goal,
+        acceptance_criteria=body.acceptance_criteria,
+        constraints=body.constraints,
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.get("/tasks/{task_id}/revisions")
+def list_revisions(
+    task_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_revisions(actor, task_id)
+
+
+@router.get("/tasks/{task_id}/revisions/{revision_no}")
+def get_revision(
+    task_id: str,
+    revision_no: int,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_revision(actor, task_id, revision_no)
+
+
+@router.post("/tasks/{task_id}/transitions")
+def transition_task(
+    task_id: str,
+    body: TransitionRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.transition_task(
+        actor,
+        task_id,
+        transition=body.transition,
+        expected_lifecycle_status=body.expected_lifecycle_status,
+        expected_version=body.expected_version,
+        payload=body.payload,
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.get("/tasks/{task_id}/events")
+def task_events(
+    task_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_task_events(actor, task_id)
+
+
+@router.post("/tasks/{task_id}/attempts")
+def create_attempt(
+    task_id: str,
+    body: AttemptCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_attempt(
+        actor,
+        task_id,
+        revision_id=body.revision_id,
+        worker_id=body.worker_id,
+        lease_id=body.lease_id,
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.get("/attempts/{attempt_id}")
+def get_attempt(
+    attempt_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_attempt(actor, attempt_id)
+
+
+@router.post("/attempts/{attempt_id}/transitions")
+def transition_attempt(
+    attempt_id: str,
+    body: AttemptTransition,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.transition_attempt(
+        actor,
+        attempt_id,
+        expected_status=body.expected_status,
+        status=body.status,
+        evidence=body.evidence,
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.get("/audit")
+def list_audit(
+    project_id: str | None = None,
+    object_type: str | None = None,
+    object_id: str | None = None,
+    actor_id: str | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_audit(
+        actor,
+        project_id=project_id,
+        object_type=object_type,
+        object_id=object_id,
+        actor_id=actor_id,
+        limit=limit,
+    )
+
+
+def create_app(db_url: str | None = None) -> FastAPI:
+    database = Database(
+        db_url or os.environ.get("IMPERIAL_DB_URL", "sqlite:///data/control-plane.db")
+    )
+    database.migrate()
+    service = LedgerService(database)
+    bootstrap_token = os.environ.get("IMPERIAL_BOOTSTRAP_TOKEN")
+    if bootstrap_token:
+        service.ensure_env_bootstrap(bootstrap_token)
+    app = FastAPI(title="Imperial Control Plane", version="0.2.0")
+    app.state.database = database
+    app.state.service = service
+    app.include_router(router)
+
+    @app.get("/health")
+    def health():
+        result = service.health()
+        result["bootstrapped"] = service.has_governor()
+        return result
+
+    @app.get("/", include_in_schema=False)
+    def index():
+        return FileResponse(os.path.join(WEB_DIR, "index.html"))
+
+    app.mount("/assets", StaticFiles(directory=WEB_DIR), name="assets")
+
+    @app.exception_handler(DomainError)
+    async def domain_error(_request: Request, exc: DomainError):
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"error": {"code": exc.code, "message": exc.message}},
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_request: Request, _exc: RequestValidationError):
+        return JSONResponse(
+            status_code=422,
+            content={"error": {"code": "validation_error", "message": "invalid request payload"}},
+        )
+
+    @app.exception_handler(IntegrityError)
+    async def integrity_error(_request: Request, _exc: IntegrityError):
+        return JSONResponse(
+            status_code=409,
+            content={"error": {"code": "conflict", "message": "database constraint conflict"}},
+        )
+
+    @app.exception_handler(SQLAlchemyError)
+    async def database_error(_request: Request, _exc: SQLAlchemyError):
+        return JSONResponse(
+            status_code=500,
+            content={"error": {"code": "internal_error", "message": "internal database error"}},
+        )
+
+    return app

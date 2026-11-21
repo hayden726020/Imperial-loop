@@ -1,0 +1,176 @@
+from sqlalchemy import JSON, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Project(Base):
+    __tablename__ = "projects"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, unique=True, nullable=False)
+    description: Mapped[str] = mapped_column(String, default="", nullable=False)
+    status: Mapped[str] = mapped_column(String, default="active", nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class AgentIdentity(Base):
+    __tablename__ = "agent_identities"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    role: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, default="active", nullable=False)
+    actor_type: Mapped[str] = mapped_column(
+        String, default="agent_service", nullable=False
+    )
+    token_hash: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+ActorIdentity = AgentIdentity
+
+
+class ProjectMembership(Base):
+    __tablename__ = "project_memberships"
+
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), primary_key=True)
+    actor_id: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), primary_key=True)
+    project_role: Mapped[str] = mapped_column(String, nullable=False)
+    granted_by: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class Worker(Base):
+    __tablename__ = "workers"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, unique=True, nullable=False)
+    status: Mapped[str] = mapped_column(String, default="offline", nullable=False)
+    capabilities: Mapped[list] = mapped_column("capabilities_json", JSON, default=list, nullable=False)
+    resource_limits: Mapped[dict] = mapped_column(
+        "resource_limits_json", JSON, default=dict, nullable=False
+    )
+    registered_at: Mapped[str] = mapped_column(String, nullable=False)
+    last_seen_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class WorkerHeartbeat(Base):
+    __tablename__ = "worker_heartbeats"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    worker_id: Mapped[str] = mapped_column(ForeignKey("workers.id"), nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    metrics: Mapped[dict] = mapped_column("metrics_json", JSON, default=dict, nullable=False)
+    beat_at: Mapped[str] = mapped_column(String, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class Task(Base):
+    __tablename__ = "tasks"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    goal: Mapped[str] = mapped_column(String, nullable=False)
+    priority: Mapped[str] = mapped_column(String, nullable=False)
+    difficulty: Mapped[str] = mapped_column(String, nullable=False)
+    lifecycle_status: Mapped[str] = mapped_column(String, default="draft", nullable=False)
+    execution_status: Mapped[str] = mapped_column(String, default="pending", nullable=False)
+    test_status: Mapped[str] = mapped_column(String, default="pending", nullable=False)
+    merge_status: Mapped[str] = mapped_column(String, default="not_applicable", nullable=False)
+    build_status: Mapped[str] = mapped_column(String, default="not_applicable", nullable=False)
+    release_status: Mapped[str] = mapped_column(String, default="not_applicable", nullable=False)
+    acceptance_status: Mapped[str] = mapped_column(String, default="pending", nullable=False)
+    created_by: Mapped[str | None] = mapped_column(String, nullable=True)
+    owner_actor_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    current_revision_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    current_revision_no: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class TaskRevision(Base):
+    __tablename__ = "task_revisions"
+    __table_args__ = (UniqueConstraint("task_id", "revision_no"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    revision_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    goal: Mapped[str] = mapped_column(String, nullable=False)
+    constraints: Mapped[list] = mapped_column("constraints_json", JSON, default=list, nullable=False)
+    acceptance_criteria: Mapped[list] = mapped_column(
+        "acceptance_json", JSON, default=list, nullable=False
+    )
+    created_by: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    content_hash: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class TaskEvent(Base):
+    __tablename__ = "task_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_id: Mapped[str] = mapped_column(String, unique=True, nullable=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    event_type: Mapped[str] = mapped_column(String, nullable=False)
+    actor_id: Mapped[str] = mapped_column(String, nullable=False)
+    payload: Mapped[dict] = mapped_column("payload_json", JSON, default=dict, nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class ExecutionAttempt(Base):
+    __tablename__ = "execution_attempts"
+    __table_args__ = (UniqueConstraint("task_id", "attempt_no"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    revision_id: Mapped[str] = mapped_column(ForeignKey("task_revisions.id"), nullable=False)
+    worker_id: Mapped[str] = mapped_column(ForeignKey("workers.id"), nullable=False)
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
+    lease_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    status: Mapped[str] = mapped_column(String, default="pending", nullable=False)
+    attempt_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    started_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    finished_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    evidence: Mapped[dict] = mapped_column("evidence_json", JSON, default=dict, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class AuditEvent(Base):
+    __tablename__ = "audit_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    audit_id: Mapped[str] = mapped_column(String, unique=True, nullable=False)
+    actor_type: Mapped[str] = mapped_column(String, nullable=False)
+    actor_id: Mapped[str] = mapped_column(String, nullable=False)
+    action: Mapped[str] = mapped_column(String, nullable=False)
+    object_type: Mapped[str] = mapped_column(String, nullable=False)
+    object_id: Mapped[str] = mapped_column(String, nullable=False)
+    project_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    payload: Mapped[dict] = mapped_column("payload_json", JSON, default=dict, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class IdempotencyKey(Base):
+    __tablename__ = "idempotency_keys"
+
+    scope: Mapped[str] = mapped_column(String, primary_key=True)
+    key: Mapped[str] = mapped_column(String, primary_key=True)
+    request_hash: Mapped[str] = mapped_column(String, nullable=False)
+    response_status: Mapped[int] = mapped_column(Integer, nullable=False)
+    response_json: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
