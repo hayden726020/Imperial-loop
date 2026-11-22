@@ -17,10 +17,12 @@ EXPECTED_LEGACY_LF_SHA256 = "0db3ca1b3411ca69bd17d4b383cd4dd0af7ceac5bb9d22cb15d
 EXPECTED_PREVIOUS_LF_SHA256 = "fe2bcbd8d0f5a97c0f4492658ad418cd722313ca846411c1932d36606382b6e6"
 EXPECTED_PREVIOUS3_LF_SHA256 = "a3f7d2356e5fdf5b7333329e33365b1d0376642d7ec552d34df99eb2fa2391f8"
 EXPECTED_PREVIOUS4_LF_SHA256 = "fc1453b0c04484565c54dc0acf00c2c24a78ba05f6daf07999dd8556f9a0f312"
+EXPECTED_PREVIOUS5_LF_SHA256 = "4bfdadac9ede616aef8dce3b2c2dc4ce68ae3aa337a805df7c2434f08c6efba4"
 LEGACY_RELATIVE = "ci/w12/frozen-37.lf.sha256"
 PREVIOUS_RELATIVE = "ci/w12/frozen-37.lf.v2.sha256"
 PREVIOUS3_RELATIVE = "ci/w12/frozen-37.lf.v3.sha256"
 PREVIOUS4_RELATIVE = "ci/w12/frozen-37.lf.v4.sha256"
+PREVIOUS5_RELATIVE = "ci/w12/frozen-37.lf.v5.sha256"
 HASH_LINE = re.compile(r"^(?P<digest>[0-9a-fA-F]{64})  (?P<path>\S.*)$")
 DRIVE_PREFIX = re.compile(r"^[A-Za-z]:")
 UNSAFE_PATH_CHARS = re.compile(r"[\\\x00-\x1f]")
@@ -139,6 +141,8 @@ def verify(
     previous3_blob_bytes: bytes | None = None,
     previous4_path: Path | None = None,
     previous4_blob_bytes: bytes | None = None,
+    previous5_path: Path | None = None,
+    previous5_blob_bytes: bytes | None = None,
 ) -> dict:
     root = Path.cwd() if root is None else Path(root)
     violations: list[str] = []
@@ -189,6 +193,21 @@ def verify(
             violations,
         )
 
+    previous5_index: dict[str, str] = {}
+    previous5 = None
+    if previous5_path is None:
+        violations.append("previous5_manifest_missing")
+    else:
+        previous5_entries = load_entries(previous5_path, violations)
+        previous5_index = index_entries(previous5_entries, "previous5", violations)
+        previous5 = known_identity(
+            previous5_path,
+            previous5_blob_bytes,
+            EXPECTED_PREVIOUS5_LF_SHA256,
+            "previous5",
+            violations,
+        )
+
     try:
         legacy_bytes = legacy_path.read_bytes()
     except OSError as exc:
@@ -236,15 +255,18 @@ def verify(
     previous_paths = set(previous_index)
     previous3_paths = set(previous3_index)
     previous4_paths = set(previous4_index)
+    previous5_paths = set(previous5_index)
     legacy_path_sets_equal = manifest_paths == legacy_paths
     previous_path_sets_equal = manifest_paths == previous_paths
     previous3_path_sets_equal = manifest_paths == previous3_paths
     previous4_path_sets_equal = manifest_paths == previous4_paths
+    previous5_path_sets_equal = manifest_paths == previous5_paths
     path_sets_equal = (
         legacy_path_sets_equal
         and previous_path_sets_equal
         and previous3_path_sets_equal
         and previous4_path_sets_equal
+        and previous5_path_sets_equal
     )
     if not legacy_path_sets_equal:
         violations.append("legacy_path_set_mismatch")
@@ -254,6 +276,8 @@ def verify(
         violations.append("previous3_path_set_mismatch")
     if not previous4_path_sets_equal:
         violations.append("previous4_path_set_mismatch")
+    if not previous5_path_sets_equal:
+        violations.append("previous5_path_set_mismatch")
 
     if DOM_FIXTURE not in manifest_index:
         violations.append("manifest_missing_dom_fixture")
@@ -264,6 +288,7 @@ def verify(
         ("previous", previous_index),
         ("previous3", previous3_index),
         ("previous4", previous4_index),
+        ("previous5", previous5_index),
     ):
         if index and DOM_FIXTURE not in index:
             violations.append(f"{label}_missing_dom_fixture")
@@ -286,6 +311,7 @@ def verify(
     previous_shared_matches = compare_shared(previous_index, "previous")
     previous3_shared_matches = compare_shared(previous3_index, "previous3")
     previous4_shared_matches = compare_shared(previous4_index, "previous4")
+    previous5_shared_matches = compare_shared(previous5_index, "previous5")
 
     verified_files = 0
     for path, expected in manifest_index.items():
@@ -314,6 +340,7 @@ def verify(
         "previous_files": len(previous_index),
         "previous3_files": len(previous3_index),
         "previous4_files": len(previous4_index),
+        "previous5_files": len(previous5_index),
         "legacy_identity_match": legacy_identity,
         "legacy_identity_sha256_raw": legacy_raw,
         "legacy_identity_sha256_lf": legacy_lf,
@@ -360,10 +387,22 @@ def verify(
         "previous4_shared_hash_matches": previous4_shared_matches,
         "previous4_shared_hash_expected": EXPECTED_SHARED,
         "previous4_identity_note": "fourth CI run frozen identity; v4 manifest must remain unchanged",
+        "previous5_manifest": str(previous5_path),
+        "previous5_manifest_sha256": previous5["raw"] if previous5 else None,
+        "previous5_manifest_sha256_lf": previous5["lf"] if previous5 else None,
+        "previous5_identity_sha256_lf": previous5["blob_lf"] if previous5 else None,
+        "previous5_identity_expected_lf_sha256": EXPECTED_PREVIOUS5_LF_SHA256,
+        "previous5_identity_match": previous5["identity"] if previous5 else False,
+        "previous5_blob_lf_match": previous5["blob_match"] if previous5 else False,
+        "previous5_worktree_content_match": previous5["worktree_match"] if previous5 else False,
+        "previous5_shared_hash_matches": previous5_shared_matches,
+        "previous5_shared_hash_expected": EXPECTED_SHARED,
+        "previous5_identity_note": "fifth CI run frozen identity; v5 manifest must remain unchanged",
         "legacy_path_sets_equal": legacy_path_sets_equal,
         "previous_path_sets_equal": previous_path_sets_equal,
         "previous3_path_sets_equal": previous3_path_sets_equal,
         "previous4_path_sets_equal": previous4_path_sets_equal,
+        "previous5_path_sets_equal": previous5_path_sets_equal,
         "path_sets_equal": path_sets_equal,
         "unique_paths": len(manifest_paths),
         "shared_hash_matches": shared_matches,
@@ -386,10 +425,11 @@ def verify(
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--manifest", default="ci/w12/frozen-37.lf.v5.sha256")
+    parser.add_argument("--manifest", default="ci/w12/frozen-37.lf.v6.sha256")
     parser.add_argument("--previous-manifest", default="ci/w12/frozen-37.lf.v2.sha256")
     parser.add_argument("--previous3-manifest", default="ci/w12/frozen-37.lf.v3.sha256")
     parser.add_argument("--previous4-manifest", default="ci/w12/frozen-37.lf.v4.sha256")
+    parser.add_argument("--previous5-manifest", default="ci/w12/frozen-37.lf.v5.sha256")
     parser.add_argument("--legacy-manifest", default="ci/w12/frozen-37.lf.sha256")
     args = parser.parse_args()
     root = Path.cwd()
@@ -404,6 +444,8 @@ def main() -> int:
         read_git_blob(root, PREVIOUS3_RELATIVE),
         Path(args.previous4_manifest),
         read_git_blob(root, PREVIOUS4_RELATIVE),
+        Path(args.previous5_manifest),
+        read_git_blob(root, PREVIOUS5_RELATIVE),
     )
     print(json.dumps(result, ensure_ascii=False))
     return 0 if result["status"] == "ok" else 1

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 import socket
@@ -321,13 +322,41 @@ def test_real_dom_login_navigation_task_and_worker(live_gui, width):
         page.fill("#task-goal", "created through real browser")
         page.click('#task-form button[type=submit]')
         _wait_text(page, "#task-list", "DOM task")
+        page.wait_for_function(
+            "() => document.querySelector('#detail-title').textContent.trim() === 'DOM task'"
+        )
+        page.wait_for_function(
+            "() => document.querySelector('#patch-title').value === 'DOM task'"
+        )
+        page.wait_for_function(
+            "() => document.querySelector('#detail-revision').textContent.trim() === '1'"
+        )
+        page.wait_for_function(
+            "() => document.querySelector('#detail-version').textContent.trim() === '1'"
+        )
         task_card = page.locator("#task-list .task-card").filter(has_text="DOM task")
         assert task_card.count() == 1
+        page.fill("#patch-title", "__select_pending__")
         task_card.click()
-        _wait_text(page, "#detail-title", "DOM task")
+        page.wait_for_function(
+            "() => document.querySelector('#patch-title').value === 'DOM task'"
+        )
+        page.wait_for_function(
+            "() => document.querySelector('#detail-revision').textContent.trim() === '1'"
+        )
+        assert page.input_value("#patch-goal") == "created through real browser"
 
         page.fill("#patch-title", "DOM task v2")
-        page.click('#patch-form button[type=submit]')
+        assert page.input_value("#patch-title") == "DOM task v2"
+        with page.expect_response(
+            lambda response: response.request.method == "PATCH"
+            and "/api/v1/tasks/" in response.url
+        ) as patch_info:
+            page.click('#patch-form button[type=submit]')
+        patch_response = patch_info.value
+        assert patch_response.status == 200, patch_response.status
+        patch_body = json.loads(patch_response.request.post_data or "{}")
+        assert patch_body.get("title") == "DOM task v2", patch_body.get("title")
         _wait_text(page, "#detail-title", "DOM task v2")
         page.click('.tab[data-tab="revisions"]')
         _wait_text(page, "#tab-revisions", "Revision 2")
