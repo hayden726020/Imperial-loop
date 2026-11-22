@@ -1,0 +1,232 @@
+name: W12 Full Regression
+
+on:
+  pull_request:
+    types:
+      - labeled
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: w12-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  w12:
+    name: W12 full regression
+    if: >
+      github.event.label.name == 'w12-full-regression' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.head.ref == 'feat/stage1-worker-lease-gui-v02'
+    runs-on: windows-2025
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout (read-only, no persisted credentials)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Python 3.14
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements-control-plane.txt
+
+      - name: Record event SHAs and actual checkout
+        shell: powershell
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SHA: ${{ github.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_MERGE_COMMIT_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_REF: ${{ github.ref }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          LABEL_NAME: ${{ github.event.label.name }}
+        run: |
+          New-Item -ItemType Directory -Force .runtime/w12-ci | Out-Null
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "git rev-parse HEAD failed" }
+          if ($actual -ne $env:EVENT_SHA) {
+            throw "checkout contract mismatch: actual=$actual event=$env:EVENT_SHA"
+          }
+          $metadata = [ordered]@{
+            event = $env:EVENT_NAME
+            label = $env:LABEL_NAME
+            event_sha = $env:EVENT_SHA
+            actual_checkout_sha = $actual
+            pr_number = $env:PR_NUMBER
+            pr_head_sha = $env:PR_HEAD_SHA
+            pr_base_sha = $env:PR_BASE_SHA
+            pr_merge_commit_sha = $env:PR_MERGE_COMMIT_SHA
+            pr_head_ref = $env:PR_HEAD_REF
+            pr_base_ref = $env:PR_BASE_REF
+            pr_ref = $env:PR_REF
+            run_id = $env:RUN_ID
+            run_attempt = $env:RUN_ATTEMPT
+            post_merge_main_sha = "unknown until merge; never inferred from event or checkout"
+          }
+          $metadata | ConvertTo-Json -Depth 6 | Set-Content .runtime/w12-ci/metadata.json -Encoding utf8
+          "actual_checkout_sha=$actual" | Set-Content .runtime/w12-ci/sha-note.txt -Encoding utf8
+
+      - name: Verify 37-file portable snapshot and CI files
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $base = "51c4b881db5509dc7d9d8457ec9823b0138546cf"
+          if (-not (Test-Path "ci/w12/frozen-37.lf.sha256")) { throw "portable 37-file hash list missing; PR must include it" }
+          if (-not (Test-Path "ci/w12/verify_frozen.py")) { throw "portable verifier missing; PR must include it" }
+          if (-not (Test-Path "ci/w12/checkout_contract.py")) { throw "checkout contract gate missing; PR must include it" }
+          if (-not (Test-Path ".github/workflows/w12-full-regression.yml")) { throw "CI workflow file missing from PR head" }
+          git ls-files --error-unmatch ci/w12/frozen-37.lf.sha256 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "frozen hash list is not tracked in PR head" }
+          git ls-files --error-unmatch ci/w12/verify_frozen.py | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "portable verifier is not tracked in PR head" }
+          git ls-files --error-unmatch ci/w12/checkout_contract.py | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "checkout contract gate is not tracked in PR head" }
+          git cat-file -e "$base^{commit}"
+          if ($LASTEXITCODE -ne 0) { throw "batch base commit is not present in checkout" }
+          git merge-base --is-ancestor $base HEAD
+          if ($LASTEXITCODE -ne 0) { throw "batch base is not an ancestor of actual checkout" }
+          python ci/w12/verify_frozen.py | Tee-Object -Append .runtime/w12-ci/preflight.txt
+          if ($LASTEXITCODE -ne 0) { throw "37-file normalized hash verification failed" }
+          "checkout_byte_note=Git bytes may be CRLF or LF; hashes normalized CRLF->LF" | Tee-Object -Append .runtime/w12-ci/preflight.txt
+
+      - name: Checkout contract gate before pytest
+        shell: powershell
+        env:
+          EVENT_SHA: ${{ github.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_MERGE_COMMIT_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "git rev-parse HEAD failed" }
+          python ci/w12/checkout_contract.py --actual "$actual" --event "$env:EVENT_SHA" --head "$env:PR_HEAD_SHA" --merge "$env:PR_MERGE_COMMIT_SHA" | Tee-Object -Append .runtime/w12-ci/preflight.txt
+          if ($LASTEXITCODE -ne 0) { throw "checkout contract gate failed before pytest" }
+          "checkout_contract=actual==event; merge==actual; actual!=head" | Tee-Object -Append .runtime/w12-ci/preflight.txt
+
+      - name: Toolchain preflight (fail if missing, no fallback)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -c "import sys; print(sys.version); assert sys.version_info[:2] == (3, 14), 'Python 3.14 required'"
+          if ($LASTEXITCODE -ne 0) { throw "Python 3.14 preflight failed" }
+
+          $edgePaths = @(
+            "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            "C:\Program Files\Microsoft\Edge\Application\msedge.exe"
+          )
+          $edge = $edgePaths | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $edge) { throw "Microsoft Edge is not present on the runner" }
+          $edgeVersion = (Get-Item $edge).VersionInfo.ProductVersion
+          "EDGE_PATH=$edge" | Tee-Object -Append .runtime/w12-ci/preflight.txt
+          "EDGE_VERSION=$edgeVersion" | Tee-Object -Append .runtime/w12-ci/preflight.txt
+          "PYTHON_VERSION=$(python --version)" | Tee-Object -Append .runtime/w12-ci/preflight.txt
+
+          $imperial = Get-ChildItem Env: | Where-Object { $_.Name -like "IMPERIAL_*" }
+          if ($imperial) { throw "Unexpected IMPERIAL_* environment present; refusing to run" }
+
+      - name: Install pinned test dependencies only
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install --disable-pip-version-check --no-input -r requirements-control-plane.txt
+          if ($LASTEXITCODE -ne 0) { throw "base requirements install failed" }
+          python -m pip install --disable-pip-version-check --no-input "psutil==7.2.2" "playwright==1.65.2"
+          if ($LASTEXITCODE -ne 0) { throw "test dependency install failed" }
+          python -m pip check
+          if ($LASTEXITCODE -ne 0) { throw "pip check failed" }
+
+      - name: Dependency preflight (fixed versions)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -c "from importlib.metadata import version; assert version('pytest') == '9.0.3', version('pytest'); assert version('psutil') == '7.2.2'; assert version('playwright') == '1.65.2'; print('dependency versions OK')"
+          if ($LASTEXITCODE -ne 0) { throw "dependency version preflight failed" }
+          python -c "import playwright.sync_api; print('playwright import OK')"
+          if ($LASTEXITCODE -ne 0) { throw "playwright import failed" }
+
+      - name: Run original three-directory W12 pytest
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force .runtime/w12-ci | Out-Null
+          "started" | Set-Content .runtime/w12-ci/started.flag -Encoding utf8
+          $junit = ".runtime/w12-ci/junit.xml"
+          $log = ".runtime/w12-ci/pytest.log"
+          python -m pytest -p no:cacheprovider tests/stage1 tests/stage1_worker tests/stage1_gui_v02 -q --junitxml=$junit --log-file=$log
+          $code = $LASTEXITCODE
+          "$code" | Set-Content .runtime/w12-ci/exit-code.txt -Encoding utf8
+          "pytest_exit_code=$code" | Tee-Object -Append .runtime/w12-ci/preflight.txt
+          exit $code
+
+      - name: Guard missing JUnit or exit code (never pass without report)
+        if: always()
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force .runtime/w12-ci | Out-Null
+          $started = Test-Path .runtime/w12-ci/started.flag
+          $junit = Test-Path .runtime/w12-ci/junit.xml
+          $exit = Test-Path .runtime/w12-ci/exit-code.txt
+          if (-not $started) {
+            "not_started" | Set-Content .runtime/w12-ci/result.txt -Encoding utf8
+            throw "W12 not started; this is not a pass"
+          }
+          if (-not $junit -or -not $exit) {
+            "indeterminate_missing_report" | Set-Content .runtime/w12-ci/result.txt -Encoding utf8
+            throw "pytest started but JUnit or exit code is missing; result is indeterminate, not pass"
+          }
+          "reported" | Set-Content .runtime/w12-ci/result.txt -Encoding utf8
+
+      - name: Classify test results from JUnit
+        if: always()
+        shell: powershell
+        run: |
+          $junit = ".runtime/w12-ci/junit.xml"
+          if (-not (Test-Path $junit)) {
+            $result = if (Test-Path .runtime/w12-ci/started.flag) { "indeterminate_missing_report" } else { "not_started" }
+            "$result" | Set-Content .runtime/w12-ci/classification.txt -Encoding utf8
+            exit 0
+          }
+          [xml]$doc = Get-Content $junit
+          $cases = @($doc.testsuites.testsuite.testcase)
+          $groups = $cases | Group-Object {
+            if ($_.classname -match "^tests\.stage1_gui_v02") { "stage1_gui_v02" }
+            elseif ($_.classname -match "^tests\.stage1_worker") { "stage1_worker" }
+            elseif ($_.classname -match "^tests\.stage1") { "stage1" }
+            else { "other" }
+          }
+          $lines = @("category|tests|failures|errors|skipped")
+          foreach ($group in $groups) {
+            $failures = @($group.Group | Where-Object { $_.failure }).Count
+            $errors = @($group.Group | Where-Object { $_.error }).Count
+            $skipped = @($group.Group | Where-Object { $_.skipped }).Count
+            $lines += "$($group.Name)|$($group.Count)|$failures|$errors|$skipped"
+          }
+          $totalFailures = @($cases | Where-Object { $_.failure }).Count
+          $totalErrors = @($cases | Where-Object { $_.error }).Count
+          $totalSkipped = @($cases | Where-Object { $_.skipped }).Count
+          $lines += "total|$($cases.Count)|$totalFailures|$totalErrors|$totalSkipped"
+          $lines | Set-Content .runtime/w12-ci/classification.txt -Encoding utf8
+          $lines | Add-Content $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload short-lived evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: w12-evidence-${{ github.run_id }}
+          path: .runtime/w12-ci/
+          if-no-files-found: warn
+          include-hidden-files: true
+          retention-days: 7

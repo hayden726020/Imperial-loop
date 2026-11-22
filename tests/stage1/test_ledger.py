@@ -94,6 +94,54 @@ def transition(client, token, task, name, expected, key):
     return response.json()["task"]
 
 
+def execution_lease(client, team, task, project_id, key_prefix):
+    worker = post_auth(
+        client,
+        team["worker_token"],
+        "/api/v1/workers",
+        {
+            "name": f"exec-worker-{key_prefix}-{project_id}",
+            "capabilities": ["git"],
+            "resource_limits": {"cpu_percent": 80, "memory_mb": 8192, "disk_mb": 10240, "slots": 1},
+        },
+        f"{key_prefix}-worker",
+    )
+    assert worker.status_code == 200, worker.text
+    worker_id = worker.json()["id"]
+    instance = post_auth(
+        client,
+        team["worker_token"],
+        f"/api/v1/workers/{worker_id}/instances",
+        {
+            "worker_id": worker_id,
+            "boot_id": f"boot-{key_prefix}-{project_id}",
+            "capabilities": ["git"],
+            "resource_limits": {"cpu_percent": 80, "memory_mb": 8192},
+        },
+        f"{key_prefix}-instance",
+    )
+    assert instance.status_code == 200, instance.text
+    beat = post_auth(client, team["worker_token"],
+        f"/api/v1/worker-instances/{instance.json()['instance_id']}/heartbeats",
+        {"status": "online", "metrics": {"cpu_percent": 1, "memory_mb": 100, "disk_used_mb": 100}},
+        f"{key_prefix}-beat")
+    assert beat.status_code == 200, beat.text
+    lease = post_auth(
+        client,
+        team["worker_token"],
+        f"/api/v1/tasks/{task['id']}/leases",
+        {
+            "worker_id": worker_id,
+            "worker_instance_id": instance.json()["instance_id"],
+            "revision_id": task["current_revision_id"],
+            "ttl_seconds": 300,
+        },
+        f"{key_prefix}-lease",
+    )
+    assert lease.status_code == 200, lease.text
+    return lease.json()
+
+
 def setup_team(client):
     governor_token, governor = bootstrap(client)
     developer_token, developer = create_actor(client, governor_token, "Developer", "developer")
@@ -333,10 +381,12 @@ def test_test_05_project_role_and_auth_order(client):
     role_project = create_project(client, team["governor_token"], "Role Project")
     add_member(client, team["governor_token"], role_project["id"], team["developer"]["id"], "tester")
     add_member(client, team["governor_token"], role_project["id"], team["agent"]["id"], "agent_service")
+    add_member(client, team["governor_token"], role_project["id"], team["worker"]["id"], "worker_service")
     role_task = create_task(client, team["governor_token"], role_project["id"], "role-task", "Role task")["task"]
     role_task = transition(client, team["governor_token"], role_task, "ready", "draft", "role-ready")
-    role_task = transition(client, team["agent_token"], role_task, "start_execution", "ready", "role-run")
-    role_task = transition(client, team["agent_token"], role_task, "execution_succeeded", "running", "role-done")
+    execution_lease(client, team, role_task, role_project["id"], "role")
+    role_task = transition(client, team["worker_token"], role_task, "start_execution", "ready", "role-run")
+    role_task = transition(client, team["worker_token"], role_task, "execution_succeeded", "running", "role-done")
 
     assert post_auth(
         client,
@@ -377,10 +427,12 @@ def test_test_05_project_role_and_auth_order(client):
     role_project2 = create_project(client, team["governor_token"], "Role Project 2")
     add_member(client, team["governor_token"], role_project2["id"], team["tester"]["id"], "developer")
     add_member(client, team["governor_token"], role_project2["id"], team["agent"]["id"], "agent_service")
+    add_member(client, team["governor_token"], role_project2["id"], team["worker"]["id"], "worker_service")
     role_task2 = create_task(client, team["governor_token"], role_project2["id"], "role-task-2", "Role task 2")["task"]
     role_task2 = transition(client, team["governor_token"], role_task2, "ready", "draft", "role2-ready")
-    role_task2 = transition(client, team["agent_token"], role_task2, "start_execution", "ready", "role2-run")
-    role_task2 = transition(client, team["agent_token"], role_task2, "execution_succeeded", "running", "role2-done")
+    execution_lease(client, team, role_task2, role_project2["id"], "role2")
+    role_task2 = transition(client, team["worker_token"], role_task2, "start_execution", "ready", "role2-run")
+    role_task2 = transition(client, team["worker_token"], role_task2, "execution_succeeded", "running", "role2-done")
     assert post_auth(
         client,
         team["tester_token"],
@@ -417,12 +469,47 @@ def test_test_05_attempt_concurrency(client):
         client,
         team["worker_token"],
         "/api/v1/workers",
-        {"name": "attempt-worker", "capabilities": ["git"], "resource_limits": {"cpu": 1}},
+        {"name": "attempt-worker", "capabilities": ["git"], "resource_limits": {"cpu_percent": 80, "memory_mb": 8192, "disk_mb": 10240, "slots": 1}},
         "attempt-worker",
     ).json()
     created = create_task(client, team["developer_token"], team["project"]["id"], "attempt-concurrency-task")
     task = transition(client, team["developer_token"], created["task"], "ready", "draft", "attempt-ready")
-    attempt = post_auth(
+    instance = post_auth(
+        client,
+        team["worker_token"],
+        f"/api/v1/workers/{worker['id']}/instances",
+        {
+            "worker_id": worker["id"],
+            "boot_id": "attempt-boot",
+            "capabilities": ["git"],
+            "resource_limits": {"cpu_percent": 80},
+        },
+        "attempt-instance",
+    )
+    assert instance.status_code == 200, instance.text
+    instance_id = instance.json()["instance_id"]
+    beat = post_auth(client, team["worker_token"],
+        f"/api/v1/worker-instances/{instance_id}/heartbeats",
+        {"status": "online", "metrics": {"cpu_percent": 1, "memory_mb": 100, "disk_used_mb": 100}},
+        "attempt-initial-beat")
+    assert beat.status_code == 200, beat.text
+    lease = post_auth(
+        client,
+        team["worker_token"],
+        f"/api/v1/tasks/{task['id']}/leases",
+        {
+            "worker_id": worker["id"],
+            "worker_instance_id": instance_id,
+            "revision_id": task["current_revision_id"],
+            "ttl_seconds": 30,
+        },
+        "attempt-lease",
+    )
+    assert lease.status_code == 200, lease.text
+    attempt = lease.json()["attempt"]
+    lease_row = lease.json()["lease"]
+
+    legacy = post_auth(
         client,
         team["agent_token"],
         f"/api/v1/tasks/{task['id']}/attempts",
@@ -431,8 +518,10 @@ def test_test_05_attempt_concurrency(client):
             "worker_id": worker["id"],
             "lease_id": "attempt-lease",
         },
-        "attempt-concurrency",
-    ).json()["attempt"]
+        "attempt-legacy",
+    )
+    assert legacy.status_code == 409
+    assert legacy.json()["error"]["code"] == "lease_required"
 
     app = client.app
 
@@ -441,7 +530,12 @@ def test_test_05_attempt_concurrency(client):
         response = worker_client.post(
             f"/api/v1/attempts/{attempt['id']}/transitions",
             json={"expected_status": "pending", "status": "running", "evidence": {}},
-            headers={**auth(team["agent_token"]), "Idempotency-Key": f"attempt-concurrent-{index}"},
+            headers={
+                **auth(team["worker_token"]),
+                "Idempotency-Key": f"attempt-concurrent-{index}",
+                "X-Lease-Id": lease_row["lease_id"],
+                "X-Lease-Epoch": str(lease_row["epoch"]),
+            },
         )
         return response.status_code, response.json()
 
@@ -458,8 +552,9 @@ def test_test_06_six_state_lifecycle_and_illegal_transitions(client):
     team = setup_team(client)
     task = create_task(client, team["developer_token"], team["project"]["id"])["task"]
     task = transition(client, team["developer_token"], task, "ready", "draft", "s1")
-    task = transition(client, team["agent_token"], task, "start_execution", "ready", "s2")
-    task = transition(client, team["agent_token"], task, "execution_succeeded", "running", "s3")
+    execution_lease(client, team, task, team["project"]["id"], "six")
+    task = transition(client, team["worker_token"], task, "start_execution", "ready", "s2")
+    task = transition(client, team["worker_token"], task, "execution_succeeded", "running", "s3")
     task = transition(client, team["tester_token"], task, "start_test", "awaiting_test", "s4")
     task = transition(client, team["tester_token"], task, "test_passed", "testing", "s5")
     task = transition(client, team["developer_token"], task, "begin_merge", "test_passed", "s6")
@@ -496,8 +591,9 @@ def test_test_06_six_state_lifecycle_and_illegal_transitions(client):
 
     failed = create_task(client, team["developer_token"], team["project"]["id"], "reopen-api", "Reopen")
     failed = transition(client, team["developer_token"], failed["task"], "ready", "draft", "reopen-ready")
-    failed = transition(client, team["agent_token"], failed, "start_execution", "ready", "reopen-run")
-    failed = transition(client, team["agent_token"], failed, "execution_failed", "running", "reopen-fail")
+    execution_lease(client, team, failed, team["project"]["id"], "reopen")
+    failed = transition(client, team["worker_token"], failed, "start_execution", "ready", "reopen-run")
+    failed = transition(client, team["worker_token"], failed, "execution_failed", "running", "reopen-fail")
     assert failed["execution_status"] == "failed"
     failed = transition(client, team["developer_token"], failed, "reopen", "failed", "reopen")
     assert failed["lifecycle_status"] == "ready"
@@ -525,10 +621,11 @@ def test_test_06_six_state_lifecycle_and_illegal_transitions(client):
         assert bad.json()["error"]["code"] == "invalid_transition"
 
     merged = create_task(client, team["developer_token"], team["project"]["id"], "merged-illegal", "Merged illegal")["task"]
+    merged = transition(client, team["developer_token"], merged, "ready", "draft", "m1")
+    execution_lease(client, team, merged, team["project"]["id"], "merged")
     for name, expected, key, token in [
-        ("ready", "draft", "m1", team["developer_token"]),
-        ("start_execution", "ready", "m2", team["agent_token"]),
-        ("execution_succeeded", "running", "m3", team["agent_token"]),
+        ("start_execution", "ready", "m2", team["worker_token"]),
+        ("execution_succeeded", "running", "m3", team["worker_token"]),
         ("start_test", "awaiting_test", "m4", team["tester_token"]),
         ("test_passed", "testing", "m5", team["tester_token"]),
         ("begin_merge", "test_passed", "m6", team["developer_token"]),
@@ -573,8 +670,9 @@ def test_test_08_event_and_audit_consistency(client):
     team = setup_team(client)
     task = create_task(client, team["developer_token"], team["project"]["id"])["task"]
     task = transition(client, team["developer_token"], task, "ready", "draft", "e1")
-    task = transition(client, team["agent_token"], task, "start_execution", "ready", "e2")
-    task = transition(client, team["agent_token"], task, "execution_succeeded", "running", "e3")
+    execution_lease(client, team, task, team["project"]["id"], "events")
+    task = transition(client, team["worker_token"], task, "start_execution", "ready", "e2")
+    task = transition(client, team["worker_token"], task, "execution_succeeded", "running", "e3")
 
     stored = client.get(f"/api/v1/tasks/{task['id']}", headers=auth(team["developer_token"]))
     assert stored.status_code == 200

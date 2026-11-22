@@ -58,8 +58,27 @@ class Worker(Base):
     resource_limits: Mapped[dict] = mapped_column(
         "resource_limits_json", JSON, default=dict, nullable=False
     )
+    owner_actor_id: Mapped[str | None] = mapped_column(String, nullable=True)
     registered_at: Mapped[str] = mapped_column(String, nullable=False)
     last_seen_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class WorkerInstance(Base):
+    __tablename__ = "worker_instances"
+
+    instance_id: Mapped[str] = mapped_column(String, primary_key=True)
+    worker_id: Mapped[str] = mapped_column(ForeignKey("workers.id"), nullable=False)
+    boot_id: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, default="starting", nullable=False)
+    capabilities: Mapped[list] = mapped_column("capabilities_json", JSON, default=list, nullable=False)
+    resource_limits: Mapped[dict] = mapped_column(
+        "resource_limits_json", JSON, default=dict, nullable=False
+    )
+    last_metrics: Mapped[dict] = mapped_column("last_metrics_json", JSON, default=dict, nullable=False)
+    started_at: Mapped[str] = mapped_column(String, nullable=False)
+    last_heartbeat_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    stopped_at: Mapped[str | None] = mapped_column(String, nullable=True)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
 
 
@@ -68,6 +87,7 @@ class WorkerHeartbeat(Base):
 
     id: Mapped[str] = mapped_column(String, primary_key=True)
     worker_id: Mapped[str] = mapped_column(ForeignKey("workers.id"), nullable=False)
+    instance_id: Mapped[str | None] = mapped_column(String, nullable=True)
     status: Mapped[str] = mapped_column(String, nullable=False)
     metrics: Mapped[dict] = mapped_column("metrics_json", JSON, default=dict, nullable=False)
     beat_at: Mapped[str] = mapped_column(String, nullable=False)
@@ -141,6 +161,8 @@ class ExecutionAttempt(Base):
     worker_id: Mapped[str] = mapped_column(ForeignKey("workers.id"), nullable=False)
     agent_id: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
     lease_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    worker_instance_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    lease_epoch: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String, default="pending", nullable=False)
     attempt_no: Mapped[int] = mapped_column(Integer, nullable=False)
     started_at: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -148,6 +170,30 @@ class ExecutionAttempt(Base):
     evidence: Mapped[dict] = mapped_column("evidence_json", JSON, default=dict, nullable=False)
     idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class ExecutionLease(Base):
+    __tablename__ = "execution_leases"
+    __table_args__ = (UniqueConstraint("attempt_id"),)
+
+    lease_id: Mapped[str] = mapped_column(String, primary_key=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    revision_id: Mapped[str] = mapped_column(ForeignKey("task_revisions.id"), nullable=False)
+    attempt_id: Mapped[str] = mapped_column(ForeignKey("execution_attempts.id"), nullable=False)
+    worker_id: Mapped[str] = mapped_column(ForeignKey("workers.id"), nullable=False)
+    worker_instance_id: Mapped[str] = mapped_column(
+        ForeignKey("worker_instances.instance_id"), nullable=False
+    )
+    epoch: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    acquired_at: Mapped[str] = mapped_column(String, nullable=False)
+    renewed_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    expires_at: Mapped[str] = mapped_column(String, nullable=False)
+    released_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    revoked_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    revoked_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_by: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
 
 
 class AuditEvent(Base):

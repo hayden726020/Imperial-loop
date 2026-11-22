@@ -16,6 +16,11 @@ from .schemas import (
     AttemptTransition,
     BootstrapRequest,
     HeartbeatCreate,
+    InstanceHeartbeatCreate,
+    LeaseCreate,
+    LeaseRelease,
+    LeaseRenew,
+    LeaseRevoke,
     ProjectCreate,
     ProjectMemberCreate,
     RevisionCreate,
@@ -23,6 +28,7 @@ from .schemas import (
     TaskPatch,
     TransitionRequest,
     WorkerCreate,
+    WorkerInstanceCreate,
 )
 from .service import ActorContext, DomainError, LedgerService
 
@@ -187,25 +193,28 @@ def create_worker(
         name=body.name,
         capabilities=body.capabilities,
         resource_limits=body.resource_limits,
+        owner_actor_id=body.owner_actor_id,
         idempotency_key=idempotency_key,
     )["worker"]
 
 
 @router.get("/workers")
 def list_workers(
+    project_id: str | None = Query(default=None),
     actor: ActorContext = Depends(get_actor),
     service: LedgerService = Depends(get_service),
 ):
-    return service.list_workers(actor)
+    return service.list_workers(actor, project_id)
 
 
 @router.get("/workers/{worker_id}")
 def get_worker(
     worker_id: str,
+    project_id: str | None = Query(default=None),
     actor: ActorContext = Depends(get_actor),
     service: LedgerService = Depends(get_service),
 ):
-    return service.get_worker(actor, worker_id)
+    return service.get_worker(actor, worker_id, project_id)
 
 
 @router.post("/workers/{worker_id}/heartbeats")
@@ -232,6 +241,98 @@ def list_heartbeats(
     service: LedgerService = Depends(get_service),
 ):
     return service.list_heartbeats(actor, worker_id)
+
+
+@router.post("/workers/{worker_id}/instances")
+def register_worker_instance(
+    worker_id: str,
+    body: WorkerInstanceCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.register_worker_instance(
+        actor,
+        worker_id,
+        boot_id=body.boot_id,
+        capabilities=body.capabilities,
+        resource_limits=body.resource_limits,
+        idempotency_key=idempotency_key,
+    )["instance"]
+
+
+@router.get("/workers/{worker_id}/instances")
+def list_worker_instances(
+    worker_id: str,
+    project_id: str | None = Query(default=None),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_worker_instances(actor, worker_id, project_id)
+
+
+@router.get("/worker-instances/{instance_id}")
+def get_worker_instance(
+    instance_id: str,
+    project_id: str | None = Query(default=None),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_worker_instance(actor, instance_id, project_id)
+
+
+@router.post("/worker-instances/{instance_id}/heartbeats")
+def heartbeat_instance(
+    instance_id: str,
+    body: InstanceHeartbeatCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.heartbeat_instance(
+        actor,
+        instance_id,
+        status=body.status,
+        metrics=body.metrics,
+        idempotency_key=idempotency_key,
+    )
+
+
+def _instance_action(
+    service: LedgerService, actor: ActorContext, instance_id: str, action: str, key: str | None
+):
+    handler = getattr(service, action)
+    return handler(actor, instance_id, idempotency_key=key)
+
+
+@router.post("/worker-instances/{instance_id}/pause")
+def pause_worker_instance(
+    instance_id: str,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return _instance_action(service, actor, instance_id, "pause_worker_instance", idempotency_key)
+
+
+@router.post("/worker-instances/{instance_id}/resume")
+def resume_worker_instance(
+    instance_id: str,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return _instance_action(service, actor, instance_id, "resume_worker_instance", idempotency_key)
+
+
+@router.post("/worker-instances/{instance_id}/offline")
+def offline_worker_instance(
+    instance_id: str,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return _instance_action(service, actor, instance_id, "offline_worker_instance", idempotency_key)
 
 
 @router.post("/tasks")
@@ -388,6 +489,77 @@ def create_attempt(
     )
 
 
+@router.post("/tasks/{task_id}/leases")
+def acquire_lease(
+    task_id: str,
+    body: LeaseCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.acquire_lease(
+        actor,
+        task_id,
+        worker_id=body.worker_id,
+        worker_instance_id=body.worker_instance_id,
+        revision_id=body.revision_id,
+        ttl_seconds=body.ttl_seconds,
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.get("/leases/{lease_id}")
+def get_lease(
+    lease_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_lease(actor, lease_id)
+
+
+@router.post("/leases/{lease_id}/renew")
+def renew_lease(
+    lease_id: str,
+    body: LeaseRenew,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.renew_lease(
+        actor,
+        lease_id,
+        epoch=body.epoch,
+        ttl_seconds=body.ttl_seconds,
+        idempotency_key=idempotency_key,
+    )["lease"]
+
+
+@router.post("/leases/{lease_id}/release")
+def release_lease(
+    lease_id: str,
+    body: LeaseRelease,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.release_lease(
+        actor, lease_id, epoch=body.epoch, idempotency_key=idempotency_key
+    )["lease"]
+
+
+@router.post("/leases/{lease_id}/revoke")
+def revoke_lease(
+    lease_id: str,
+    body: LeaseRevoke,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.revoke_lease(
+        actor, lease_id, reason=body.reason, idempotency_key=idempotency_key
+    )["lease"]
+
+
 @router.get("/attempts/{attempt_id}")
 def get_attempt(
     attempt_id: str,
@@ -401,16 +573,26 @@ def get_attempt(
 def transition_attempt(
     attempt_id: str,
     body: AttemptTransition,
+    x_lease_id: str | None = Header(default=None, alias="X-Lease-Id"),
+    x_lease_epoch: str | None = Header(default=None, alias="X-Lease-Epoch"),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     actor: ActorContext = Depends(get_actor),
     service: LedgerService = Depends(get_service),
 ):
+    lease_epoch = None
+    if x_lease_epoch is not None:
+        try:
+            lease_epoch = int(x_lease_epoch)
+        except ValueError:
+            raise DomainError("invalid_lease", "X-Lease-Epoch must be an integer")
     return service.transition_attempt(
         actor,
         attempt_id,
         expected_status=body.expected_status,
         status=body.status,
         evidence=body.evidence,
+        lease_id=x_lease_id,
+        lease_epoch=lease_epoch,
         idempotency_key=idempotency_key,
     )
 
@@ -440,10 +622,15 @@ def create_app(db_url: str | None = None) -> FastAPI:
         db_url or os.environ.get("IMPERIAL_DB_URL", "sqlite:///data/control-plane.db")
     )
     database.migrate()
-    service = LedgerService(database)
+    service = LedgerService(
+        database,
+        offline_seconds=float(os.environ.get("IMPERIAL_WORKER_OFFLINE_SECONDS", "15")),
+        lease_ttl_seconds=int(os.environ.get("IMPERIAL_LEASE_TTL_SECONDS", "60")),
+    )
     bootstrap_token = os.environ.get("IMPERIAL_BOOTSTRAP_TOKEN")
     if bootstrap_token:
         service.ensure_env_bootstrap(bootstrap_token)
+    service.sweep_state()
     app = FastAPI(title="Imperial Control Plane", version="0.2.0")
     app.state.database = database
     app.state.service = service

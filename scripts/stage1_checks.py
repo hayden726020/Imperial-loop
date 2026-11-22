@@ -71,16 +71,60 @@ def run() -> None:
                 worker,
                 name="worker-a",
                 capabilities=["git"],
-                resource_limits={"cpu": 2},
+                resource_limits={"cpu_percent": 80, "memory_mb": 8192, "disk_mb": 10240, "slots": 1},
                 idempotency_key="worker-a",
             )["worker"]
-            service.heartbeat(
+            checks_instance = service.register_worker_instance(
                 worker,
                 worker_created["id"],
+                boot_id="checks-boot",
+                capabilities=["git"],
+                resource_limits={"cpu_percent": 80, "memory_mb": 8192},
+                idempotency_key="checks-instance",
+            )["instance"]
+            service.heartbeat_instance(
+                worker,
+                checks_instance["instance_id"],
                 status="online",
-                metrics={"cpu": 0.1},
+                metrics={"cpu_percent": 1.0, "memory_mb": 128, "disk_used_mb": 100},
                 idempotency_key="beat-a",
             )
+
+            def acquire_for(task, key, project_id=None):
+                project_id = project_id or project["id"]
+                try:
+                    service.add_member(
+                        governor,
+                        project_id,
+                        actor_id=worker.actor_id,
+                        project_role="worker_service",
+                        idempotency_key=f"member-worker-{project_id}",
+                    )
+                except DomainError as exc:
+                    if exc.code != "conflict":
+                        raise
+                instance = service.register_worker_instance(
+                    worker,
+                    worker_created["id"],
+                    boot_id=f"boot-{key}",
+                    capabilities=["git"],
+                    resource_limits={"cpu_percent": 80, "memory_mb": 8192},
+                    idempotency_key=f"instance-{key}",
+                )["instance"]
+                service.heartbeat_instance(
+                    worker, instance["instance_id"], status="online",
+                    metrics={"cpu_percent": 1, "memory_mb": 128, "disk_used_mb": 100},
+                    idempotency_key=f"beat-{key}",
+                )
+                return service.acquire_lease(
+                    worker,
+                    task["id"],
+                    worker_id=worker_created["id"],
+                    worker_instance_id=instance["instance_id"],
+                    revision_id=task["current_revision_id"],
+                    ttl_seconds=120,
+                    idempotency_key=key,
+                )
 
             def create_task(actor, key="task-a", project_id=project["id"]):
                 return service.create_task(
@@ -274,8 +318,9 @@ def run() -> None:
 
             task_id = task["id"]
             task = move(developer, "ready", "draft", "s1")
-            task = move(agent, "start_execution", "ready", "s2")
-            task = move(agent, "execution_succeeded", "running", "s3")
+            acquire_for(task, "lease-six")
+            task = move(worker, "start_execution", "ready", "s2")
+            task = move(worker, "execution_succeeded", "running", "s3")
             task = move(tester, "start_test", "awaiting_test", "s4")
             task = move(tester, "test_passed", "testing", "s5")
             task = move(developer, "begin_merge", "test_passed", "s6")
@@ -389,13 +434,14 @@ def run() -> None:
                 expected_lifecycle_status="draft", expected_version=role_task["version"],
                 payload={}, idempotency_key="role-ready",
             )["task"]
+            acquire_for(role_task, "lease-role", role_project["id"])
             role_task = service.transition_task(
-                agent, role_task["id"], transition="start_execution",
+                worker, role_task["id"], transition="start_execution",
                 expected_lifecycle_status="ready", expected_version=role_task["version"],
                 payload={}, idempotency_key="role-run",
             )["task"]
             role_task = service.transition_task(
-                agent, role_task["id"], transition="execution_succeeded",
+                worker, role_task["id"], transition="execution_succeeded",
                 expected_lifecycle_status="running", expected_version=role_task["version"],
                 payload={}, idempotency_key="role-done",
             )["task"]
@@ -453,13 +499,14 @@ def run() -> None:
                 expected_lifecycle_status="draft", expected_version=role_task2["version"],
                 payload={}, idempotency_key="role2-ready",
             )["task"]
+            acquire_for(role_task2, "lease-role2", role_project2["id"])
             role_task2 = service.transition_task(
-                agent, role_task2["id"], transition="start_execution",
+                worker, role_task2["id"], transition="start_execution",
                 expected_lifecycle_status="ready", expected_version=role_task2["version"],
                 payload={}, idempotency_key="role2-run",
             )["task"]
             role_task2 = service.transition_task(
-                agent, role_task2["id"], transition="execution_succeeded",
+                worker, role_task2["id"], transition="execution_succeeded",
                 expected_lifecycle_status="running", expected_version=role_task2["version"],
                 payload={}, idempotency_key="role2-done",
             )["task"]
@@ -480,17 +527,17 @@ def run() -> None:
                 expected_lifecycle_status="draft", expected_version=attempt_task["version"],
                 payload={}, idempotency_key="attempt-concurrency-ready",
             )["task"]
-            concurrent_attempt = service.create_attempt(
-                agent, attempt_task["id"], revision_id=attempt_task["current_revision_id"],
-                worker_id=worker_created["id"], lease_id="attempt-lease",
-                idempotency_key="attempt-concurrency",
-            )["attempt"]
+            lease_bundle = acquire_for(attempt_task, "attempt-lease")
+            concurrent_attempt = lease_bundle["attempt"]
+            checks_lease = lease_bundle["lease"]
 
             def concurrent_attempt_transition(index):
                 try:
                     return "ok", service.transition_attempt(
-                        agent, concurrent_attempt["id"], expected_status="pending",
+                        worker, concurrent_attempt["id"], expected_status="pending",
                         status="running", evidence={},
+                        lease_id=checks_lease["lease_id"],
+                        lease_epoch=checks_lease["epoch"],
                         idempotency_key=f"attempt-concurrent-{index}",
                     )
                 except DomainError as exc:
@@ -501,7 +548,8 @@ def run() -> None:
             assert sum(1 for kind, _ in attempt_results if kind == "ok") == 1, attempt_results
             assert sum(
                 1 for kind, code in attempt_results
-                if kind == "error" and code == "invalid_attempt_transition"
+                if kind == "error"
+                and code in {"invalid_attempt_transition", "lease_expired"}
             ) == 4, attempt_results
 
             failed_task = service.create_task(
@@ -514,13 +562,14 @@ def run() -> None:
                 expected_lifecycle_status="draft", expected_version=failed_task["version"],
                 payload={}, idempotency_key="reopen-ready",
             )["task"]
+            acquire_for(failed_task, "lease-reopen")
             failed_task = service.transition_task(
-                agent, failed_task["id"], transition="start_execution",
+                worker, failed_task["id"], transition="start_execution",
                 expected_lifecycle_status="ready", expected_version=failed_task["version"],
                 payload={}, idempotency_key="reopen-run",
             )["task"]
             failed_task = service.transition_task(
-                agent, failed_task["id"], transition="execution_failed",
+                worker, failed_task["id"], transition="execution_failed",
                 expected_lifecycle_status="running", expected_version=failed_task["version"],
                 payload={}, idempotency_key="reopen-fail",
             )["task"]
@@ -568,7 +617,9 @@ def run() -> None:
                 ("merge", "merge_pending"),
             ]
             for index, (name, expected) in enumerate(merged_steps):
-                actor = agent if name in {"start_execution", "execution_succeeded"} else (
+                if name == "start_execution":
+                    acquire_for(merged_task, "lease-merged")
+                actor = worker if name in {"start_execution", "execution_succeeded"} else (
                     tester if name in {"start_test", "test_passed"} else developer
                 )
                 merged_task = service.transition_task(
@@ -671,7 +722,7 @@ def run() -> None:
             assert restarted.state.service.list_task_events(
                 restarted.state.service.authenticate(governor_token), task_id
             ) == events_before
-            assert restarted.state.service.health()["migrations"] == 2
+            assert restarted.state.service.health()["migrations"] == 3
         finally:
             restarted.state.database.dispose()
 
