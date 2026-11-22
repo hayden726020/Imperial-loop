@@ -245,7 +245,13 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 @media (max-width: 560px) {
   .shell { padding: 10px; gap: 10px; }
   .stat-grid { grid-template-columns: 1fr; }
-  .topbar-meta { flex-wrap: wrap; }
+  .topbar-meta { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-start; min-width: 0; }
+  .topbar-meta .pill { max-width: 100%; overflow-wrap: anywhere; }
+  .membership-line { flex-wrap: wrap; }
+  .mono { overflow-wrap: anywhere; }
+  .meta-grid, .status-grid, .two-col { grid-template-columns: 1fr; }
+  .filter-row { flex-wrap: wrap; }
+  .filter-row input[type="search"], .filter-row select { flex: 1 1 100%; min-width: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }

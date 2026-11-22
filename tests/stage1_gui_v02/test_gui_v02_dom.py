@@ -332,6 +332,53 @@ def test_real_dom_login_navigation_task_and_worker(live_gui, width):
         page.click('.tab[data-tab="revisions"]')
         _wait_text(page, "#tab-revisions", "Revision 2")
 
+        with httpx.Client(base_url=live_gui["base_url"], timeout=10) as client:
+            tasks = client.get(
+                "/api/v1/tasks",
+                params={"project_id": live_gui["project_id"]},
+                headers={"Authorization": f"Bearer {live_gui['governor_token']}"},
+            )
+            tasks.raise_for_status()
+            task = next(item for item in tasks.json() if item["title"] == "DOM task v2")
+            pre_reject = client.patch(
+                f"/api/v1/tasks/{task['id']}",
+                json={
+                    "expected_revision_no": task["current_revision_no"],
+                    "goal": "pre-reject goal",
+                },
+                headers={
+                    "Authorization": f"Bearer {live_gui['governor_token']}",
+                    "Idempotency-Key": "dom-pre-reject",
+                },
+            )
+            pre_reject.raise_for_status()
+
+        page.fill("#patch-title", "DOM task rejected")
+        page.click('#patch-form button[type=submit]')
+        page.wait_for_selector("#error-banner:not(.hidden)")
+        banner = page.locator("#error-banner")
+        assert banner.is_visible()
+        assert "[revision_conflict]" in banner.text_content()
+        assert page.locator("#detail-title").text_content().strip() == "DOM task v2"
+
+        with httpx.Client(base_url=live_gui["base_url"], timeout=10) as client:
+            stored = client.get(
+                f"/api/v1/tasks/{task['id']}",
+                headers={"Authorization": f"Bearer {live_gui['governor_token']}"},
+            )
+            stored.raise_for_status()
+            stored_task = stored.json()
+            assert stored_task["title"] == "DOM task v2"
+            assert stored_task["current_revision_no"] == task["current_revision_no"] + 1
+            revisions = client.get(
+                f"/api/v1/tasks/{task['id']}/revisions",
+                headers={"Authorization": f"Bearer {live_gui['governor_token']}"},
+            )
+            revisions.raise_for_status()
+            assert all(
+                revision["title"] != "DOM task rejected" for revision in revisions.json()
+            )
+
         page.select_option("#quick-filter", "pending_start")
         _wait_text(page, "#task-list", "DOM task v2")
         page.select_option("#quick-filter", "done")
@@ -340,9 +387,31 @@ def test_real_dom_login_navigation_task_and_worker(live_gui, width):
         page.screenshot(path=str(run_dir / "desktop.png"), full_page=True)
         page.wait_for_timeout(300)
         overflow = page.evaluate(
-            "document.documentElement.scrollWidth - document.documentElement.clientWidth"
+            """() => {
+                const root = document.documentElement;
+                const overflow = root.scrollWidth - root.clientWidth;
+                if (overflow <= 1) return { overflow, culprits: [] };
+                const viewport = root.clientWidth;
+                const culprits = [];
+                for (const el of document.querySelectorAll('body *')) {
+                    const rect = el.getBoundingClientRect();
+                    if (rect.right <= viewport + 1) continue;
+                    const style = getComputedStyle(el);
+                    if (style.position === 'fixed' || style.visibility === 'hidden') continue;
+                    culprits.push({
+                        tag: el.tagName.toLowerCase(),
+                        id: el.id || null,
+                        classes: Array.from(el.classList).slice(0, 3),
+                        right: Math.round(rect.right),
+                        width: Math.round(rect.width),
+                        overflowRight: Math.round(rect.right - viewport)
+                    });
+                }
+                culprits.sort((a, b) => b.overflowRight - a.overflowRight);
+                return { overflow, culprits: culprits.slice(0, 8) };
+            }"""
         )
-        assert overflow <= 1, overflow
+        assert overflow["overflow"] <= 1, overflow
         page.screenshot(path=str(run_dir / "mobile.png"), full_page=True)
         assert (run_dir / "desktop.png").exists()
         assert (run_dir / "mobile.png").exists()
@@ -384,7 +453,13 @@ def test_real_dom_login_navigation_task_and_worker(live_gui, width):
             lease.raise_for_status()
 
         page.click('.nav-tab[data-view="workers"]')
-        page.wait_for_selector("#worker-select option")
+        page.wait_for_selector("#worker-select", state="visible")
+        page.wait_for_function(
+            "([workerId]) => { const el = document.querySelector('#worker-select'); "
+            "return Boolean(el) && el.value === workerId && "
+            "Array.from(el.options).some((option) => option.value === workerId); }",
+            arg=[live_gui["worker_id"]],
+        )
         _wait_text(page, "#worker-instances", live_gui["instance_id"])
         page.get_by_role("button", name="暂停").first.click()
         _wait_text(page, "#worker-instances", "paused")
@@ -395,6 +470,75 @@ def test_real_dom_login_navigation_task_and_worker(live_gui, width):
         page.wait_for_timeout(6000)
         page.click("#refresh-workers")
         _wait_text(page, "#worker-instances", "offline")
+
+        with httpx.Client(base_url=live_gui["base_url"], timeout=10) as client:
+            probe = client.post(
+                "/api/v1/tasks",
+                json={
+                    "project_id": live_gui["project_id"],
+                    "title": "DOM offline probe",
+                    "goal": "must not execute without an online worker",
+                },
+                headers={
+                    "Authorization": f"Bearer {live_gui['governor_token']}",
+                    "Idempotency-Key": "dom-offline-probe-create",
+                },
+            )
+            probe.raise_for_status()
+            probe_task = probe.json()["task"]
+            probe_ready = client.post(
+                f"/api/v1/tasks/{probe_task['id']}/transitions",
+                json={
+                    "transition": "ready",
+                    "expected_lifecycle_status": "draft",
+                    "expected_version": probe_task["version"],
+                },
+                headers={
+                    "Authorization": f"Bearer {live_gui['governor_token']}",
+                    "Idempotency-Key": "dom-offline-probe-ready",
+                },
+            )
+            probe_ready.raise_for_status()
+            ready_task = probe_ready.json()["task"]
+            offline_lease = client.post(
+                f"/api/v1/tasks/{probe_task['id']}/leases",
+                json={
+                    "worker_id": live_gui["worker_id"],
+                    "worker_instance_id": live_gui["instance_id"],
+                    "revision_id": ready_task["current_revision_id"],
+                    "ttl_seconds": 600,
+                },
+                headers={
+                    "Authorization": f"Bearer {live_gui['service_token']}",
+                    "Idempotency-Key": "dom-offline-probe-lease",
+                },
+            )
+            assert offline_lease.status_code == 409, offline_lease.text
+            assert offline_lease.json()["error"]["code"] == "worker_offline", offline_lease.text
+            offline_execute = client.post(
+                f"/api/v1/tasks/{probe_task['id']}/transitions",
+                json={
+                    "transition": "start_execution",
+                    "expected_lifecycle_status": "ready",
+                    "expected_version": ready_task["version"],
+                },
+                headers={
+                    "Authorization": f"Bearer {live_gui['governor_token']}",
+                    "Idempotency-Key": "dom-offline-probe-execute",
+                },
+            )
+            assert offline_execute.status_code == 409, offline_execute.text
+            assert offline_execute.json()["error"]["code"] == "lease_required", offline_execute.text
+            probe_stored = client.get(
+                f"/api/v1/tasks/{probe_task['id']}",
+                headers={"Authorization": f"Bearer {live_gui['governor_token']}"},
+            )
+            probe_stored.raise_for_status()
+            probe_stored_task = probe_stored.json()
+            assert probe_stored_task["lifecycle_status"] == "ready"
+            assert probe_stored_task["execution_status"] == "pending"
+            assert probe_stored_task["version"] == ready_task["version"]
+            assert probe_stored_task["current_revision_no"] == 1
     finally:
         page.close()
         browser.close()
