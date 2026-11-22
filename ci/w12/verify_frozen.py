@@ -13,8 +13,10 @@ EXPECTED_FILES = 37
 EXPECTED_LEGACY_CRLF_SHA256 = "925ccbb33dc50bfd5062ed12788d68e529fe09d41b54148c54fb4b978b24d78a"
 EXPECTED_LEGACY_LF_SHA256 = "0db3ca1b3411ca69bd17d4b383cd4dd0af7ceac5bb9d22cb15d60c012b118914"
 EXPECTED_PREVIOUS_LF_SHA256 = "fe2bcbd8d0f5a97c0f4492658ad418cd722313ca846411c1932d36606382b6e6"
+EXPECTED_PREVIOUS3_LF_SHA256 = "a3f7d2356e5fdf5b7333329e33365b1d0376642d7ec552d34df99eb2fa2391f8"
 LEGACY_RELATIVE = "ci/w12/frozen-37.lf.sha256"
 PREVIOUS_RELATIVE = "ci/w12/frozen-37.lf.v2.sha256"
+PREVIOUS3_RELATIVE = "ci/w12/frozen-37.lf.v3.sha256"
 HASH_LINE = re.compile(r"^(?P<digest>[0-9a-fA-F]{64})  (?P<path>\S.*)$")
 DRIVE_PREFIX = re.compile(r"^[A-Za-z]:")
 UNSAFE_PATH_CHARS = re.compile(r"[\\\x00-\x1f]")
@@ -87,6 +89,41 @@ def index_entries(
     return index
 
 
+def known_identity(
+    path: Path,
+    blob_bytes: bytes | None,
+    expected_lf: str,
+    label: str,
+    violations: list[str],
+) -> dict:
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        violations.append(f"{label}_unreadable:{exc.__class__.__name__}")
+        data = b""
+    raw = sha256_bytes(data)
+    lf = sha256_bytes(lf_normalized(data))
+    blob_lf = None
+    if blob_bytes is None:
+        violations.append(f"{label}_blob_unreadable")
+    else:
+        blob_lf = sha256_bytes(lf_normalized(blob_bytes))
+    blob_match = blob_lf == expected_lf
+    worktree_match = lf == expected_lf
+    if not blob_match:
+        violations.append(f"{label}_blob_lf_mismatch")
+    if not worktree_match:
+        violations.append(f"{label}_worktree_content_mismatch")
+    return {
+        "raw": raw,
+        "lf": lf,
+        "blob_lf": blob_lf,
+        "blob_match": blob_match,
+        "worktree_match": worktree_match,
+        "identity": blob_match and worktree_match,
+    }
+
+
 def verify(
     manifest_path: Path,
     legacy_path: Path,
@@ -94,6 +131,8 @@ def verify(
     legacy_blob_bytes: bytes | None = None,
     previous_path: Path | None = None,
     previous_blob_bytes: bytes | None = None,
+    previous3_path: Path | None = None,
+    previous3_blob_bytes: bytes | None = None,
 ) -> dict:
     root = Path.cwd() if root is None else Path(root)
     violations: list[str] = []
@@ -103,21 +142,43 @@ def verify(
     manifest_index = index_entries(manifest_entries, "manifest", violations)
     legacy_index = index_entries(legacy_entries, "legacy", violations)
 
-    previous_entries: list[tuple[str, str]] = []
     previous_index: dict[str, str] = {}
+    previous = None
     if previous_path is None:
         violations.append("previous_manifest_missing")
     else:
         previous_entries = load_entries(previous_path, violations)
         previous_index = index_entries(previous_entries, "previous", violations)
+        previous = known_identity(
+            previous_path,
+            previous_blob_bytes,
+            EXPECTED_PREVIOUS_LF_SHA256,
+            "previous",
+            violations,
+        )
+
+    previous3_index: dict[str, str] = {}
+    previous3 = None
+    if previous3_path is None:
+        violations.append("previous3_manifest_missing")
+    else:
+        previous3_entries = load_entries(previous3_path, violations)
+        previous3_index = index_entries(previous3_entries, "previous3", violations)
+        previous3 = known_identity(
+            previous3_path,
+            previous3_blob_bytes,
+            EXPECTED_PREVIOUS3_LF_SHA256,
+            "previous3",
+            violations,
+        )
 
     try:
-        worktree_bytes = legacy_path.read_bytes()
+        legacy_bytes = legacy_path.read_bytes()
     except OSError as exc:
         violations.append(f"legacy_unreadable:{exc.__class__.__name__}")
-        worktree_bytes = b""
-    legacy_raw = sha256_bytes(worktree_bytes)
-    legacy_lf = sha256_bytes(lf_normalized(worktree_bytes))
+        legacy_bytes = b""
+    legacy_raw = sha256_bytes(legacy_bytes)
+    legacy_lf = sha256_bytes(lf_normalized(legacy_bytes))
 
     legacy_blob_lf = None
     if legacy_blob_bytes is None:
@@ -153,43 +214,24 @@ def verify(
     else:
         legacy_source = None
 
-    previous_raw = None
-    previous_lf = None
-    previous_blob_lf = None
-    if previous_path is not None:
-        try:
-            previous_bytes = previous_path.read_bytes()
-        except OSError as exc:
-            violations.append(f"previous_unreadable:{exc.__class__.__name__}")
-            previous_bytes = b""
-        previous_raw = sha256_bytes(previous_bytes)
-        previous_lf = sha256_bytes(lf_normalized(previous_bytes))
-        if previous_blob_bytes is None:
-            violations.append("previous_blob_unreadable")
-        else:
-            previous_blob_lf = sha256_bytes(lf_normalized(previous_blob_bytes))
-
-    previous_blob_match = previous_blob_lf == EXPECTED_PREVIOUS_LF_SHA256
-    previous_worktree_match = previous_lf == EXPECTED_PREVIOUS_LF_SHA256
-    if previous_path is not None:
-        if not previous_blob_match:
-            violations.append("previous_blob_lf_mismatch")
-        if not previous_worktree_match:
-            violations.append("previous_worktree_content_mismatch")
-    previous_identity = (
-        previous_path is not None and previous_blob_match and previous_worktree_match
-    )
-
     manifest_paths = set(manifest_index)
     legacy_paths = set(legacy_index)
     previous_paths = set(previous_index)
+    previous3_paths = set(previous3_index)
     legacy_path_sets_equal = manifest_paths == legacy_paths
     previous_path_sets_equal = manifest_paths == previous_paths
-    path_sets_equal = legacy_path_sets_equal and previous_path_sets_equal
+    previous3_path_sets_equal = manifest_paths == previous3_paths
+    path_sets_equal = (
+        legacy_path_sets_equal
+        and previous_path_sets_equal
+        and previous3_path_sets_equal
+    )
     if not legacy_path_sets_equal:
         violations.append("legacy_path_set_mismatch")
     if not previous_path_sets_equal:
         violations.append("previous_path_set_mismatch")
+    if not previous3_path_sets_equal:
+        violations.append("previous3_path_set_mismatch")
 
     if DOM_FIXTURE not in manifest_index:
         violations.append("manifest_missing_dom_fixture")
@@ -197,6 +239,8 @@ def verify(
         violations.append("legacy_missing_dom_fixture")
     if previous_path is not None and DOM_FIXTURE not in previous_index:
         violations.append("previous_missing_dom_fixture")
+    if previous3_path is not None and DOM_FIXTURE not in previous3_index:
+        violations.append("previous3_missing_dom_fixture")
 
     def compare_shared(other_index: dict[str, str], label: str) -> int:
         shared = sorted((manifest_paths & set(other_index)) - {DOM_FIXTURE})
@@ -212,6 +256,7 @@ def verify(
 
     shared_matches = compare_shared(legacy_index, "legacy")
     previous_shared_matches = compare_shared(previous_index, "previous")
+    previous3_shared_matches = compare_shared(previous3_index, "previous3")
 
     verified_files = 0
     for path, expected in manifest_index.items():
@@ -236,7 +281,8 @@ def verify(
         "files": len(manifest_entries),
         "expected_files": EXPECTED_FILES,
         "legacy_files": len(legacy_entries),
-        "previous_files": len(previous_entries),
+        "previous_files": len(previous_index),
+        "previous3_files": len(previous3_index),
         "legacy_identity_match": legacy_identity,
         "legacy_identity_sha256_raw": legacy_raw,
         "legacy_identity_sha256_lf": legacy_lf,
@@ -251,18 +297,30 @@ def verify(
         "legacy_content_equivalent": legacy_content_equivalent,
         "legacy_identity_note": "git-blob-lf canonical; worktree crlf/lf forensic identity preserved",
         "previous_manifest": str(previous_path),
-        "previous_manifest_sha256": previous_raw,
-        "previous_manifest_sha256_lf": previous_lf,
-        "previous_identity_sha256_lf": previous_blob_lf,
+        "previous_manifest_sha256": previous["raw"] if previous else None,
+        "previous_manifest_sha256_lf": previous["lf"] if previous else None,
+        "previous_identity_sha256_lf": previous["blob_lf"] if previous else None,
         "previous_identity_expected_lf_sha256": EXPECTED_PREVIOUS_LF_SHA256,
-        "previous_identity_match": previous_identity,
-        "previous_blob_lf_match": previous_blob_match,
-        "previous_worktree_content_match": previous_worktree_match,
+        "previous_identity_match": previous["identity"] if previous else False,
+        "previous_blob_lf_match": previous["blob_match"] if previous else False,
+        "previous_worktree_content_match": previous["worktree_match"] if previous else False,
         "previous_shared_hash_matches": previous_shared_matches,
         "previous_shared_hash_expected": EXPECTED_FILES - 1,
         "previous_identity_note": "second CI run frozen identity; v2 manifest must remain unchanged",
+        "previous3_manifest": str(previous3_path),
+        "previous3_manifest_sha256": previous3["raw"] if previous3 else None,
+        "previous3_manifest_sha256_lf": previous3["lf"] if previous3 else None,
+        "previous3_identity_sha256_lf": previous3["blob_lf"] if previous3 else None,
+        "previous3_identity_expected_lf_sha256": EXPECTED_PREVIOUS3_LF_SHA256,
+        "previous3_identity_match": previous3["identity"] if previous3 else False,
+        "previous3_blob_lf_match": previous3["blob_match"] if previous3 else False,
+        "previous3_worktree_content_match": previous3["worktree_match"] if previous3 else False,
+        "previous3_shared_hash_matches": previous3_shared_matches,
+        "previous3_shared_hash_expected": EXPECTED_FILES - 1,
+        "previous3_identity_note": "third CI run frozen identity; v3 manifest must remain unchanged",
         "legacy_path_sets_equal": legacy_path_sets_equal,
         "previous_path_sets_equal": previous_path_sets_equal,
+        "previous3_path_sets_equal": previous3_path_sets_equal,
         "path_sets_equal": path_sets_equal,
         "unique_paths": len(manifest_paths),
         "shared_hash_matches": shared_matches,
@@ -284,8 +342,9 @@ def verify(
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--manifest", default="ci/w12/frozen-37.lf.v3.sha256")
+    parser.add_argument("--manifest", default="ci/w12/frozen-37.lf.v4.sha256")
     parser.add_argument("--previous-manifest", default="ci/w12/frozen-37.lf.v2.sha256")
+    parser.add_argument("--previous3-manifest", default="ci/w12/frozen-37.lf.v3.sha256")
     parser.add_argument("--legacy-manifest", default="ci/w12/frozen-37.lf.sha256")
     args = parser.parse_args()
     root = Path.cwd()
@@ -296,6 +355,8 @@ def main() -> int:
         read_git_blob(root, LEGACY_RELATIVE),
         Path(args.previous_manifest),
         read_git_blob(root, PREVIOUS_RELATIVE),
+        Path(args.previous3_manifest),
+        read_git_blob(root, PREVIOUS3_RELATIVE),
     )
     print(json.dumps(result, ensure_ascii=False))
     return 0 if result["status"] == "ok" else 1

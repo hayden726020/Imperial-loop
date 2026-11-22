@@ -321,7 +321,9 @@ def test_real_dom_login_navigation_task_and_worker(live_gui, width):
         page.fill("#task-goal", "created through real browser")
         page.click('#task-form button[type=submit]')
         _wait_text(page, "#task-list", "DOM task")
-        page.click(".task-card")
+        task_card = page.locator("#task-list .task-card").filter(has_text="DOM task")
+        assert task_card.count() == 1
+        task_card.click()
         _wait_text(page, "#detail-title", "DOM task")
 
         page.fill("#patch-title", "DOM task v2")
