@@ -86,7 +86,8 @@ jobs:
           $ErrorActionPreference = "Stop"
           $base = "51c4b881db5509dc7d9d8457ec9823b0138546cf"
           if (-not (Test-Path "ci/w12/frozen-37.lf.sha256")) { throw "legacy 37-file hash list missing; PR must include it" }
-          if (-not (Test-Path "ci/w12/frozen-37.lf.v2.sha256")) { throw "v2 fixture hash list missing; PR must include it" }
+          if (-not (Test-Path "ci/w12/frozen-37.lf.v2.sha256")) { throw "second-run frozen hash list missing; PR must include it" }
+          if (-not (Test-Path "ci/w12/frozen-37.lf.v3.sha256")) { throw "v3 fixture hash list missing; PR must include it" }
           if (-not (Test-Path "ci/w12/verify_frozen.py")) { throw "portable verifier missing; PR must include it" }
           if (-not (Test-Path "ci/w12/failure_summary.ps1")) { throw "sanitized failure summary script missing; PR must include it" }
           if (-not (Test-Path "ci/w12/checkout_contract.py")) { throw "checkout contract gate missing; PR must include it" }
@@ -94,7 +95,9 @@ jobs:
           git ls-files --error-unmatch ci/w12/frozen-37.lf.sha256 | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "legacy hash list is not tracked in PR head" }
           git ls-files --error-unmatch ci/w12/frozen-37.lf.v2.sha256 | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "v2 hash list is not tracked in PR head" }
+          if ($LASTEXITCODE -ne 0) { throw "second-run hash list is not tracked in PR head" }
+          git ls-files --error-unmatch ci/w12/frozen-37.lf.v3.sha256 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "v3 hash list is not tracked in PR head" }
           git ls-files --error-unmatch ci/w12/verify_frozen.py | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "portable verifier is not tracked in PR head" }
           git ls-files --error-unmatch ci/w12/failure_summary.ps1 | Out-Null
@@ -105,10 +108,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "batch base commit is not present in checkout" }
           git merge-base --is-ancestor $base HEAD
           if ($LASTEXITCODE -ne 0) { throw "batch base is not an ancestor of actual checkout" }
-          python ci/w12/verify_frozen.py --manifest ci/w12/frozen-37.lf.v2.sha256 --legacy-manifest ci/w12/frozen-37.lf.sha256 | Tee-Object -Append .runtime/w12-ci/preflight.txt
-          if ($LASTEXITCODE -ne 0) { throw "frozen identity, dual-manifest consistency, or v2 working-tree verification failed" }
+          python ci/w12/verify_frozen.py --manifest ci/w12/frozen-37.lf.v3.sha256 --previous-manifest ci/w12/frozen-37.lf.v2.sha256 --legacy-manifest ci/w12/frozen-37.lf.sha256 | Tee-Object -Append .runtime/w12-ci/preflight.txt
+          if ($LASTEXITCODE -ne 0) { throw "frozen identity, three-manifest consistency, or v3 working-tree verification failed" }
           "checkout_byte_note=Git bytes may be CRLF or LF; hashes normalized CRLF->LF" | Tee-Object -Append .runtime/w12-ci/preflight.txt
-          "frozen_identity=legacy(fixed 925ccbb3)+frozen-37.lf.v2; 37 unique paths; 36 shared hashes identical; DOM fixture divergence allowed" | Tee-Object -Append .runtime/w12-ci/preflight.txt
+          "frozen_identity=legacy(fixed 925ccbb3/lf 0db3ca1b)+previous-v2(lf fe2bcbd8)+current-v3; 37 unique paths; 36 shared hashes per pair; DOM divergence allowed" | Tee-Object -Append .runtime/w12-ci/preflight.txt
           "artifact_allowlist=preflight,metadata,sha-note,started.flag,exit-code,result,classification,failure-summary,dom-failure-*" | Tee-Object -Append .runtime/w12-ci/preflight.txt
 
       - name: Checkout contract gate before pytest

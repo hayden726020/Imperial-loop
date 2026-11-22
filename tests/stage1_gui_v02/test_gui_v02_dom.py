@@ -264,9 +264,32 @@ def _login(page, base_url, token):
     page.goto(base_url, wait_until="networkidle")
     page.fill("#token-input", token)
     page.click("#login-form button[type=submit]")
-    page.wait_for_function(
-        "document.querySelector('#session-state').textContent.includes('Governor')"
+    identity = page.evaluate(
+        """async (token) => {
+            const response = await fetch('/api/v1/auth/me', {
+                headers: { Authorization: `Bearer ${token}` }
+            });
+            if (!response.ok) return { status: response.status };
+            const body = await response.json();
+            return { status: response.status, name: body.name, actor_type: body.actor_type };
+        }""",
+        token,
     )
+    assert identity.get("status") == 200, identity
+    name = identity.get("name")
+    actor_type = identity.get("actor_type")
+    assert isinstance(name, str) and name, identity
+    assert actor_type == "supreme_governor", identity
+    expected_session = f"{name} · {actor_type}"
+    page.wait_for_function(
+        "([text]) => document.querySelector('#session-state').textContent.trim() === text",
+        arg=[expected_session],
+    )
+    page.wait_for_function(
+        "() => { const el = document.querySelector('#project-select'); "
+        "return Boolean(el) && el.options.length > 0 && el.value !== ''; }"
+    )
+    return identity
 
 
 def _wait_text(page, selector, text, timeout=15000):

@@ -12,7 +12,9 @@ DOM_FIXTURE = "tests/stage1_gui_v02/test_gui_v02_dom.py"
 EXPECTED_FILES = 37
 EXPECTED_LEGACY_CRLF_SHA256 = "925ccbb33dc50bfd5062ed12788d68e529fe09d41b54148c54fb4b978b24d78a"
 EXPECTED_LEGACY_LF_SHA256 = "0db3ca1b3411ca69bd17d4b383cd4dd0af7ceac5bb9d22cb15d60c012b118914"
+EXPECTED_PREVIOUS_LF_SHA256 = "fe2bcbd8d0f5a97c0f4492658ad418cd722313ca846411c1932d36606382b6e6"
 LEGACY_RELATIVE = "ci/w12/frozen-37.lf.sha256"
+PREVIOUS_RELATIVE = "ci/w12/frozen-37.lf.v2.sha256"
 HASH_LINE = re.compile(r"^(?P<digest>[0-9a-fA-F]{64})  (?P<path>\S.*)$")
 DRIVE_PREFIX = re.compile(r"^[A-Za-z]:")
 UNSAFE_PATH_CHARS = re.compile(r"[\\\x00-\x1f]")
@@ -90,6 +92,8 @@ def verify(
     legacy_path: Path,
     root: Path | None = None,
     legacy_blob_bytes: bytes | None = None,
+    previous_path: Path | None = None,
+    previous_blob_bytes: bytes | None = None,
 ) -> dict:
     root = Path.cwd() if root is None else Path(root)
     violations: list[str] = []
@@ -99,68 +103,115 @@ def verify(
     manifest_index = index_entries(manifest_entries, "manifest", violations)
     legacy_index = index_entries(legacy_entries, "legacy", violations)
 
+    previous_entries: list[tuple[str, str]] = []
+    previous_index: dict[str, str] = {}
+    if previous_path is None:
+        violations.append("previous_manifest_missing")
+    else:
+        previous_entries = load_entries(previous_path, violations)
+        previous_index = index_entries(previous_entries, "previous", violations)
+
     try:
         worktree_bytes = legacy_path.read_bytes()
     except OSError as exc:
         violations.append(f"legacy_unreadable:{exc.__class__.__name__}")
         worktree_bytes = b""
-    worktree_raw = sha256_bytes(worktree_bytes)
-    worktree_lf = sha256_bytes(lf_normalized(worktree_bytes))
+    legacy_raw = sha256_bytes(worktree_bytes)
+    legacy_lf = sha256_bytes(lf_normalized(worktree_bytes))
 
+    legacy_blob_lf = None
     if legacy_blob_bytes is None:
         violations.append("legacy_blob_unreadable")
-        blob_lf = None
     else:
-        blob_lf = sha256_bytes(lf_normalized(legacy_blob_bytes))
+        legacy_blob_lf = sha256_bytes(lf_normalized(legacy_blob_bytes))
 
-    blob_lf_match = blob_lf == EXPECTED_LEGACY_LF_SHA256
-    worktree_lf_match = worktree_lf == EXPECTED_LEGACY_LF_SHA256
-    worktree_crlf_match = worktree_raw == EXPECTED_LEGACY_CRLF_SHA256
-    worktree_lf_raw_match = worktree_raw == EXPECTED_LEGACY_LF_SHA256
-    content_equivalent = blob_lf is not None and blob_lf == worktree_lf
+    legacy_blob_match = legacy_blob_lf == EXPECTED_LEGACY_LF_SHA256
+    legacy_worktree_lf_match = legacy_lf == EXPECTED_LEGACY_LF_SHA256
+    legacy_worktree_crlf_match = legacy_raw == EXPECTED_LEGACY_CRLF_SHA256
+    legacy_worktree_lf_raw_match = legacy_raw == EXPECTED_LEGACY_LF_SHA256
+    legacy_content_equivalent = legacy_blob_lf is not None and legacy_blob_lf == legacy_lf
 
-    if not blob_lf_match:
+    if not legacy_blob_match:
         violations.append("legacy_blob_lf_mismatch")
-    if not worktree_lf_match:
+    if not legacy_worktree_lf_match:
         violations.append("legacy_worktree_content_mismatch")
-    if not (worktree_crlf_match or worktree_lf_raw_match):
+    if not (legacy_worktree_crlf_match or legacy_worktree_lf_raw_match):
         violations.append("legacy_worktree_original_mismatch")
-    if not content_equivalent:
+    if not legacy_content_equivalent:
         violations.append("legacy_content_mismatch")
 
     legacy_identity = (
-        blob_lf_match
-        and worktree_lf_match
-        and (worktree_crlf_match or worktree_lf_raw_match)
-        and content_equivalent
+        legacy_blob_match
+        and legacy_worktree_lf_match
+        and (legacy_worktree_crlf_match or legacy_worktree_lf_raw_match)
+        and legacy_content_equivalent
     )
-    if worktree_crlf_match:
+    if legacy_worktree_crlf_match:
         legacy_source = "worktree-crlf"
-    elif worktree_lf_raw_match:
+    elif legacy_worktree_lf_raw_match:
         legacy_source = "worktree-lf"
     else:
         legacy_source = None
 
+    previous_raw = None
+    previous_lf = None
+    previous_blob_lf = None
+    if previous_path is not None:
+        try:
+            previous_bytes = previous_path.read_bytes()
+        except OSError as exc:
+            violations.append(f"previous_unreadable:{exc.__class__.__name__}")
+            previous_bytes = b""
+        previous_raw = sha256_bytes(previous_bytes)
+        previous_lf = sha256_bytes(lf_normalized(previous_bytes))
+        if previous_blob_bytes is None:
+            violations.append("previous_blob_unreadable")
+        else:
+            previous_blob_lf = sha256_bytes(lf_normalized(previous_blob_bytes))
+
+    previous_blob_match = previous_blob_lf == EXPECTED_PREVIOUS_LF_SHA256
+    previous_worktree_match = previous_lf == EXPECTED_PREVIOUS_LF_SHA256
+    if previous_path is not None:
+        if not previous_blob_match:
+            violations.append("previous_blob_lf_mismatch")
+        if not previous_worktree_match:
+            violations.append("previous_worktree_content_mismatch")
+    previous_identity = (
+        previous_path is not None and previous_blob_match and previous_worktree_match
+    )
+
     manifest_paths = set(manifest_index)
     legacy_paths = set(legacy_index)
-    path_sets_equal = manifest_paths == legacy_paths
-    if not path_sets_equal:
-        violations.append("path_set_mismatch")
+    previous_paths = set(previous_index)
+    legacy_path_sets_equal = manifest_paths == legacy_paths
+    previous_path_sets_equal = manifest_paths == previous_paths
+    path_sets_equal = legacy_path_sets_equal and previous_path_sets_equal
+    if not legacy_path_sets_equal:
+        violations.append("legacy_path_set_mismatch")
+    if not previous_path_sets_equal:
+        violations.append("previous_path_set_mismatch")
 
     if DOM_FIXTURE not in manifest_index:
         violations.append("manifest_missing_dom_fixture")
     if DOM_FIXTURE not in legacy_index:
         violations.append("legacy_missing_dom_fixture")
+    if previous_path is not None and DOM_FIXTURE not in previous_index:
+        violations.append("previous_missing_dom_fixture")
 
-    shared_paths = sorted((manifest_paths & legacy_paths) - {DOM_FIXTURE})
-    shared_matches = 0
-    for path in shared_paths:
-        if legacy_index[path] == manifest_index[path]:
-            shared_matches += 1
-        else:
-            violations.append(f"shared_hash_mismatch:{path}")
-    if len(shared_paths) != EXPECTED_FILES - 1:
-        violations.append(f"shared_path_count:{len(shared_paths)}")
+    def compare_shared(other_index: dict[str, str], label: str) -> int:
+        shared = sorted((manifest_paths & set(other_index)) - {DOM_FIXTURE})
+        matches = 0
+        for path in shared:
+            if other_index[path] == manifest_index[path]:
+                matches += 1
+            else:
+                violations.append(f"{label}_shared_hash_mismatch:{path}")
+        if len(shared) != EXPECTED_FILES - 1:
+            violations.append(f"{label}_shared_path_count:{len(shared)}")
+        return matches
+
+    shared_matches = compare_shared(legacy_index, "legacy")
+    previous_shared_matches = compare_shared(previous_index, "previous")
 
     verified_files = 0
     for path, expected in manifest_index.items():
@@ -175,24 +226,43 @@ def verify(
         verified_files += 1
 
     manifest_raw = sha256_bytes(manifest_path.read_bytes()) if manifest_path.exists() else None
+    manifest_lf = (
+        sha256_bytes(lf_normalized(manifest_path.read_bytes()))
+        if manifest_path.exists()
+        else None
+    )
     result = {
         "status": "ok" if not violations else "failed",
         "files": len(manifest_entries),
         "expected_files": EXPECTED_FILES,
         "legacy_files": len(legacy_entries),
+        "previous_files": len(previous_entries),
         "legacy_identity_match": legacy_identity,
-        "legacy_identity_sha256_raw": worktree_raw,
-        "legacy_identity_sha256_lf": worktree_lf,
+        "legacy_identity_sha256_raw": legacy_raw,
+        "legacy_identity_sha256_lf": legacy_lf,
         "legacy_identity_source": legacy_source,
         "legacy_expected_crlf_sha256": EXPECTED_LEGACY_CRLF_SHA256,
         "legacy_expected_lf_sha256": EXPECTED_LEGACY_LF_SHA256,
-        "legacy_worktree_crlf_match": worktree_crlf_match,
-        "legacy_worktree_lf_raw_match": worktree_lf_raw_match,
-        "legacy_worktree_content_match": worktree_lf_match,
-        "legacy_blob_sha256_lf": blob_lf,
-        "legacy_blob_lf_match": blob_lf_match,
-        "legacy_content_equivalent": content_equivalent,
+        "legacy_worktree_crlf_match": legacy_worktree_crlf_match,
+        "legacy_worktree_lf_raw_match": legacy_worktree_lf_raw_match,
+        "legacy_worktree_content_match": legacy_worktree_lf_match,
+        "legacy_blob_sha256_lf": legacy_blob_lf,
+        "legacy_blob_lf_match": legacy_blob_match,
+        "legacy_content_equivalent": legacy_content_equivalent,
         "legacy_identity_note": "git-blob-lf canonical; worktree crlf/lf forensic identity preserved",
+        "previous_manifest": str(previous_path),
+        "previous_manifest_sha256": previous_raw,
+        "previous_manifest_sha256_lf": previous_lf,
+        "previous_identity_sha256_lf": previous_blob_lf,
+        "previous_identity_expected_lf_sha256": EXPECTED_PREVIOUS_LF_SHA256,
+        "previous_identity_match": previous_identity,
+        "previous_blob_lf_match": previous_blob_match,
+        "previous_worktree_content_match": previous_worktree_match,
+        "previous_shared_hash_matches": previous_shared_matches,
+        "previous_shared_hash_expected": EXPECTED_FILES - 1,
+        "previous_identity_note": "second CI run frozen identity; v2 manifest must remain unchanged",
+        "legacy_path_sets_equal": legacy_path_sets_equal,
+        "previous_path_sets_equal": previous_path_sets_equal,
         "path_sets_equal": path_sets_equal,
         "unique_paths": len(manifest_paths),
         "shared_hash_matches": shared_matches,
@@ -203,8 +273,9 @@ def verify(
         "hash": "SHA-256",
         "manifest": str(manifest_path),
         "manifest_sha256": manifest_raw,
+        "manifest_sha256_lf": manifest_lf,
         "legacy_manifest": str(legacy_path),
-        "legacy_manifest_sha256": worktree_raw,
+        "legacy_manifest_sha256": legacy_raw,
         "workflow_present": (root / ".github/workflows/w12-full-regression.yml").exists(),
         "violations": violations,
     }
@@ -213,7 +284,8 @@ def verify(
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--manifest", default="ci/w12/frozen-37.lf.v2.sha256")
+    parser.add_argument("--manifest", default="ci/w12/frozen-37.lf.v3.sha256")
+    parser.add_argument("--previous-manifest", default="ci/w12/frozen-37.lf.v2.sha256")
     parser.add_argument("--legacy-manifest", default="ci/w12/frozen-37.lf.sha256")
     args = parser.parse_args()
     root = Path.cwd()
@@ -222,6 +294,8 @@ def main() -> int:
         Path(args.legacy_manifest),
         root,
         read_git_blob(root, LEGACY_RELATIVE),
+        Path(args.previous_manifest),
+        read_git_blob(root, PREVIOUS_RELATIVE),
     )
     print(json.dumps(result, ensure_ascii=False))
     return 0 if result["status"] == "ok" else 1
