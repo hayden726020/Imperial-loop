@@ -85,23 +85,31 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $base = "51c4b881db5509dc7d9d8457ec9823b0138546cf"
-          if (-not (Test-Path "ci/w12/frozen-37.lf.sha256")) { throw "portable 37-file hash list missing; PR must include it" }
+          if (-not (Test-Path "ci/w12/frozen-37.lf.sha256")) { throw "legacy 37-file hash list missing; PR must include it" }
+          if (-not (Test-Path "ci/w12/frozen-37.lf.v2.sha256")) { throw "v2 fixture hash list missing; PR must include it" }
           if (-not (Test-Path "ci/w12/verify_frozen.py")) { throw "portable verifier missing; PR must include it" }
+          if (-not (Test-Path "ci/w12/failure_summary.ps1")) { throw "sanitized failure summary script missing; PR must include it" }
           if (-not (Test-Path "ci/w12/checkout_contract.py")) { throw "checkout contract gate missing; PR must include it" }
           if (-not (Test-Path ".github/workflows/w12-full-regression.yml")) { throw "CI workflow file missing from PR head" }
           git ls-files --error-unmatch ci/w12/frozen-37.lf.sha256 | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "frozen hash list is not tracked in PR head" }
+          if ($LASTEXITCODE -ne 0) { throw "legacy hash list is not tracked in PR head" }
+          git ls-files --error-unmatch ci/w12/frozen-37.lf.v2.sha256 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "v2 hash list is not tracked in PR head" }
           git ls-files --error-unmatch ci/w12/verify_frozen.py | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "portable verifier is not tracked in PR head" }
+          git ls-files --error-unmatch ci/w12/failure_summary.ps1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "sanitized failure summary script is not tracked in PR head" }
           git ls-files --error-unmatch ci/w12/checkout_contract.py | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "checkout contract gate is not tracked in PR head" }
           git cat-file -e "$base^{commit}"
           if ($LASTEXITCODE -ne 0) { throw "batch base commit is not present in checkout" }
           git merge-base --is-ancestor $base HEAD
           if ($LASTEXITCODE -ne 0) { throw "batch base is not an ancestor of actual checkout" }
-          python ci/w12/verify_frozen.py | Tee-Object -Append .runtime/w12-ci/preflight.txt
-          if ($LASTEXITCODE -ne 0) { throw "37-file normalized hash verification failed" }
+          python ci/w12/verify_frozen.py --manifest ci/w12/frozen-37.lf.v2.sha256 --legacy-manifest ci/w12/frozen-37.lf.sha256 | Tee-Object -Append .runtime/w12-ci/preflight.txt
+          if ($LASTEXITCODE -ne 0) { throw "frozen identity, dual-manifest consistency, or v2 working-tree verification failed" }
           "checkout_byte_note=Git bytes may be CRLF or LF; hashes normalized CRLF->LF" | Tee-Object -Append .runtime/w12-ci/preflight.txt
+          "frozen_identity=legacy(fixed 925ccbb3)+frozen-37.lf.v2; 37 unique paths; 36 shared hashes identical; DOM fixture divergence allowed" | Tee-Object -Append .runtime/w12-ci/preflight.txt
+          "artifact_allowlist=preflight,metadata,sha-note,started.flag,exit-code,result,classification,failure-summary,dom-failure-*" | Tee-Object -Append .runtime/w12-ci/preflight.txt
 
       - name: Checkout contract gate before pytest
         shell: powershell
@@ -221,12 +229,47 @@ jobs:
           $lines | Set-Content .runtime/w12-ci/classification.txt -Encoding utf8
           $lines | Add-Content $env:GITHUB_STEP_SUMMARY
 
-      - name: Upload short-lived evidence
+      - name: Write sanitized per-failure summary from JUnit
+        id: failure_summary
         if: always()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          powershell -NoProfile -ExecutionPolicy Bypass -File ci/w12/failure_summary.ps1 -Junit ".runtime/w12-ci/junit.xml" -Output ".runtime/w12-ci/failure-summary.txt"
+          if ($LASTEXITCODE -ne 0) { throw "sanitized failure summary failed; raw logs must not be removed or uploaded" }
+          "failure_summary=written; fields=case,kind,type,message-bounded; traceback/stdout/environment excluded" | Tee-Object -Append .runtime/w12-ci/preflight.txt
+
+      - name: Remove raw logs and block upload on failure
+        id: raw_cleanup
+        if: always() && steps.failure_summary.outcome == 'success'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $targets = @(".runtime/w12-ci/pytest.log", ".runtime/w12-ci/junit.xml")
+          foreach ($target in $targets) {
+            if (Test-Path $target) { Remove-Item $target -Force }
+          }
+          $remaining = @($targets | Where-Object { Test-Path $_ })
+          if ($remaining.Count -gt 0) {
+            throw ("raw artifacts still present: " + ($remaining -join ", ") + "; upload blocked")
+          }
+          "raw_pytest_log=removed; raw_junit=removed; sanitized_failure_summary=retained; upload_allowed=true" | Tee-Object -Append .runtime/w12-ci/preflight.txt
+
+      - name: Upload short-lived sanitized evidence only
+        if: always() && steps.raw_cleanup.outcome == 'success' && hashFiles('.runtime/w12-ci/pytest.log') == '' && hashFiles('.runtime/w12-ci/junit.xml') == ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: w12-evidence-${{ github.run_id }}
-          path: .runtime/w12-ci/
+          path: |
+            .runtime/w12-ci/preflight.txt
+            .runtime/w12-ci/metadata.json
+            .runtime/w12-ci/sha-note.txt
+            .runtime/w12-ci/started.flag
+            .runtime/w12-ci/exit-code.txt
+            .runtime/w12-ci/result.txt
+            .runtime/w12-ci/classification.txt
+            .runtime/w12-ci/failure-summary.txt
+            .runtime/w12-ci/dom-failure-*.log
           if-no-files-found: warn
           include-hidden-files: true
           retention-days: 7

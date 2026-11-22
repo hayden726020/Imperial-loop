@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import re
 import socket
 import subprocess
 import sys
@@ -17,6 +19,92 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / ".runtime" / "tmp"
+CI_EVIDENCE = ROOT / ".runtime" / "w12-ci"
+
+FAILURE_REASONS = {
+    "central_exited_before_health",
+    "central_health_timeout",
+    "worker_exited_before_registration",
+    "worker_registration_timeout",
+}
+
+
+def _isolated_env(extra: dict) -> dict:
+    inherited = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("IMPERIAL_")
+    }
+    return {**inherited, **extra}
+
+
+def _redact(text: str, *secrets: str) -> str:
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "<redacted>")
+    text = re.sub(r"(?i)Bearer\s+\S+", "Bearer <redacted>", text)
+    text = re.sub(r"(?i)(IMPERIAL_[A-Z0-9_]*TOKEN\s*=\s*)\S+", r"\1<redacted>", text)
+    text = re.sub(r"(?i)(IMPERIAL_[A-Z0-9_]+\s*=\s*)\S+", r"\1<redacted>", text)
+    text = re.sub(r"[A-Za-z]:\\[^\s\"'<>|]+", "<redacted:path>", text)
+    text = re.sub(r"(?<![A-Za-z0-9])/(?:home|Users|root)/[^\s\"'<>|]+", "<redacted:path>", text)
+    return text
+
+
+def _bounded_log_tail(path: Path, secrets: tuple[str, ...], limit: int = 80) -> str:
+    if not path.exists():
+        return "<missing>"
+    text = path.read_text(encoding="utf-8", errors="replace")
+    tail = "\n".join(text.splitlines()[-limit:])
+    return _redact(tail, *secrets)[:8192]
+
+
+def _process_state(process) -> str:
+    if process is None:
+        return "not_started"
+    code = process.poll()
+    return "not_exited" if code is None else str(code)
+
+
+def _failure_message(reason: str, central, daemon) -> str:
+    message = (
+        f"reason={reason}; central_returncode={_process_state(central)}; "
+        f"worker_returncode={_process_state(daemon)}"
+    )
+    return message if len(message) <= 160 else message[:157] + "..."
+
+
+def _fail_fixture(reason: str, run_dir: Path, central, daemon, tokens: tuple[str, ...]):
+    if reason not in FAILURE_REASONS:
+        raise ValueError(f"unknown fixture failure reason: {reason}")
+    CI_EVIDENCE.mkdir(parents=True, exist_ok=True)
+    central_exit = central.poll() if central is not None else None
+    daemon_exit = daemon.poll() if daemon is not None else None
+    central_tail = _bounded_log_tail(run_dir / "central.log", tokens)
+    daemon_tail = _bounded_log_tail(run_dir / "daemon.log", tokens)
+    try:
+        run_dir_label = run_dir.relative_to(ROOT).as_posix()
+    except ValueError:
+        run_dir_label = "<redacted:path>"
+    env_presence = {
+        key: key in os.environ
+        for key in ("SYSTEMROOT", "PATH", "TEMP", "TMP")
+    }
+    report = [
+        f"reason={reason}",
+        f"run_dir={run_dir_label}",
+        f"central_exited={central_exit is not None}",
+        f"central_returncode={central_exit}",
+        f"worker_exited={daemon_exit is not None}",
+        f"worker_returncode={daemon_exit}",
+        f"os_env_present={env_presence}",
+        "central_log_tail:",
+        central_tail,
+        "worker_log_tail:",
+        daemon_tail,
+    ]
+    evidence = CI_EVIDENCE / f"dom-failure-{time.time_ns()}.log"
+    evidence.write_text(_redact("\n".join(report), *tokens), encoding="utf-8")
+    pytest.fail(_failure_message(reason, central, daemon))
 
 
 def _free_port() -> int:
@@ -54,7 +142,7 @@ def live_gui():
         port = _free_port()
         bootstrap_token = "gui-" + str(int(time.time() * 1000))
         base_url = f"http://127.0.0.1:{port}"
-        env = {
+        env = _isolated_env({
             "IMPERIAL_DB_URL": f"sqlite:///{db_path.as_posix()}",
             "IMPERIAL_HOST": "127.0.0.1",
             "IMPERIAL_PORT": str(port),
@@ -63,21 +151,32 @@ def live_gui():
             "IMPERIAL_LEASE_TTL_SECONDS": "600",
             "PYTHONPATH": str(ROOT),
             "IMPERIAL_LOG_LEVEL": "WARNING",
-        }
+        })
         central = _start([sys.executable, "-m", "control_plane"], env, run_dir / "central.log")
         daemon = None
         try:
             deadline = time.time() + 20
+            healthy = False
             with httpx.Client(base_url=base_url, timeout=5) as client:
                 while time.time() < deadline:
+                    if central.poll() is not None:
+                        break
                     try:
                         if client.get("/health").status_code == 200:
+                            healthy = True
                             break
                     except httpx.HTTPError:
                         pass
                     time.sleep(0.2)
-                else:
-                    pytest.fail("central process did not start in this environment")
+                if not healthy:
+                    reason = (
+                        "central_exited_before_health"
+                        if central.poll() is not None
+                        else "central_health_timeout"
+                    )
+                    _fail_fixture(
+                        reason, run_dir, central, daemon, (bootstrap_token,)
+                    )
                 headers = {"Authorization": f"Bearer {bootstrap_token}"}
                 service = client.post(
                     "/api/v1/actors",
@@ -127,6 +226,8 @@ def live_gui():
             instance_id = None
             with httpx.Client(base_url=base_url, timeout=5) as client:
                 while time.time() < deadline:
+                    if daemon.poll() is not None:
+                        break
                     rows = client.get(
                         f"/api/v1/workers/{worker_id}/instances",
                         headers={"Authorization": f"Bearer {service_token}"},
@@ -136,7 +237,14 @@ def live_gui():
                         break
                     time.sleep(0.3)
             if instance_id is None:
-                pytest.fail("worker daemon did not register in this environment")
+                reason = (
+                    "worker_exited_before_registration"
+                    if daemon.poll() is not None
+                    else "worker_registration_timeout"
+                )
+                _fail_fixture(
+                    reason, run_dir, central, daemon, (bootstrap_token, service_token)
+                )
             yield {
                 "base_url": base_url,
                 "governor_token": bootstrap_token,
