@@ -17,6 +17,7 @@ from .schemas import (
     BootstrapRequest,
     HeartbeatCreate,
     InstanceHeartbeatCreate,
+    IntentRequest,
     LeaseCreate,
     LeaseRelease,
     LeaseRenew,
@@ -31,6 +32,7 @@ from .schemas import (
     WorkerInstanceCreate,
 )
 from .service import ActorContext, DomainError, LedgerService
+from .intent import submit_intent as submit_intent_service
 
 router = APIRouter(prefix="/api/v1")
 WEB_DIR = os.path.join(os.path.dirname(__file__), "web")
@@ -353,6 +355,19 @@ def create_task(
         constraints=body.constraints,
         idempotency_key=idempotency_key,
     )
+
+
+@router.post("/intents")
+def submit_intent(
+    body: IntentRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    status_code, payload = submit_intent_service(
+        service, actor, body.project_id, body.intent_text, idempotency_key
+    )
+    return JSONResponse(status_code=status_code, content=payload)
 
 
 @router.get("/tasks")
