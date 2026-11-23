@@ -87,6 +87,9 @@ ACTION_ROLES = {
     "attempt.create": {SUPREME, AGENT, WORKER},
     "attempt.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "attempt.transition": {SUPREME, AGENT, WORKER},
+    "acceptance.create": {SUPREME, TESTER},
+    "acceptance.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "merge.gate.check": {SUPREME, DEVELOPER, TESTER},
     "audit.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
 }
 
@@ -2727,6 +2730,52 @@ class LedgerService:
                 query = query.where(AuditEvent.actor_id == actor_id)
             rows = session.execute(query.order_by(AuditEvent.id).limit(limit)).scalars().all()
             return [_audit(row) for row in rows]
+
+    def submit_acceptance_review(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import xingbu
+
+        return xingbu.submit_acceptance(
+            self, actor, task_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_acceptance_reviews(
+        self, actor: ActorContext, task_id: str, *, limit: int, offset: int
+    ) -> dict:
+        from . import xingbu
+
+        return xingbu.list_reviews(self, actor, task_id, limit=limit, offset=offset)
+
+    def get_acceptance_review(self, actor: ActorContext, review_id: str) -> dict:
+        from . import xingbu
+
+        return xingbu.get_review(self, actor, review_id)
+
+    def check_merge_gate(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        expected_revision_no: int,
+        base_sha: str,
+        head_sha: str,
+    ) -> dict:
+        from . import xingbu
+
+        return xingbu.check_merge_gate(
+            self,
+            actor,
+            task_id,
+            expected_revision_no=expected_revision_no,
+            base_sha=base_sha,
+            head_sha=head_sha,
+        )
 
     def health(self) -> dict:
         state = self.database.schema_state()

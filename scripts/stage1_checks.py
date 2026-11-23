@@ -722,7 +722,7 @@ def run() -> None:
             assert restarted.state.service.list_task_events(
                 restarted.state.service.authenticate(governor_token), task_id
             ) == events_before
-            assert restarted.state.service.health()["migrations"] == 3
+            assert restarted.state.service.health()["migrations"] == 4
         finally:
             restarted.state.database.dispose()
 
