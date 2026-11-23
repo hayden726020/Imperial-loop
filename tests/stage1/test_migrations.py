@@ -51,4 +51,5 @@ def test_002_backfills_existing_role_to_actor_type():
             ("001_initial",),
             ("002_ledger_v01",),
             ("003_worker_leases_v02",),
+            ("004_xingbu_acceptance",),
         ]

@@ -381,7 +381,7 @@ def test_restart_preserves_leases_and_audit():
                 limit=200,
             )
             assert any(item["action"] == "lease.acquired" for item in events)
-            assert second.schema_state()["schema_version"] == "003_worker_leases_v02"
+            assert second.schema_state()["schema_version"] == "004_xingbu_acceptance"
         finally:
             second.dispose()
 

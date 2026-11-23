@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from .db import Database
 from .schemas import (
+    AcceptanceReviewCreate,
     ActorCreate,
     AgentCreate,
     AttemptCreate,
@@ -21,6 +22,7 @@ from .schemas import (
     LeaseRelease,
     LeaseRenew,
     LeaseRevoke,
+    MergeGateRequest,
     ProjectCreate,
     ProjectMemberCreate,
     RevisionCreate,
@@ -614,6 +616,58 @@ def list_audit(
         object_id=object_id,
         actor_id=actor_id,
         limit=limit,
+    )
+
+
+@router.post("/tasks/{task_id}/acceptance-reviews")
+def submit_acceptance_review(
+    task_id: str,
+    body: AcceptanceReviewCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.submit_acceptance_review(
+        actor,
+        task_id,
+        payload=body.model_dump(),
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.get("/tasks/{task_id}/acceptance-reviews")
+def list_acceptance_reviews(
+    task_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_acceptance_reviews(actor, task_id, limit=limit, offset=offset)
+
+
+@router.get("/acceptance-reviews/{review_id}")
+def get_acceptance_review(
+    review_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_acceptance_review(actor, review_id)
+
+
+@router.post("/tasks/{task_id}/merge-gate-check")
+def merge_gate_check(
+    task_id: str,
+    body: MergeGateRequest,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.check_merge_gate(
+        actor,
+        task_id,
+        expected_revision_no=body.expected_revision_no,
+        base_sha=body.base_sha,
+        head_sha=body.head_sha,
     )
 
 

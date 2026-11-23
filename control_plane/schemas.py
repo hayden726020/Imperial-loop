@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -136,3 +138,34 @@ class AttemptTransition(BaseModel):
     expected_status: str = Field(min_length=1)
     status: str = Field(min_length=1)
     evidence: dict = Field(default_factory=dict)
+
+
+class CommandEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    command: str = Field(min_length=1, max_length=2000)
+    working_dir: str = Field(min_length=1, max_length=500)
+    exit_code: int = Field(ge=0, le=255)
+    output_summary: str = Field(min_length=1, max_length=4000)
+    env_summary: str = Field(min_length=1, max_length=1000)
+    started_at: str = Field(min_length=1)
+    finished_at: str = Field(min_length=1)
+
+
+class AcceptanceReviewCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision_id: str = Field(min_length=1)
+    revision_no: int = Field(ge=1)
+    attempt_id: str = Field(min_length=1)
+    base_sha: str = Field(min_length=1)
+    head_sha: str = Field(min_length=1)
+    branch_name: str = Field(min_length=1, max_length=200)
+    verdict: Literal["passed", "failed"]
+    commands: list[CommandEvidence] = Field(min_length=1, max_length=50)
+    failure_reason: str = Field(default="", max_length=4000)
+
+
+class MergeGateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision_no: int = Field(ge=1)
+    base_sha: str = Field(min_length=1)
+    head_sha: str = Field(min_length=1)

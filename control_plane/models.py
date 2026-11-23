@@ -220,3 +220,35 @@ class IdempotencyKey(Base):
     response_status: Mapped[int] = mapped_column(Integer, nullable=False)
     response_json: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class AcceptanceReview(Base):
+    __tablename__ = "acceptance_reviews"
+    __table_args__ = (
+        UniqueConstraint("task_id", "revision_id", "attempt_id", "reviewer_actor_id"),
+        UniqueConstraint("project_id", "reviewer_actor_id", "task_id", "idempotency_key"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    revision_id: Mapped[str] = mapped_column(ForeignKey("task_revisions.id"), nullable=False)
+    revision_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    attempt_id: Mapped[str] = mapped_column(ForeignKey("execution_attempts.id"), nullable=False)
+    base_sha: Mapped[str] = mapped_column(String, nullable=False)
+    head_sha: Mapped[str] = mapped_column(String, nullable=False)
+    branch_name: Mapped[str] = mapped_column(String, nullable=False)
+    reviewer_actor_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    developer_actor_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    verdict: Mapped[str] = mapped_column(String, nullable=False)
+    commands: Mapped[list] = mapped_column("commands_json", JSON, default=list, nullable=False)
+    failure_reason: Mapped[str] = mapped_column(String, default="", nullable=False)
+    rework_round: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_rework_rounds: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    evidence_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
