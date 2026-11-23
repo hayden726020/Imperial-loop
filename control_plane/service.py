@@ -98,6 +98,12 @@ ACTION_ROLES = {
     "subprd.register": {SUPREME, DEVELOPER},
     "subprd.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "dispatch.gate.check": {SUPREME, DEVELOPER, TESTER},
+    "git.delivery.create": {SUPREME, DEVELOPER, AGENT},
+    "git.delivery.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "merge.record.create": {SUPREME, AGENT},
+    "merge.record.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "cabinet.report.create": {SUPREME, AGENT},
+    "cabinet.report.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "audit.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
 }
 
@@ -2883,6 +2889,69 @@ class LedgerService:
             expected_revision_no=expected_revision_no,
             worker_id=worker_id,
         )
+
+    def create_delivery(
+        self, actor: ActorContext, task_id: str, *, payload: dict, idempotency_key: str | None
+    ) -> dict:
+        from . import cabinet
+
+        return cabinet.create_delivery(
+            self, actor, task_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_deliveries(
+        self, actor: ActorContext, task_id: str, *, limit: int, offset: int
+    ) -> dict:
+        from . import cabinet
+
+        return cabinet.list_deliveries(self, actor, task_id, limit=limit, offset=offset)
+
+    def get_delivery(self, actor: ActorContext, delivery_id: str) -> dict:
+        from . import cabinet
+
+        return cabinet.get_delivery(self, actor, delivery_id)
+
+    def create_merge(
+        self, actor: ActorContext, task_id: str, *, payload: dict, idempotency_key: str | None
+    ) -> dict:
+        from . import cabinet
+
+        return cabinet.create_merge(
+            self, actor, task_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_merges(
+        self, actor: ActorContext, task_id: str, *, limit: int, offset: int
+    ) -> dict:
+        from . import cabinet
+
+        return cabinet.list_merges(self, actor, task_id, limit=limit, offset=offset)
+
+    def get_merge(self, actor: ActorContext, merge_id: str) -> dict:
+        from . import cabinet
+
+        return cabinet.get_merge(self, actor, merge_id)
+
+    def create_report(
+        self, actor: ActorContext, task_id: str, *, payload: dict, idempotency_key: str | None
+    ) -> dict:
+        from . import cabinet
+
+        return cabinet.create_report(
+            self, actor, task_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_reports(
+        self, actor: ActorContext, task_id: str, *, limit: int, offset: int
+    ) -> dict:
+        from . import cabinet
+
+        return cabinet.list_reports(self, actor, task_id, limit=limit, offset=offset)
+
+    def get_report(self, actor: ActorContext, report_id: str) -> dict:
+        from . import cabinet
+
+        return cabinet.get_report(self, actor, report_id)
 
     def health(self) -> dict:
         state = self.database.schema_state()
