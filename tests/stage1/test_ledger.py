@@ -3,8 +3,6 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import uuid
-
 from sqlalchemy.exc import OperationalError
 
 from control_plane.models import TaskRevision
@@ -150,7 +148,7 @@ def setup_team(client):
     worker_token, worker = create_actor(client, governor_token, "Worker", "worker_service")
     project = create_project(client, governor_token)
     other_project = create_project(client, governor_token, "Other Project")
-    for actor, token in [
+    for actor, _ in [
         (developer, developer_token),
         (tester, tester_token),
         (agent, agent_token),

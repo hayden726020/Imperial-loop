@@ -8,7 +8,6 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import httpx
 
@@ -88,7 +87,6 @@ def main() -> int:
                 headers={"Authorization": f"Bearer {bootstrap_token}"},
             )
             governor.raise_for_status()
-            governor_id = governor.json()["id"]
             service = client.post(
                 "/api/v1/actors",
                 json={"name": "worker-service", "actor_type": "worker_service"},
