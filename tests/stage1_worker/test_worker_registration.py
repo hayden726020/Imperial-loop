@@ -124,7 +124,7 @@ def test_hard_limit_marks_instance_and_requires_resume(env):
 
 
 def test_silent_instance_is_swept_to_offline(env):
-    instance = env.register_instance()
+    env.register_instance()
     time.sleep(1.4)
     listing = env.api.get(
         f"/api/v1/workers/{env.worker_id}/instances", token=env.service_token

@@ -143,7 +143,7 @@ class Stage1WorkerEnv:
         self.worker_id = response.json()["id"]
 
         response = self.api.post(
-            f"/api/v1/tasks",
+            "/api/v1/tasks",
             token=self.governor_token,
             body={
                 "project_id": self.project_id,

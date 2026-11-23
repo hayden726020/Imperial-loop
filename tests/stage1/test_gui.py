@@ -2,8 +2,6 @@ import contextlib
 import sqlite3
 from pathlib import Path
 
-from tests.stage1.asgi_client import SyncASGIClient
-
 
 def auth(token):
     return {"X-Actor-Token": token}
