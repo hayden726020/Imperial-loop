@@ -9,6 +9,8 @@ import pytest
 from control_plane.db import Database
 from control_plane.service import DomainError, LedgerService
 
+ROOT = Path(__file__).resolve().parents[2]
+
 
 @pytest.fixture
 def service():
@@ -381,7 +383,10 @@ def test_restart_preserves_leases_and_audit():
                 limit=200,
             )
             assert any(item["action"] == "lease.acquired" for item in events)
-            assert second.schema_state()["schema_version"] == "004_xingbu_acceptance"
+            migration_files = sorted((ROOT / "migrations").glob("*.sql"))
+            state = second.schema_state()
+            assert state["schema_version"] == migration_files[-1].stem
+            assert state["migrations"] == len(migration_files)
         finally:
             second.dispose()
 

@@ -175,3 +175,52 @@ class MergeGateRequest(BaseModel):
     expected_revision_no: int = Field(ge=1)
     base_sha: str = Field(min_length=1)
     head_sha: str = Field(min_length=1)
+
+
+class ChannelCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=100)
+    channel_type: Literal["cli", "api"]
+    provider: str = Field(min_length=1, max_length=100)
+    model_tier: Literal["D1", "D2", "D3", "D4"]
+    license_mode: Literal["free_local", "owner_subscription", "api_metered", "unknown"]
+    quota_status: Literal["available", "low", "exhausted", "unknown"]
+    remaining_units: int | None = Field(default=None, ge=0)
+    owner_approved: bool = False
+    status: Literal["active", "disabled"] = "active"
+
+
+class ChannelUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1)
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    license_mode: Literal[
+        "free_local", "owner_subscription", "api_metered", "unknown"
+    ] | None = None
+    quota_status: Literal["available", "low", "exhausted", "unknown"] | None = None
+    remaining_units: int | None = Field(default=None, ge=0)
+    owner_approved: bool | None = None
+    status: Literal["active", "disabled"] | None = None
+
+
+class AdmissionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision_no: int = Field(ge=1)
+
+
+class SubPrdCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision_no: int = Field(ge=1)
+    core_ids: list[str] = Field(min_length=1, max_length=15)
+    goal: str = Field(min_length=1)
+    non_goals: list[str] = Field(min_length=1, max_length=50)
+    inherited_constraints: list[str] = Field(min_length=1, max_length=50)
+    acceptance_criteria: list[str] = Field(min_length=1, max_length=50)
+    doc_path: str = Field(min_length=1, max_length=500)
+    doc_sha256: str = Field(min_length=1, max_length=64)
+
+
+class DispatchGateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision_no: int = Field(ge=1)
+    worker_id: str | None = None

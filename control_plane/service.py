@@ -90,6 +90,14 @@ ACTION_ROLES = {
     "acceptance.create": {SUPREME, TESTER},
     "acceptance.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "merge.gate.check": {SUPREME, DEVELOPER, TESTER},
+    "channel.create": {SUPREME, DEVELOPER},
+    "channel.update": {SUPREME, DEVELOPER},
+    "channel.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "admission.decide": {SUPREME, DEVELOPER},
+    "admission.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "subprd.register": {SUPREME, DEVELOPER},
+    "subprd.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "dispatch.gate.check": {SUPREME, DEVELOPER, TESTER},
     "audit.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
 }
 
@@ -2775,6 +2783,105 @@ class LedgerService:
             expected_revision_no=expected_revision_no,
             base_sha=base_sha,
             head_sha=head_sha,
+        )
+
+    def create_channel(
+        self, actor: ActorContext, project_id: str, *, payload: dict, idempotency_key: str | None
+    ) -> dict:
+        from . import admission
+
+        return admission.create_channel(
+            self, actor, project_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def update_channel(
+        self, actor: ActorContext, channel_id: str, *, payload: dict, idempotency_key: str | None
+    ) -> dict:
+        from . import admission
+
+        return admission.update_channel(
+            self, actor, channel_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_channels(
+        self, actor: ActorContext, project_id: str, *, limit: int, offset: int
+    ) -> dict:
+        from . import admission
+
+        return admission.list_channels(self, actor, project_id, limit=limit, offset=offset)
+
+    def get_channel(self, actor: ActorContext, channel_id: str) -> dict:
+        from . import admission
+
+        return admission.get_channel(self, actor, channel_id)
+
+    def create_admission(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        expected_revision_no: int,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import admission
+
+        return admission.create_admission(
+            self,
+            actor,
+            task_id,
+            expected_revision_no=expected_revision_no,
+            idempotency_key=idempotency_key,
+        )
+
+    def list_admissions(
+        self, actor: ActorContext, task_id: str, *, limit: int, offset: int
+    ) -> dict:
+        from . import admission
+
+        return admission.list_admissions(self, actor, task_id, limit=limit, offset=offset)
+
+    def get_admission(self, actor: ActorContext, decision_id: str) -> dict:
+        from . import admission
+
+        return admission.get_admission(self, actor, decision_id)
+
+    def register_sub_prd(
+        self, actor: ActorContext, task_id: str, *, payload: dict, idempotency_key: str | None
+    ) -> dict:
+        from . import admission
+
+        return admission.register_sub_prd(
+            self, actor, task_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_sub_prds(
+        self, actor: ActorContext, task_id: str, *, limit: int, offset: int
+    ) -> dict:
+        from . import admission
+
+        return admission.list_sub_prds(self, actor, task_id, limit=limit, offset=offset)
+
+    def get_sub_prd(self, actor: ActorContext, admission_id: str) -> dict:
+        from . import admission
+
+        return admission.get_sub_prd(self, actor, admission_id)
+
+    def check_dispatch_gate(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        expected_revision_no: int,
+        worker_id: str | None,
+    ) -> dict:
+        from . import admission
+
+        return admission.check_dispatch_gate(
+            self,
+            actor,
+            task_id,
+            expected_revision_no=expected_revision_no,
+            worker_id=worker_id,
         )
 
     def health(self) -> dict:

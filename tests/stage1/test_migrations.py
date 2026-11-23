@@ -47,9 +47,10 @@ def test_002_backfills_existing_role_to_actor_type():
                 "SELECT version FROM schema_migrations ORDER BY version"
             ).fetchall()
         assert row == ("supreme_governor", None)
-        assert migrations == [
-            ("001_initial",),
-            ("002_ledger_v01",),
-            ("003_worker_leases_v02",),
-            ("004_xingbu_acceptance",),
+        migration_files = sorted((ROOT / "migrations").glob("*.sql"))
+        assert migrations == [(path.stem,) for path in migration_files]
+        assert [item[0] for item in migrations[:3]] == [
+            "001_initial",
+            "002_ledger_v01",
+            "003_worker_leases_v02",
         ]

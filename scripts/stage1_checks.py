@@ -10,11 +10,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from control_plane.api import create_app
-from control_plane.models import TaskRevision
-from control_plane.service import DomainError
-from sqlalchemy.exc import OperationalError
-from tests.stage1.test_migrations import test_002_backfills_existing_role_to_actor_type
+from control_plane.api import create_app  # noqa: E402
+from control_plane.models import TaskRevision  # noqa: E402
+from control_plane.service import DomainError  # noqa: E402
+from sqlalchemy.exc import OperationalError  # noqa: E402
+from tests.stage1.test_migrations import test_002_backfills_existing_role_to_actor_type  # noqa: E402
 
 
 def expect(code, function):
@@ -722,7 +722,10 @@ def run() -> None:
             assert restarted.state.service.list_task_events(
                 restarted.state.service.authenticate(governor_token), task_id
             ) == events_before
-            assert restarted.state.service.health()["migrations"] == 4
+            health = restarted.state.service.health()
+            migration_files = sorted((ROOT / "migrations").glob("*.sql"))
+            assert health["migrations"] == len(migration_files)
+            assert health["schema_version"] == migration_files[-1].stem
         finally:
             restarted.state.database.dispose()
 
