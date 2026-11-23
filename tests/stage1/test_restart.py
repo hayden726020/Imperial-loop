@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from control_plane.api import create_app
 from tests.stage1.asgi_client import SyncASGIClient
 from tests.stage1.test_ledger import (
@@ -8,6 +10,8 @@ from tests.stage1.test_ledger import (
     create_project,
     create_task,
 )
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_test_07_restart_persists_task_revision_event_audit(db_url, monkeypatch):
@@ -52,6 +56,9 @@ def test_test_07_restart_persists_task_revision_event_audit(db_url, monkeypatch)
         )
         assert audit.status_code == 200
         assert audit.json()
-        assert second.get("/health").json()["migrations"] == 3
+        health = second.get("/health").json()
+        migration_files = sorted((ROOT / "migrations").glob("*.sql"))
+        assert health["migrations"] == len(migration_files)
+        assert health["schema_version"] == migration_files[-1].stem
     finally:
         second_app.state.database.dispose()

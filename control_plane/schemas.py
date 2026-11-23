@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -136,3 +138,42 @@ class AttemptTransition(BaseModel):
     expected_status: str = Field(min_length=1)
     status: str = Field(min_length=1)
     evidence: dict = Field(default_factory=dict)
+
+
+class GitDeliveryCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision_id: str = Field(min_length=1)
+    revision_no: int = Field(ge=1)
+    attempt_id: str = Field(min_length=1)
+    base_sha: str = Field(min_length=1)
+    head_sha: str = Field(min_length=1)
+    branch_name: str = Field(min_length=1, max_length=200)
+    worktree_ref: str = Field(min_length=1, max_length=500)
+    changed_files: list[str] = Field(min_length=1, max_length=200)
+    diff_summary: str = Field(min_length=1)
+    pr_number: int | None = Field(default=None, ge=1)
+    pr_url: str | None = Field(default=None, max_length=500)
+
+
+class MergeRecordCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision_no: int = Field(ge=1)
+    delivery_id: str = Field(min_length=1)
+    merge_level: Literal["M1", "M2", "M3"]
+    target_branch: str = Field(min_length=1, max_length=200)
+    expected_base_sha: str = Field(min_length=1)
+    head_sha: str = Field(min_length=1)
+    merge_sha: str = Field(min_length=1)
+    xingbu_review_ref: str = Field(min_length=1)
+    xingbu_verdict: str = Field(min_length=1)
+    ci_check_summary: str = Field(min_length=1)
+    m3_approval_ref: str | None = None
+
+
+class CabinetReportCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision_no: int = Field(ge=1)
+    report_type: Literal["progress", "blocked", "merged", "delivered"]
+    target_channel: Literal["group_chat", "direct_user"]
+    summary: str = Field(min_length=1)
+    related_object_refs: list[dict] = Field(min_length=1)

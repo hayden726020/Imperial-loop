@@ -220,3 +220,82 @@ class IdempotencyKey(Base):
     response_status: Mapped[int] = mapped_column(Integer, nullable=False)
     response_json: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class GitDelivery(Base):
+    __tablename__ = "git_deliveries"
+    __table_args__ = (
+        UniqueConstraint("project_id", "submitted_by", "task_id", "idempotency_key"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    revision_id: Mapped[str] = mapped_column(ForeignKey("task_revisions.id"), nullable=False)
+    revision_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    attempt_id: Mapped[str] = mapped_column(ForeignKey("execution_attempts.id"), nullable=False)
+    base_sha: Mapped[str] = mapped_column(String, nullable=False)
+    head_sha: Mapped[str] = mapped_column(String, nullable=False)
+    branch_name: Mapped[str] = mapped_column(String, nullable=False)
+    worktree_ref: Mapped[str] = mapped_column(String, nullable=False)
+    changed_files: Mapped[list] = mapped_column(
+        "changed_files_json", JSON, default=list, nullable=False
+    )
+    diff_summary: Mapped[str] = mapped_column(String, nullable=False)
+    pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pr_url: Mapped[str | None] = mapped_column(String, nullable=True)
+    submitted_by: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
+    delivery_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class MergeRecord(Base):
+    __tablename__ = "merge_records"
+    __table_args__ = (
+        UniqueConstraint("task_id", "revision_id", "delivery_id"),
+        UniqueConstraint("project_id", "merged_by", "task_id", "idempotency_key"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    revision_id: Mapped[str] = mapped_column(ForeignKey("task_revisions.id"), nullable=False)
+    revision_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    delivery_id: Mapped[str] = mapped_column(ForeignKey("git_deliveries.id"), nullable=False)
+    merge_level: Mapped[str] = mapped_column(String, nullable=False)
+    target_branch: Mapped[str] = mapped_column(String, nullable=False)
+    expected_base_sha: Mapped[str] = mapped_column(String, nullable=False)
+    head_sha: Mapped[str] = mapped_column(String, nullable=False)
+    merge_sha: Mapped[str] = mapped_column(String, nullable=False)
+    xingbu_review_ref: Mapped[str] = mapped_column(String, nullable=False)
+    xingbu_verdict: Mapped[str] = mapped_column(String, nullable=False)
+    ci_check_summary: Mapped[str] = mapped_column(String, nullable=False)
+    m3_approval_ref: Mapped[str | None] = mapped_column(String, nullable=True)
+    merged_by: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
+    merge_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class CabinetReport(Base):
+    __tablename__ = "cabinet_reports"
+    __table_args__ = (
+        UniqueConstraint("project_id", "reported_by", "task_id", "idempotency_key"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    revision_id: Mapped[str] = mapped_column(ForeignKey("task_revisions.id"), nullable=False)
+    revision_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    report_type: Mapped[str] = mapped_column(String, nullable=False)
+    target_channel: Mapped[str] = mapped_column(String, nullable=False)
+    summary: Mapped[str] = mapped_column(String, nullable=False)
+    related_object_refs: Mapped[list] = mapped_column(
+        "related_object_refs_json", JSON, default=list, nullable=False
+    )
+    reported_by: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
+    report_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)

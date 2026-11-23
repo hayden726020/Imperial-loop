@@ -15,12 +15,15 @@ from .schemas import (
     AttemptCreate,
     AttemptTransition,
     BootstrapRequest,
+    CabinetReportCreate,
+    GitDeliveryCreate,
     HeartbeatCreate,
     InstanceHeartbeatCreate,
     LeaseCreate,
     LeaseRelease,
     LeaseRenew,
     LeaseRevoke,
+    MergeRecordCreate,
     ProjectCreate,
     ProjectMemberCreate,
     RevisionCreate,
@@ -615,6 +618,105 @@ def list_audit(
         actor_id=actor_id,
         limit=limit,
     )
+
+
+@router.post("/tasks/{task_id}/git-deliveries")
+def create_git_delivery(
+    task_id: str,
+    body: GitDeliveryCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_delivery(
+        actor, task_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/tasks/{task_id}/git-deliveries")
+def list_git_deliveries(
+    task_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_deliveries(actor, task_id, limit=limit, offset=offset)
+
+
+@router.get("/git-deliveries/{delivery_id}")
+def get_git_delivery(
+    delivery_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_delivery(actor, delivery_id)
+
+
+@router.post("/tasks/{task_id}/merge-records")
+def create_merge_record(
+    task_id: str,
+    body: MergeRecordCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_merge(
+        actor, task_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/tasks/{task_id}/merge-records")
+def list_merge_records(
+    task_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_merges(actor, task_id, limit=limit, offset=offset)
+
+
+@router.get("/merge-records/{merge_id}")
+def get_merge_record(
+    merge_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_merge(actor, merge_id)
+
+
+@router.post("/tasks/{task_id}/cabinet-reports")
+def create_cabinet_report(
+    task_id: str,
+    body: CabinetReportCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_report(
+        actor, task_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/tasks/{task_id}/cabinet-reports")
+def list_cabinet_reports(
+    task_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_reports(actor, task_id, limit=limit, offset=offset)
+
+
+@router.get("/cabinet-reports/{report_id}")
+def get_cabinet_report(
+    report_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_report(actor, report_id)
 
 
 def create_app(db_url: str | None = None) -> FastAPI:
