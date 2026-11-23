@@ -11,10 +11,14 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from .db import Database
 from .schemas import (
     ActorCreate,
+    AdmissionCreate,
     AgentCreate,
     AttemptCreate,
     AttemptTransition,
     BootstrapRequest,
+    ChannelCreate,
+    ChannelUpdate,
+    DispatchGateRequest,
     HeartbeatCreate,
     InstanceHeartbeatCreate,
     LeaseCreate,
@@ -24,6 +28,7 @@ from .schemas import (
     ProjectCreate,
     ProjectMemberCreate,
     RevisionCreate,
+    SubPrdCreate,
     TaskCreate,
     TaskPatch,
     TransitionRequest,
@@ -614,6 +619,139 @@ def list_audit(
         object_id=object_id,
         actor_id=actor_id,
         limit=limit,
+    )
+
+
+@router.post("/projects/{project_id}/channels")
+def create_channel(
+    project_id: str,
+    body: ChannelCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_channel(
+        actor, project_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/projects/{project_id}/channels")
+def list_channels(
+    project_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_channels(actor, project_id, limit=limit, offset=offset)
+
+
+@router.get("/channels/{channel_id}")
+def get_channel(
+    channel_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_channel(actor, channel_id)
+
+
+@router.patch("/channels/{channel_id}")
+def update_channel(
+    channel_id: str,
+    body: ChannelUpdate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.update_channel(
+        actor,
+        channel_id,
+        payload=body.model_dump(exclude_unset=True),
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.post("/tasks/{task_id}/admission-decisions")
+def create_admission(
+    task_id: str,
+    body: AdmissionCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_admission(
+        actor,
+        task_id,
+        expected_revision_no=body.expected_revision_no,
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.get("/tasks/{task_id}/admission-decisions")
+def list_admissions(
+    task_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_admissions(actor, task_id, limit=limit, offset=offset)
+
+
+@router.get("/admission-decisions/{decision_id}")
+def get_admission(
+    decision_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_admission(actor, decision_id)
+
+
+@router.post("/tasks/{task_id}/sub-prd-admissions")
+def register_sub_prd(
+    task_id: str,
+    body: SubPrdCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.register_sub_prd(
+        actor, task_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/tasks/{task_id}/sub-prd-admissions")
+def list_sub_prds(
+    task_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_sub_prds(actor, task_id, limit=limit, offset=offset)
+
+
+@router.get("/sub-prd-admissions/{admission_id}")
+def get_sub_prd(
+    admission_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_sub_prd(actor, admission_id)
+
+
+@router.post("/tasks/{task_id}/dispatch-gate-check")
+def dispatch_gate_check(
+    task_id: str,
+    body: DispatchGateRequest,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.check_dispatch_gate(
+        actor,
+        task_id,
+        expected_revision_no=body.expected_revision_no,
+        worker_id=body.worker_id,
     )
 
 
