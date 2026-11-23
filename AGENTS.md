@@ -10,8 +10,10 @@
 
 ## 1. 阶段边界
 
-- 阶段 0（预研验证）已完成；当前处于**阶段 1（中央基础）**，用户已授权身份/项目、中央账本、Worker 注册、基础 GUI 与任务状态开发。
-- 阶段 1 不得提前实现完整阶段 2 闭环、真实模型调度、完整 GUI 或发布流程；各批范围以阶段 1 子 PRD/任务计划为准。
+- 阶段 0、1 已完成；阶段 1 最终冻结 run `45111553435` / PR #4 / 本地 `main 8111fec`，首绿 run `45044820832` 保留在既有历史台账。当前为**阶段 2 首切片 S1-02~S1-07 工程复核通过并已在 `feat/stage2-s1-intent-ledger` 本地提交 `b9246d0`（未合入 `main`，产品刑部通过前不合并）**；阶段 2 全 MVP 与阶段 3–9 未开工；以上为本地引用，远端实际状态本轮未复核。
+- 阶段 2–9 的授权、关口、M1/M2/M3 边界以 [补充协议](docs/standards/autonomous-stage2-9-supplement.md) 与 [总路线图](docs/plans/stage2-9-roadmap.md) 为准；阶段 5/8 主观体验与阶段 9 最终裁决仍由所有者保留。
+- 阶段 2 工程代码 PR 在产品刑部独立验收具备并通过前保持不合并；阶段 1 W12 标签工作流只适用于指定阶段 1 head 分支，不是通用 CI；Grok 与绿色 CI 都不能替代刑部。
+- 阶段 2 全 MVP 与阶段 3–9 未开工，不得跳过 `[待准入]`，也不得把首切片本地提交表述为已合入 `main` 或产品验收通过。
 - 需要新增产品能力时，先对照 Master PRD 的 CORE 编号与阶段路线，提交正式变更或任务修订，不得由 Agent 自行扩围。
 - 所有技术结论区分实测、文档依据、需开发、暂不可行、待验证；不得把“文档已写”表述为“能力已实现”。
 
@@ -26,6 +28,7 @@
 ## 3. 分支与提交
 
 - 阶段 1 开发分支：`feat/stage1-control-plane`，从 `origin/main` 创建；不得 rebase 或 cherry-pick 本地孤立历史。
+- 阶段 2 治理文档分支：`docs/stage2-autonomous-governance`，从本地已核实 `main` 创建；只改 `docs/` 与必要的 `AGENTS.md` 指向。
 - 本地 `chore/stage0-bootstrap` 是孤立根历史，含敏感环境文本，**绝不可推送**；不得把其历史带入阶段 1。
 - 后续分支：`feat/<task-id>-<slug>`、`fix/<bug-id>-<slug>`、`docs/<slug>`、`chore/<slug>`。
 - 提交信息使用 Conventional Commits：`type(scope): summary`，正文写明关联 CORE/Task、变更范围、验证命令与结果。
