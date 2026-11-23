@@ -95,6 +95,12 @@ class TaskCreate(BaseModel):
     created_by: str | None = None
 
 
+class IntentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    project_id: str = Field(min_length=1)
+    intent_text: str = ""
+
+
 class TaskPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_revision_no: int = Field(ge=1)
