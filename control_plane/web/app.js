@@ -1,4 +1,5 @@
 const TOKEN_KEY = "imperial.actorToken";
+const THEME_KEY = "imperial.theme";
 const TRANSITIONS = [
   ["ready", "进入就绪"],
   ["start_execution", "开始执行"],
@@ -29,18 +30,84 @@ const STATUS_FIELDS = [
   ["release_status", "发布"],
   ["acceptance_status", "用户验收"]
 ];
+const FILTERS = {
+  pending_start: ["draft", "ready"],
+  in_progress: [
+    "running", "awaiting_test", "testing", "merge_pending", "merged",
+    "build_pending", "built", "release_pending", "released"
+  ],
+  awaiting_accept: ["test_passed", "awaiting_acceptance"],
+  done: ["accepted"],
+  blocked: ["failed", "test_failed", "build_failed", "acceptance_rejected", "blocked"],
+  cancelled: ["cancelled"]
+};
+const VIEWS = ["workbench", "console", "workers"];
+const TRANSITION_ACTORS = {
+  ready: ["supreme_governor", "developer"],
+  start_execution: ["worker_service"],
+  execution_succeeded: ["worker_service"],
+  execution_failed: ["worker_service"],
+  start_test: ["supreme_governor", "developer", "tester", "agent_service"],
+  test_passed: ["supreme_governor", "developer", "tester", "agent_service"],
+  test_failed: ["supreme_governor", "developer", "tester", "agent_service"],
+  begin_merge: ["supreme_governor", "developer"],
+  merge: ["supreme_governor", "developer"],
+  begin_build: ["supreme_governor", "developer"],
+  build_succeeded: ["supreme_governor", "developer"],
+  build_failed: ["supreme_governor", "developer"],
+  begin_release: ["supreme_governor", "developer"],
+  release: ["supreme_governor", "developer"],
+  begin_acceptance: ["supreme_governor", "developer", "tester"],
+  user_accepted: ["supreme_governor", "developer", "tester"],
+  user_rejected: ["supreme_governor", "developer", "tester"],
+  reopen: ["supreme_governor", "developer"],
+  block: ["supreme_governor", "developer", "agent_service"],
+  cancel: ["supreme_governor", "developer"]
+};
+const TRANSITION_FROM = {
+  ready: ["draft"],
+  start_execution: ["ready"],
+  execution_succeeded: ["running"],
+  execution_failed: ["running"],
+  start_test: ["awaiting_test"],
+  test_passed: ["testing"],
+  test_failed: ["testing"],
+  begin_merge: ["test_passed"],
+  merge: ["merge_pending"],
+  begin_build: ["merged"],
+  build_succeeded: ["build_pending"],
+  build_failed: ["build_pending"],
+  begin_release: ["built"],
+  release: ["release_pending"],
+  begin_acceptance: ["released"],
+  user_accepted: ["awaiting_acceptance"],
+  user_rejected: ["awaiting_acceptance"],
+  reopen: ["failed", "test_failed", "build_failed", "acceptance_rejected"],
+  block: ["draft", "ready", "running", "awaiting_test", "testing", "merge_pending", "build_pending", "release_pending", "awaiting_acceptance"],
+  cancel: ["draft", "ready", "running", "awaiting_test", "testing", "merge_pending", "build_pending", "release_pending", "awaiting_acceptance", "blocked"]
+};
 
 const state = {
   token: sessionStorage.getItem(TOKEN_KEY) || "",
   actor: null,
   projects: [],
   projectId: "",
+  allTasks: [],
   tasks: [],
   current: null,
   revisions: [],
   events: [],
   audit: [],
-  tab: "revisions"
+  tab: "revisions",
+  view: "workbench",
+  theme: localStorage.getItem(THEME_KEY) || "light",
+  workers: [],
+  workerId: "",
+  instances: [],
+  quickFilter: "all",
+  workbenchFilter: "all",
+  advancedLifecycle: "",
+  search: ""
 };
 
 const $ = (id) => document.getElementById(id);
@@ -109,6 +176,30 @@ async function api(path, options = {}) {
   return payload;
 }
 
+function applyTheme() {
+  document.documentElement.dataset.theme = state.theme;
+  $("theme-toggle").textContent = state.theme === "dark" ? "浅色" : "深色";
+}
+
+function toggleTheme() {
+  state.theme = state.theme === "dark" ? "light" : "dark";
+  localStorage.setItem(THEME_KEY, state.theme);
+  applyTheme();
+}
+
+function switchView(view) {
+  if (!VIEWS.includes(view)) return;
+  state.view = view;
+  VIEWS.forEach((name) => {
+    $(`view-${name}`).classList.toggle("hidden", name !== view);
+  });
+  document.querySelectorAll(".nav-tab").forEach((tab) => {
+    tab.classList.toggle("active", tab.dataset.view === view);
+  });
+  if (view === "workers") loadWorkers().catch(showError);
+  if (view === "workbench") renderWorkbench();
+}
+
 function sessionHeader() {
   if (!state.actor) {
     setPill($("session-state"), "未登录", "neutral");
@@ -117,9 +208,14 @@ function sessionHeader() {
   setPill($("session-state"), `${state.actor.name} · ${state.actor.actor_type}`, "ok");
 }
 
+function canManageWorkers() {
+  return Boolean(state.actor) && ["supreme_governor", "worker_service"].includes(state.actor.actor_type);
+}
+
 function renderSession() {
   const card = $("identity-card");
   sessionHeader();
+  $("worker-create-advanced").classList.toggle("hidden", !canManageWorkers());
   if (!state.actor) {
     card.classList.add("hidden");
     return;
@@ -171,6 +267,8 @@ async function login() {
     sessionStorage.setItem(TOKEN_KEY, state.token);
     renderSession();
     await loadProjects();
+    if (canManageWorkers()) await loadWorkers();
+    await loadWorkers().catch(() => {});
   } catch (error) {
     state.actor = null;
     sessionStorage.removeItem(TOKEN_KEY);
@@ -184,12 +282,18 @@ function logout() {
   state.actor = null;
   state.projects = [];
   state.projectId = "";
+  state.allTasks = [];
   state.tasks = [];
   state.current = null;
+  state.workers = [];
+  state.instances = [];
   sessionStorage.removeItem(TOKEN_KEY);
   $("bootstrap-token-wrap").classList.add("hidden");
   clear($("task-list"));
+  clear($("workbench-list"));
   clear($("project-select"));
+  clear($("worker-instances"));
+  clear($("worker-instances"));
   $("detail-root").classList.add("hidden");
   $("detail-empty").classList.remove("hidden");
   renderSession();
@@ -243,6 +347,7 @@ async function loadProjects() {
       $("project-empty").classList.remove("hidden");
       state.projectId = "";
       clear($("task-list"));
+      clear($("workbench-list"));
       $("task-empty").classList.remove("hidden");
       $("project-form").classList.toggle("hidden", state.actor.actor_type !== "supreme_governor");
       return;
@@ -284,29 +389,38 @@ async function createProject(event) {
   }
 }
 
-function taskQuery() {
-  const params = new URLSearchParams();
-  if (state.projectId) params.set("project_id", state.projectId);
-  const lifecycle = $("lifecycle-filter").value;
-  if (lifecycle) params.set("lifecycle_status", lifecycle);
-  params.set("limit", "100");
-  return params.toString();
+function matchesFilter(task, filterName) {
+  if (!filterName || filterName === "all") return true;
+  const statuses = FILTERS[filterName];
+  return Boolean(statuses) && statuses.includes(task.lifecycle_status);
+}
+
+function applyTaskFilters(rows) {
+  const term = state.search.trim().toLowerCase();
+  return rows.filter((task) => {
+    if (state.advancedLifecycle && task.lifecycle_status !== state.advancedLifecycle) return false;
+    if (!matchesFilter(task, state.quickFilter)) return false;
+    if (!term) return true;
+    return task.title.toLowerCase().includes(term) || task.id.toLowerCase().includes(term);
+  });
 }
 
 async function loadTasks() {
   if (!state.projectId) {
+    state.allTasks = [];
+    state.tasks = [];
     clear($("task-list"));
+    clear($("workbench-list"));
     $("task-empty").classList.remove("hidden");
+    renderWorkbench();
     return;
   }
   $("task-loading").classList.remove("hidden");
   $("task-empty").classList.add("hidden");
   try {
-    state.tasks = await api(`/api/v1/tasks?${taskQuery()}`);
-    renderTaskList();
-    if (state.tasks.length === 0) {
-      $("task-empty").classList.remove("hidden");
-    } else if (state.current && state.tasks.some((task) => task.id === state.current.id)) {
+    state.allTasks = await api(`/api/v1/tasks?project_id=${encodeURIComponent(state.projectId)}&limit=100`);
+    renderTasks();
+    if (state.current && state.allTasks.some((task) => task.id === state.current.id)) {
       await selectTask(state.current.id, true);
     }
   } catch (error) {
@@ -317,20 +431,72 @@ async function loadTasks() {
   }
 }
 
+function renderTasks() {
+  state.tasks = applyTaskFilters(state.allTasks);
+  renderTaskList();
+  renderWorkbench();
+  $("task-empty").classList.toggle("hidden", state.tasks.length !== 0);
+}
+
+function taskCard(task, onSelect) {
+  const card = node("button", "task-card");
+  card.type = "button";
+  if (state.current && state.current.id === task.id) card.classList.add("selected");
+  const top = node("div", "task-card-top");
+  top.appendChild(node("strong", "", task.title));
+  top.appendChild(node("span", "pill neutral", task.lifecycle_status));
+  card.appendChild(top);
+  card.appendChild(node("small", "", `${task.priority} · ${task.difficulty} · ${task.id}`));
+  card.addEventListener("click", onSelect);
+  return card;
+}
+
 function renderTaskList() {
   const list = $("task-list");
   clear(list);
   state.tasks.forEach((task) => {
-    const card = node("button", "task-card");
-    card.type = "button";
-    if (state.current && state.current.id === task.id) card.classList.add("selected");
-    const top = node("div", "task-card-top");
-    top.appendChild(node("strong", "", task.title));
-    top.appendChild(node("span", "pill neutral", task.lifecycle_status));
-    card.appendChild(top);
-    card.appendChild(node("small", "", `${task.priority} · ${task.difficulty} · ${task.id}`));
-    card.addEventListener("click", () => selectTask(task.id));
-    list.appendChild(card);
+    list.appendChild(taskCard(task, () => selectTask(task.id)));
+  });
+}
+
+function myTasks() {
+  if (!state.actor) return [];
+  return state.allTasks.filter(
+    (task) => task.owner_actor_id === state.actor.id || task.created_by === state.actor.id
+  );
+}
+
+function countByFilter(rows, filterName) {
+  return rows.filter((task) => matchesFilter(task, filterName)).length;
+}
+
+function renderWorkbench() {
+  const mine = myTasks();
+  const stats = $("workbench-stats");
+  clear(stats);
+  [
+    ["待启动", countByFilter(mine, "pending_start")],
+    ["执行中", countByFilter(mine, "in_progress")],
+    ["待验收", countByFilter(mine, "awaiting_accept")],
+    ["已完成", countByFilter(mine, "done")]
+  ].forEach(([label, value]) => {
+    const card = node("div", "stat-card");
+    card.appendChild(node("span", "", label));
+    card.appendChild(node("strong", "", String(value)));
+    stats.appendChild(card);
+  });
+  const list = $("workbench-list");
+  clear(list);
+  const rows = mine.filter((task) => matchesFilter(task, state.workbenchFilter));
+  if (!rows.length) {
+    list.appendChild(node("div", "empty compact", "当前筛选下没有属于你的任务。"));
+    return;
+  }
+  rows.forEach((task) => {
+    list.appendChild(taskCard(task, () => {
+      switchView("console");
+      selectTask(task.id);
+    }));
   });
 }
 
@@ -365,6 +531,7 @@ async function createTask(event) {
     $("task-acceptance").value = "";
     $("task-constraints").value = "";
     await loadTasks();
+    switchView("console");
     await selectTask(created.task.id);
   } catch (error) {
     showError(error);
@@ -420,8 +587,7 @@ function renderDetail() {
 function renderList(element, rows) {
   clear(element);
   if (!rows || !rows.length) {
-    const item = node("li", "subtle", "未填写");
-    element.appendChild(item);
+    element.appendChild(node("li", "subtle", "未填写"));
     return;
   }
   rows.forEach((row) => element.appendChild(node("li", "", row)));
@@ -440,22 +606,50 @@ function renderStatus() {
 }
 
 function toneFor(value) {
-  if (["succeeded", "passed", "merged", "succeeded", "released", "accepted"].includes(value)) return "status-success";
-  if (["failed", "rejected", "cancelled", "blocked"].includes(value)) return "status-danger";
-  if (["running", "testing", "pending", "in_review", "awaiting_acceptance"].includes(value)) return "status-warning";
+  if (["succeeded", "passed", "merged", "released", "accepted"].includes(value)) return "status-success";
+  if (["failed", "rejected", "cancelled", "blocked", "test_failed", "build_failed", "acceptance_rejected"].includes(value)) return "status-danger";
+  if (["running", "testing", "pending", "in_review", "awaiting_acceptance", "awaiting_test"].includes(value)) return "status-warning";
   if (["not_applicable"].includes(value)) return "subtle";
   return "status-info";
+}
+
+function actorRoleForProject() {
+  if (!state.actor) return "";
+  if (state.actor.actor_type === "supreme_governor") return "supreme_governor";
+  const membership = (state.actor.memberships || []).find(
+    (item) => item.project_id === state.projectId
+  );
+  if (!membership) return state.actor.actor_type;
+  const map = {
+    project_lead: "developer",
+    developer: "developer",
+    tester: "tester",
+    agent_service: "agent_service",
+    worker_service: "worker_service"
+  };
+  return map[membership.project_role] || membership.project_role;
 }
 
 function renderTransitions() {
   const wrap = $("transition-buttons");
   clear(wrap);
+  if (!state.current) return;
+  const role = actorRoleForProject();
+  const lifecycle = state.current.lifecycle_status;
+  let visible = 0;
   TRANSITIONS.forEach(([name, label]) => {
+    const actors = TRANSITION_ACTORS[name] || [];
+    const from = TRANSITION_FROM[name] || [];
+    if (!actors.includes(role) || !from.includes(lifecycle)) return;
     const button = node("button", "ghost compact", label);
     button.type = "button";
     button.addEventListener("click", () => performTransition(name));
     wrap.appendChild(button);
+    visible += 1;
   });
+  if (!visible) {
+    wrap.appendChild(node("span", "subtle", "当前身份/状态下无可用动作。"));
+  }
 }
 
 async function performTransition(transition) {
@@ -572,12 +766,168 @@ async function loadAudit() {
   });
 }
 
+async function loadWorkers() {
+  if (!state.actor) return;
+  try {
+    const params = new URLSearchParams();
+    if (state.projectId) params.set("project_id", state.projectId);
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+    const workers = await api(`/api/v1/workers${suffix}`);
+    state.workers = workers;
+    const select = $("worker-select");
+    clear(select);
+    if (!workers.length) {
+      select.appendChild(node("option", "", "暂无 Worker"));
+      $("worker-summary").textContent = "当前项目尚无关联 Worker；Worker 通过领取租约建立项目关联。";
+      clear($("worker-instances"));
+      return;
+    }
+    workers.forEach((worker) => {
+      const option = node("option", "", `${worker.name} · ${worker.status}`);
+      option.value = worker.id;
+      select.appendChild(option);
+    });
+    if (!workers.some((worker) => worker.id === state.workerId)) {
+      state.workerId = workers[0].id;
+    }
+    select.value = state.workerId;
+    await loadInstances();
+  } catch (error) {
+    clear($("worker-instances"));
+    $("worker-summary").textContent = `Worker 不可用：[${error.code}] ${error.message}`;
+  }
+}
+
+function selectedWorker() {
+  return state.workers.find((worker) => worker.id === state.workerId) || null;
+}
+
+async function loadInstances() {
+  const worker = selectedWorker();
+  if (!worker) return;
+  const summary = $("worker-summary");
+  const caps = (worker.capabilities || []).join(", ") || "无能力声明";
+  summary.textContent = `${worker.status} · ${caps} · limits ${JSON.stringify(worker.resource_limits || {})}`;
+  try {
+    const params = new URLSearchParams();
+    if (state.projectId) params.set("project_id", state.projectId);
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+    state.instances = await api(`/api/v1/workers/${worker.id}/instances${suffix}`);
+    renderInstances();
+  } catch (error) {
+    clear($("worker-instances"));
+    showError(error);
+  }
+}
+
+function renderInstances() {
+  const box = $("worker-instances");
+  clear(box);
+  if (!state.instances.length) {
+    box.appendChild(node("div", "empty compact", "暂无实例记录。"));
+    return;
+  }
+  state.instances.forEach((instance) => {
+    const card = node("div", "instance-card");
+    const head = node("div", "instance-head");
+    head.appendChild(node("span", "mono", instance.instance_id));
+    head.appendChild(node("span", "pill neutral", instance.status));
+    card.appendChild(head);
+    card.appendChild(node("div", "subtle", `boot ${instance.boot_id}`));
+    card.appendChild(node("div", "subtle", `heartbeat ${instance.last_heartbeat_at || "—"}`));
+    if (instance.last_metrics && Object.keys(instance.last_metrics).length) {
+      card.appendChild(node("div", "mono subtle", JSON.stringify(instance.last_metrics)));
+    }
+    if (canManageWorkers()) {
+      const actions = node("div", "instance-actions");
+      if (instance.status !== "paused" && instance.status !== "offline") {
+        actions.appendChild(instanceButton("暂停", () => instanceAction(instance.instance_id, "pause")));
+      }
+      if (["paused", "resource_exceeded", "offline"].includes(instance.status)) {
+        actions.appendChild(instanceButton("恢复", () => instanceAction(instance.instance_id, "resume")));
+      }
+      if (instance.status !== "offline") {
+        actions.appendChild(instanceButton("下线", () => instanceAction(instance.instance_id, "offline")));
+      }
+      card.appendChild(actions);
+    }
+    box.appendChild(card);
+  });
+}
+
+function instanceButton(label, handler) {
+  const button = node("button", "ghost compact", label);
+  button.type = "button";
+  button.addEventListener("click", handler);
+  return button;
+}
+
+async function instanceAction(instanceId, action) {
+  clearError();
+  try {
+    await api(`/api/v1/worker-instances/${instanceId}/${action}`, {
+      method: "POST",
+      headers: { "Idempotency-Key": key() }
+    });
+    await loadInstances();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+async function createWorker(event) {
+  event.preventDefault();
+  clearError();
+  const name = $("worker-name").value.trim();
+  if (!name) {
+    showError({ code: "validation", message: "Worker 名称不能为空" });
+    return;
+  }
+  let limits = {};
+  const rawLimits = $("worker-limits").value.trim();
+  if (rawLimits) {
+    try {
+      limits = JSON.parse(rawLimits);
+    } catch (_error) {
+      showError({ code: "validation", message: "硬上限必须是合法 JSON" });
+      return;
+    }
+  }
+  const body = {
+    name,
+    capabilities: $("worker-capabilities").value.split(",").map((item) => item.trim()).filter(Boolean),
+    resource_limits: limits
+  };
+  const owner = $("worker-owner").value.trim();
+  if (owner) body.owner_actor_id = owner;
+  try {
+    const worker = await api("/api/v1/workers", {
+      method: "POST",
+      headers: { "Idempotency-Key": key() },
+      body: JSON.stringify(body)
+    });
+    state.workerId = worker.id;
+    $("worker-name").value = "";
+    $("worker-capabilities").value = "";
+    $("worker-limits").value = "";
+    $("worker-owner").value = "";
+    await loadWorkers();
+  } catch (error) {
+    showError(error);
+  }
+}
+
 function switchProject() {
   state.projectId = $("project-select").value;
   state.current = null;
+  state.search = "";
+  state.advancedLifecycle = "";
+  $("task-search").value = "";
+  $("lifecycle-filter").value = "";
   $("detail-root").classList.add("hidden");
   $("detail-empty").classList.remove("hidden");
   loadTasks();
+  if (state.view === "workers") loadWorkers().catch(() => {});
 }
 
 function bind() {
@@ -588,22 +938,102 @@ function bind() {
   $("project-form").addEventListener("submit", createProject);
   $("task-form").addEventListener("submit", createTask);
   $("patch-form").addEventListener("submit", patchTask);
+  $("worker-form").addEventListener("submit", createWorker);
   $("refresh-projects").addEventListener("click", loadProjects);
   $("refresh-tasks").addEventListener("click", loadTasks);
-  $("apply-filter").addEventListener("click", loadTasks);
+  $("workbench-refresh").addEventListener("click", () => loadTasks());
+  $("refresh-workers").addEventListener("click", loadWorkers);
+  $("theme-toggle").addEventListener("click", toggleTheme);
   $("project-select").addEventListener("change", switchProject);
-  $("lifecycle-filter").addEventListener("change", loadTasks);
+  $("worker-select").addEventListener("change", () => {
+    state.workerId = $("worker-select").value;
+    loadInstances();
+  });
+  $("quick-filter").addEventListener("change", () => {
+    state.quickFilter = $("quick-filter").value;
+    renderTasks();
+  });
+  $("workbench-filter").addEventListener("change", () => {
+    state.workbenchFilter = $("workbench-filter").value;
+    renderWorkbench();
+  });
+  $("lifecycle-filter").addEventListener("change", () => {
+    state.advancedLifecycle = $("lifecycle-filter").value;
+    renderTasks();
+  });
+  $("apply-filter").addEventListener("click", () => {
+    state.advancedLifecycle = $("lifecycle-filter").value;
+    renderTasks();
+  });
+  $("reset-filter").addEventListener("click", () => {
+    state.quickFilter = "all";
+    state.advancedLifecycle = "";
+    state.search = "";
+    $("quick-filter").value = "all";
+    $("lifecycle-filter").value = "";
+    $("task-search").value = "";
+    renderTasks();
+  });
+  $("task-search").addEventListener("input", () => {
+    state.search = $("task-search").value;
+    renderTaskList();
+    $("task-empty").classList.toggle("hidden", applyTaskFilters(state.allTasks).length !== 0);
+  });
+  document.querySelectorAll(".nav-tab").forEach((tab) => {
+    tab.addEventListener("click", () => switchView(tab.dataset.view));
+  });
+  $("workbench-new").addEventListener("click", () => {
+    switchView("console");
+    $("task-title").focus();
+  });
   document.querySelectorAll(".tab").forEach((tab) => {
     tab.addEventListener("click", () => {
       state.tab = tab.dataset.tab;
       renderTabs();
     });
   });
+  document.addEventListener("keydown", handleShortcut);
+}
+
+function handleShortcut(event) {
+  const tag = (event.target && event.target.tagName) || "";
+  const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(tag);
+  if (event.altKey && ["1", "2", "3"].includes(event.key)) {
+    event.preventDefault();
+    switchView(VIEWS[Number(event.key) - 1]);
+    return;
+  }
+  if (typing) {
+    if (event.key === "Escape") {
+      $("task-search").value = "";
+      state.search = "";
+      renderTasks();
+      clearError();
+    }
+    return;
+  }
+  if (event.key === "/") {
+    event.preventDefault();
+    switchView("console");
+    $("task-search").focus();
+    return;
+  }
+  if (event.key === "n" || event.key === "N") {
+    event.preventDefault();
+    switchView("console");
+    $("task-title").focus();
+    return;
+  }
+  if (event.key === "Escape") {
+    clearError();
+  }
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
+  applyTheme();
   bind();
   renderSession();
+  switchView(state.view);
   await refreshHealth();
   if (state.token) await login();
 });

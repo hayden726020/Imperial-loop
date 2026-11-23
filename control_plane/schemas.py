@@ -36,6 +36,45 @@ class WorkerCreate(BaseModel):
     name: str = Field(min_length=1)
     capabilities: list[str] = Field(default_factory=list)
     resource_limits: dict = Field(default_factory=dict)
+    owner_actor_id: str | None = None
+
+
+class WorkerInstanceCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    worker_id: str = Field(min_length=1)
+    boot_id: str = Field(min_length=1)
+    capabilities: list[str] = Field(default_factory=list)
+    resource_limits: dict = Field(default_factory=dict)
+
+
+class InstanceHeartbeatCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: str = "online"
+    metrics: dict = Field(default_factory=dict)
+
+
+class LeaseCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    worker_id: str = Field(min_length=1)
+    worker_instance_id: str = Field(min_length=1)
+    revision_id: str = Field(min_length=1)
+    ttl_seconds: int | None = Field(default=None, ge=2, le=3600)
+
+
+class LeaseRenew(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    epoch: int = Field(ge=1)
+    ttl_seconds: int | None = Field(default=None, ge=2, le=3600)
+
+
+class LeaseRelease(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    epoch: int = Field(ge=1)
+
+
+class LeaseRevoke(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=2)
 
 
 class HeartbeatCreate(BaseModel):

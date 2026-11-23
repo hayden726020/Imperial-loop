@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import secrets
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -16,6 +17,7 @@ from .models import (
     AgentIdentity,
     AuditEvent,
     ExecutionAttempt,
+    ExecutionLease,
     IdempotencyKey,
     Project,
     ProjectMembership,
@@ -24,6 +26,7 @@ from .models import (
     TaskRevision,
     Worker,
     WorkerHeartbeat,
+    WorkerInstance,
 )
 
 
@@ -61,7 +64,20 @@ ACTION_ROLES = {
     "worker.create": {SUPREME, WORKER},
     "worker.list": {SUPREME, WORKER},
     "worker.read": {SUPREME, WORKER},
+    "worker.discover": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "worker.heartbeat": {SUPREME, WORKER},
+    "worker.instance.create": {SUPREME, WORKER},
+    "worker.instance.read": {SUPREME, WORKER},
+    "worker.instance.discover": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "worker.instance.heartbeat": {SUPREME, WORKER},
+    "worker.instance.pause": {SUPREME, WORKER},
+    "worker.instance.resume": {SUPREME, WORKER},
+    "worker.instance.offline": {SUPREME, WORKER},
+    "lease.acquire": {SUPREME, WORKER},
+    "lease.renew": {SUPREME, WORKER},
+    "lease.release": {SUPREME, WORKER},
+    "lease.revoke": {SUPREME, DEVELOPER},
+    "lease.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "task.create": {SUPREME, DEVELOPER},
     "task.list": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "task.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
@@ -83,11 +99,28 @@ PROJECT_ROLE_CAP = {
 }
 PROJECT_ROLE_VALUES = set(PROJECT_ROLE_CAP)
 
+RESOURCE_LIMIT_UNITS = {
+    "cpu_percent": (0.0, 100.0),
+    "memory_mb": (0.0, None),
+    "disk_mb": (0.0, None),
+    "slots": (0.0, None),
+}
+EXECUTION_TRANSITIONS = {
+    "start_execution": ("pending", "running"),
+    "execution_succeeded": ("running", "succeeded"),
+    "execution_failed": ("running", "failed"),
+}
+LIMIT_METRIC_ALIASES = {
+    "cpu_percent": ("host_cpu_percent", "cpu_percent"),
+    "memory_mb": ("host_memory_used_mb", "memory_mb"),
+    "disk_mb": ("disk_used_mb", "disk_mb"),
+}
+
 TRANSITION_ROLES = {
     "ready": {SUPREME, DEVELOPER},
-    "start_execution": {SUPREME, DEVELOPER, AGENT},
-    "execution_succeeded": {SUPREME, DEVELOPER, AGENT},
-    "execution_failed": {SUPREME, DEVELOPER, AGENT},
+    "start_execution": {SUPREME, DEVELOPER, AGENT, WORKER},
+    "execution_succeeded": {SUPREME, DEVELOPER, AGENT, WORKER},
+    "execution_failed": {SUPREME, DEVELOPER, AGENT, WORKER},
     "start_test": {SUPREME, DEVELOPER, TESTER, AGENT},
     "test_passed": {SUPREME, DEVELOPER, TESTER, AGENT},
     "test_failed": {SUPREME, DEVELOPER, TESTER, AGENT},
@@ -287,8 +320,25 @@ def _worker(row: Worker) -> dict:
         "status": row.status,
         "capabilities": row.capabilities,
         "resource_limits": row.resource_limits,
+        "owner_actor_id": row.owner_actor_id,
         "registered_at": row.registered_at,
         "last_seen_at": row.last_seen_at,
+        "version": row.version,
+    }
+
+
+def _instance(row: WorkerInstance) -> dict:
+    return {
+        "instance_id": row.instance_id,
+        "worker_id": row.worker_id,
+        "boot_id": row.boot_id,
+        "status": row.status,
+        "capabilities": row.capabilities,
+        "resource_limits": row.resource_limits,
+        "last_metrics": row.last_metrics,
+        "started_at": row.started_at,
+        "last_heartbeat_at": row.last_heartbeat_at,
+        "stopped_at": row.stopped_at,
         "version": row.version,
     }
 
@@ -297,10 +347,31 @@ def _heartbeat(row: WorkerHeartbeat) -> dict:
     return {
         "id": row.id,
         "worker_id": row.worker_id,
+        "instance_id": row.instance_id,
         "status": row.status,
         "metrics": row.metrics,
         "beat_at": row.beat_at,
         "created_at": row.created_at,
+    }
+
+
+def _lease(row: ExecutionLease) -> dict:
+    return {
+        "lease_id": row.lease_id,
+        "task_id": row.task_id,
+        "revision_id": row.revision_id,
+        "attempt_id": row.attempt_id,
+        "worker_id": row.worker_id,
+        "worker_instance_id": row.worker_instance_id,
+        "epoch": row.epoch,
+        "status": row.status,
+        "acquired_at": row.acquired_at,
+        "renewed_at": row.renewed_at,
+        "expires_at": row.expires_at,
+        "released_at": row.released_at,
+        "revoked_at": row.revoked_at,
+        "revoked_reason": row.revoked_reason,
+        "version": row.version,
     }
 
 
@@ -389,8 +460,16 @@ def _audit(row: AuditEvent) -> dict:
 
 
 class LedgerService:
-    def __init__(self, database: Database):
+    def __init__(
+        self,
+        database: Database,
+        *,
+        offline_seconds: float = 15.0,
+        lease_ttl_seconds: int = 60,
+    ):
         self.database = database
+        self.offline_seconds = float(offline_seconds)
+        self.lease_ttl_seconds = int(lease_ttl_seconds)
 
     def _idempotent(self, session: Session, scope: str, key: str | None, payload: dict, action):
         if not key or not key.strip():
@@ -830,6 +909,311 @@ class LedgerService:
                 for row in rows
             ]
 
+    def _parse_time(self, value: str | None) -> datetime | None:
+        if not value:
+            return None
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed
+
+    def _check_worker_owner(self, session: Session, actor: ActorContext, worker: Worker) -> None:
+        if actor.actor_type == SUPREME:
+            return
+        if worker.owner_actor_id and worker.owner_actor_id == actor.actor_id:
+            return
+        self._deny(actor, "worker.owner", None, "worker ownership required")
+
+    @classmethod
+    def _validate_limits(
+        cls, raw: dict | None, *, field: str = "resource_limits", require_complete: bool = False
+    ) -> dict:
+        if raw is None:
+            if require_complete:
+                raise DomainError(
+                    "invalid_resource_limit",
+                    f"{field} is required and must declare cpu_percent and memory_mb",
+                    422,
+                )
+            return {}
+        if not isinstance(raw, dict):
+            raise DomainError(
+                "invalid_resource_limit", f"{field} must be a JSON object", 422
+            )
+        unknown = sorted(set(raw) - set(RESOURCE_LIMIT_UNITS))
+        if unknown:
+            raise DomainError(
+                "invalid_resource_limit",
+                f"{field} has unsupported keys: {', '.join(unknown)}",
+                422,
+            )
+        normalized: dict = {}
+        for key, (low, high) in RESOURCE_LIMIT_UNITS.items():
+            if key not in raw:
+                continue
+            value = raw[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise DomainError(
+                    "invalid_resource_limit", f"{field}.{key} must be numeric", 422
+                )
+            number = float(value)
+            if not math.isfinite(number) or number < low:
+                raise DomainError(
+                    "invalid_resource_limit",
+                    f"{field}.{key} must be finite and >= {low}",
+                    422,
+                )
+            if high is not None and number > high:
+                raise DomainError(
+                    "invalid_resource_limit",
+                    f"{field}.{key} must be <= {high}",
+                    422,
+                )
+            if key == "slots" and not number.is_integer():
+                raise DomainError("invalid_resource_limit", "slots must be an integer", 422)
+            normalized[key] = number if key == "cpu_percent" else int(number)
+        if require_complete:
+            missing = {"cpu_percent", "memory_mb"} - set(normalized)
+            if missing:
+                raise DomainError(
+                    "invalid_resource_limit",
+                    f"{field} must declare {', '.join(sorted(missing))}",
+                    422,
+                )
+        return normalized
+
+    @classmethod
+    def _normalize_limits(cls, raw: dict | None) -> dict:
+        return cls._validate_limits(raw)
+
+    @classmethod
+    def _effective_limits(cls, worker_limits: dict | None, instance_limits: dict | None) -> dict:
+        worker_norm = cls._validate_limits(worker_limits, require_complete=True)
+        instance_norm = cls._validate_limits(instance_limits)
+        effective = dict(worker_norm)
+        for key, value in instance_norm.items():
+            if key in effective:
+                effective[key] = min(effective[key], value)
+            else:
+                raise DomainError("invalid_resource_limit", f"worker has not authorized {key}", 422)
+        return effective
+
+    @classmethod
+    def _limit_violations(cls, metrics: dict | None, limits: dict | None) -> list[str]:
+        normalized_limits = cls._normalize_limits(limits)
+        if not isinstance(metrics, dict):
+            return ["metrics:missing"]
+        violations: list[str] = []
+        for key, (low, high) in RESOURCE_LIMIT_UNITS.items():
+            if key not in normalized_limits:
+                continue
+            # Slot ownership is counted from active leases, never trusted from
+            # telemetry. If a daemon advertises slots, it must still respect the cap.
+            if key == "slots" and key not in metrics:
+                continue
+            candidates = LIMIT_METRIC_ALIASES.get(key, (key,))
+            metric_key = next((name for name in candidates if name in metrics), None)
+            if metric_key is None:
+                violations.append(f"{key}:missing")
+                continue
+            value = metrics[metric_key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                violations.append(f"{key}:invalid")
+                continue
+            number = float(value)
+            if not math.isfinite(number) or number < low:
+                violations.append(f"{key}:invalid")
+                continue
+            if high is not None and number > high:
+                violations.append(f"{key}:invalid")
+                continue
+            if number > normalized_limits[key]:
+                violations.append(f"{key}:exceeded")
+        return violations
+
+    def _worker_project_ids(self, session: Session, worker_id: str) -> set[str]:
+        rows = session.execute(
+            select(Task.project_id)
+            .join(ExecutionLease, ExecutionLease.task_id == Task.id)
+            .where(ExecutionLease.worker_id == worker_id)
+            .distinct()
+        ).scalars().all()
+        return set(rows)
+
+    def _check_worker_visible(
+        self,
+        session: Session,
+        actor: ActorContext,
+        worker: Worker,
+        project_id: str | None = None,
+    ) -> None:
+        if actor.actor_type == SUPREME:
+            return
+        if worker.owner_actor_id and worker.owner_actor_id == actor.actor_id:
+            return
+        if project_id is not None:
+            self._authorize(session, actor, "worker.discover", project_id)
+            if project_id in self._worker_project_ids(session, worker.id):
+                return
+            self._deny(actor, "worker.discover", project_id, "worker not visible in project")
+        memberships = set(
+            session.execute(
+                select(ProjectMembership.project_id).where(
+                    ProjectMembership.actor_id == actor.actor_id
+                )
+            ).scalars().all()
+        )
+        if memberships & self._worker_project_ids(session, worker.id):
+            return
+        self._deny(actor, "worker.discover", None, "worker not visible to actor")
+
+    def _revoke_active_leases(
+        self, session: Session, *, task_id: str | None = None,
+        instance_id: str | None = None, reason: str,
+    ) -> None:
+        query = select(ExecutionLease).where(ExecutionLease.status == "active")
+        if task_id is not None:
+            query = query.where(ExecutionLease.task_id == task_id)
+        if instance_id is not None:
+            query = query.where(ExecutionLease.worker_instance_id == instance_id)
+        leases = session.execute(query).scalars().all()
+        timestamp = now()
+        for lease in leases:
+            lease.status = "revoked"
+            lease.revoked_at = timestamp
+            lease.revoked_reason = reason
+            lease.version += 1
+            self._audit(
+                session,
+                actor_type="system",
+                actor_id="system",
+                action="lease.revoked",
+                object_type="lease",
+                object_id=lease.lease_id,
+                project_id=None,
+                payload={"reason": reason},
+            )
+
+    def sweep_state(self) -> None:
+        with self.database.session() as session, session.begin():
+            self._sweep(session)
+
+    def _sweep(self, session: Session) -> None:
+        current = datetime.now(timezone.utc)
+        instances = session.execute(
+            select(WorkerInstance).where(
+                WorkerInstance.status.in_(["starting", "online", "paused", "resource_exceeded"])
+            )
+        ).scalars().all()
+        for instance in instances:
+            last = self._parse_time(instance.last_heartbeat_at or instance.started_at)
+            if last is not None and (current - last).total_seconds() > self.offline_seconds:
+                instance.status = "offline"
+                instance.stopped_at = now()
+                instance.version += 1
+                worker = session.get(Worker, instance.worker_id)
+                if worker is not None:
+                    remaining = session.execute(
+                        select(WorkerInstance.instance_id).where(
+                            WorkerInstance.worker_id == instance.worker_id,
+                            WorkerInstance.instance_id != instance.instance_id,
+                            WorkerInstance.status.in_(
+                                ["starting", "online", "paused", "resource_exceeded"]
+                            ),
+                        )
+                    ).first()
+                    if remaining is None:
+                        worker.status = "offline"
+                        worker.version += 1
+                self._audit(
+                    session,
+                    actor_type="system",
+                    actor_id="system",
+                    action="worker.instance.offline",
+                    object_type="worker_instance",
+                    object_id=instance.instance_id,
+                    payload={
+                        "reason": "heartbeat_timeout",
+                        "last_heartbeat_at": instance.last_heartbeat_at,
+                    },
+                )
+                self._revoke_active_leases(
+                    session, instance_id=instance.instance_id, reason="worker_offline"
+                )
+        leases = session.execute(
+            select(ExecutionLease).where(ExecutionLease.status == "active")
+        ).scalars().all()
+        for lease in leases:
+            expires = self._parse_time(lease.expires_at)
+            if expires is not None and expires <= current:
+                lease.status = "expired"
+                lease.revoked_at = now()
+                lease.revoked_reason = "lease_expired"
+                lease.version += 1
+                self._audit(
+                    session,
+                    actor_type="system",
+                    actor_id="system",
+                    action="lease.expired",
+                    object_type="lease",
+                    object_id=lease.lease_id,
+                    project_id=None,
+                    payload={"reason": "ttl"},
+                )
+
+    def _sweep_committed(self) -> None:
+        with self.database.session() as session, session.begin():
+            self._sweep(session)
+
+    def _record_rejection(
+        self,
+        actor: ActorContext,
+        action: str,
+        object_type: str,
+        object_id: str,
+        code: str,
+        project_id: str | None = None,
+    ) -> None:
+        with self.database.session() as session, session.begin():
+            self._audit(
+                session,
+                actor_type=actor.actor_type,
+                actor_id=actor.actor_id,
+                action=f"{action}.rejected",
+                object_type=object_type,
+                object_id=object_id,
+                project_id=project_id,
+                payload={"code": code},
+            )
+
+    def _current_instance_id(self, session: Session, worker_id: str) -> str | None:
+        rows = session.execute(
+            select(WorkerInstance).where(WorkerInstance.worker_id == worker_id)
+        ).scalars().all()
+        if not rows:
+            return None
+        current = max(rows, key=lambda item: (item.started_at or "", item.instance_id))
+        return current.instance_id
+
+    def _assert_not_superseded(self, session: Session, instance: WorkerInstance) -> None:
+        current_id = self._current_instance_id(session, instance.worker_id)
+        if current_id is not None and current_id != instance.instance_id:
+            raise DomainError(
+                "instance_superseded",
+                "worker instance was replaced by a newer boot",
+                409,
+            )
+
+    def _check_execution_owner(
+        self, session: Session, actor: ActorContext, worker: Worker, project_id: str | None
+    ) -> None:
+        if worker.owner_actor_id and worker.owner_actor_id == actor.actor_id:
+            if actor.actor_type == WORKER:
+                return
+        self._deny(
+            actor, "execution.owner", project_id, "execution facts require lease-owning worker"
+        )
+
     def create_worker(
         self,
         actor: ActorContext,
@@ -837,16 +1221,37 @@ class LedgerService:
         name: str,
         capabilities: list[str],
         resource_limits: dict,
+        owner_actor_id: str | None = None,
         idempotency_key: str | None,
     ) -> dict:
+        owner = owner_actor_id
+        if actor.actor_type == WORKER and owner is None:
+            owner = actor.actor_id
+        if isinstance(resource_limits, dict) and "memory_mb" in resource_limits:
+            resource_limits = dict(resource_limits)
+            resource_limits.setdefault("cpu_percent", 100)
+        try:
+            normalized_limits = self._validate_limits(
+                resource_limits, require_complete=True
+            )
+        except DomainError as exc:
+            self._record_rejection(
+                actor, "worker.resource_limit", "worker", "pending", exc.code
+            )
+            raise
         payload = {
             "name": name,
             "capabilities": capabilities,
-            "resource_limits": resource_limits,
+            "resource_limits": normalized_limits,
+            "owner_actor_id": owner,
             "actor_id": actor.actor_id,
         }
         with self.database.session() as session, session.begin():
             self._authorize(session, actor, "worker.create")
+            if owner is not None:
+                owner_row = self._require(session, AgentIdentity, owner, "owner actor")
+                if owner_row.actor_type != WORKER:
+                    raise DomainError("invalid_worker_owner", "owner must be worker_service", 422)
 
             def action():
                 worker = Worker(
@@ -854,7 +1259,8 @@ class LedgerService:
                     name=name,
                     status="offline",
                     capabilities=capabilities,
-                    resource_limits=resource_limits,
+                    resource_limits=normalized_limits,
+                    owner_actor_id=owner,
                     registered_at=now(),
                     last_seen_at=None,
                     version=1,
@@ -873,16 +1279,46 @@ class LedgerService:
                 return {"worker": _worker(worker)}
             return self._idempotent(session, "worker.create", idempotency_key, payload, action)
 
-    def list_workers(self, actor: ActorContext) -> list[dict]:
+    def list_workers(self, actor: ActorContext, project_id: str | None = None) -> list[dict]:
         with self.database.session() as session:
-            self._authorize(session, actor, "worker.list")
-            rows = session.execute(select(Worker).order_by(Worker.registered_at)).scalars().all()
+            if actor.actor_type == SUPREME:
+                rows = session.execute(
+                    select(Worker).order_by(Worker.registered_at)
+                ).scalars().all()
+            elif project_id is not None:
+                self._authorize(session, actor, "worker.discover", project_id)
+                worker_ids = session.execute(
+                    select(ExecutionLease.worker_id)
+                    .join(Task, Task.id == ExecutionLease.task_id)
+                    .where(Task.project_id == project_id)
+                    .distinct()
+                ).scalars().all()
+                rows = session.execute(
+                    select(Worker)
+                    .where(Worker.id.in_(worker_ids))
+                    .order_by(Worker.registered_at)
+                ).scalars().all()
+            else:
+                self._authorize(session, actor, "worker.list")
+                if actor.actor_type == WORKER:
+                    rows = session.execute(
+                        select(Worker)
+                        .where(Worker.owner_actor_id == actor.actor_id)
+                        .order_by(Worker.registered_at)
+                    ).scalars().all()
+                else:
+                    rows = session.execute(
+                        select(Worker).order_by(Worker.registered_at)
+                    ).scalars().all()
             return [_worker(row) for row in rows]
 
-    def get_worker(self, actor: ActorContext, worker_id: str) -> dict:
+    def get_worker(
+        self, actor: ActorContext, worker_id: str, project_id: str | None = None
+    ) -> dict:
         with self.database.session() as session:
-            self._authorize(session, actor, "worker.read")
-            return _worker(self._require(session, Worker, worker_id, "worker"))
+            worker = self._require(session, Worker, worker_id, "worker")
+            self._check_worker_visible(session, actor, worker, project_id)
+            return _worker(worker)
 
     def heartbeat(
         self,
@@ -893,44 +1329,11 @@ class LedgerService:
         metrics: dict,
         idempotency_key: str | None,
     ) -> dict:
-        payload = {
-            "worker_id": worker_id,
-            "status": status,
-            "metrics": metrics,
-            "actor_id": actor.actor_id,
-        }
-        with self.database.session() as session, session.begin():
-            self._authorize(session, actor, "worker.heartbeat")
-
-            def action():
-                worker = self._require(session, Worker, worker_id, "worker")
-                beat = WorkerHeartbeat(
-                    id=new_id("HBT"),
-                    worker_id=worker_id,
-                    status=status,
-                    metrics=metrics,
-                    beat_at=now(),
-                    idempotency_key=idempotency_key or "",
-                    created_at=now(),
-                )
-                session.add(beat)
-                worker.status = status
-                worker.last_seen_at = beat.beat_at
-                worker.version += 1
-                self._audit(
-                    session,
-                    actor_type=actor.actor_type,
-                    actor_id=actor.actor_id,
-                    action="worker.heartbeat",
-                    object_type="worker",
-                    object_id=worker_id,
-                    payload={"status": status},
-                )
-                session.flush()
-                return {"worker": _worker(worker), "heartbeat": _heartbeat(beat)}
-            return self._idempotent(
-                session, f"worker.heartbeat:{worker_id}", idempotency_key, payload, action
-            )
+        raise DomainError(
+            "worker_heartbeat_deprecated",
+            "worker-level heartbeats are closed; use /worker-instances/{id}/heartbeats",
+            409,
+        )
 
     def list_heartbeats(self, actor: ActorContext, worker_id: str) -> list[dict]:
         with self.database.session() as session:
@@ -942,6 +1345,610 @@ class LedgerService:
                 .order_by(WorkerHeartbeat.beat_at, WorkerHeartbeat.id)
             ).scalars().all()
             return [_heartbeat(row) for row in rows]
+
+    def register_worker_instance(
+        self,
+        actor: ActorContext,
+        worker_id: str,
+        *,
+        boot_id: str,
+        capabilities: list[str],
+        resource_limits: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        try:
+            normalized_limits = self._validate_limits(resource_limits)
+        except DomainError as exc:
+            self._record_rejection(
+                actor, "worker.instance.resource_limit", "worker", worker_id, exc.code
+            )
+            raise
+        payload = {
+            "worker_id": worker_id,
+            "boot_id": boot_id,
+            "capabilities": capabilities,
+            "resource_limits": normalized_limits,
+            "actor_id": actor.actor_id,
+        }
+        with self.database.session() as session, session.begin():
+            worker = self._require(session, Worker, worker_id, "worker")
+            self._authorize(session, actor, "worker.instance.create")
+            self._check_worker_owner(session, actor, worker)
+
+            def action():
+                existing = session.execute(
+                    select(WorkerInstance).where(
+                        WorkerInstance.worker_id == worker_id,
+                        WorkerInstance.boot_id == boot_id,
+                    )
+                ).scalar_one_or_none()
+                if existing is not None:
+                    return {"instance": _instance(existing)}
+
+                session.execute(
+                    update(Worker)
+                    .where(Worker.id == worker_id)
+                    .values(version=Worker.version)
+                )
+                active_instances = session.execute(
+                    select(WorkerInstance)
+                    .where(
+                        WorkerInstance.worker_id == worker_id,
+                        WorkerInstance.status.in_(
+                            ["starting", "online", "paused", "resource_exceeded"]
+                        ),
+                    )
+                    .order_by(WorkerInstance.started_at)
+                ).scalars().all()
+                effective = self._effective_limits(worker.resource_limits, normalized_limits)
+                worker_slots = self._normalize_limits(worker.resource_limits).get("slots")
+                new_slots = int(effective.get("slots", 1))
+                if worker_slots is not None and new_slots > worker_slots:
+                    raise DomainError(
+                        "resource_slot_exceeded",
+                        "instance slots exceed the worker hard limit",
+                        409,
+                    )
+                for old in active_instances:
+                    old.status = "offline"
+                    old.stopped_at = now()
+                    old.version += 1
+                    self._revoke_active_leases(
+                        session, instance_id=old.instance_id, reason="new_boot"
+                    )
+                    self._audit(
+                        session,
+                        actor_type="system",
+                        actor_id="system",
+                        action="worker.instance.offline",
+                        object_type="worker_instance",
+                        object_id=old.instance_id,
+                        payload={"reason": "new_boot", "boot_id": boot_id},
+                    )
+                instance = WorkerInstance(
+                    instance_id=new_id("INS"),
+                    worker_id=worker_id,
+                    boot_id=boot_id,
+                    status="online",
+                    capabilities=capabilities,
+                    resource_limits=effective,
+                    last_metrics={},
+                    started_at=now(),
+                    last_heartbeat_at=now(),
+                    stopped_at=None,
+                    version=1,
+                )
+                session.add(instance)
+                worker.status = "online"
+                worker.last_seen_at = now()
+                worker.version += 1
+                self._audit(
+                    session,
+                    actor_type=actor.actor_type,
+                    actor_id=actor.actor_id,
+                    action="worker.instance.registered",
+                    object_type="worker_instance",
+                    object_id=instance.instance_id,
+                    payload={
+                        "worker_id": worker_id,
+                        "boot_id": boot_id,
+                        "effective_limits": effective,
+                    },
+                )
+                session.flush()
+                return {"instance": _instance(instance)}
+            return self._idempotent(
+                session, f"worker.instance:{worker_id}", idempotency_key, payload, action
+            )
+
+    def list_worker_instances(
+        self, actor: ActorContext, worker_id: str, project_id: str | None = None
+    ) -> list[dict]:
+        with self.database.session() as session, session.begin():
+            worker = self._require(session, Worker, worker_id, "worker")
+            if actor.actor_type == SUPREME or actor.actor_type == WORKER:
+                self._authorize(session, actor, "worker.instance.read")
+                self._check_worker_owner(session, actor, worker)
+            else:
+                self._check_worker_visible(session, actor, worker, project_id)
+            self._sweep(session)
+            rows = session.execute(
+                select(WorkerInstance)
+                .where(WorkerInstance.worker_id == worker_id)
+                .order_by(WorkerInstance.started_at)
+            ).scalars().all()
+            return [_instance(row) for row in rows]
+
+    def get_worker_instance(
+        self, actor: ActorContext, instance_id: str, project_id: str | None = None
+    ) -> dict:
+        with self.database.session() as session, session.begin():
+            instance = self._require(session, WorkerInstance, instance_id, "worker instance")
+            worker = self._require(session, Worker, instance.worker_id, "worker")
+            if actor.actor_type == SUPREME or actor.actor_type == WORKER:
+                self._authorize(session, actor, "worker.instance.read")
+                self._check_worker_owner(session, actor, worker)
+            else:
+                self._check_worker_visible(session, actor, worker, project_id)
+            self._sweep(session)
+            return _instance(instance)
+
+    def heartbeat_instance(
+        self,
+        actor: ActorContext,
+        instance_id: str,
+        *,
+        status: str,
+        metrics: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        payload = {
+            "instance_id": instance_id,
+            "status": status,
+            "metrics": metrics,
+            "actor_id": actor.actor_id,
+        }
+        self._sweep_committed()
+        try:
+            with self.database.session() as session, session.begin():
+                instance = self._require(session, WorkerInstance, instance_id, "worker instance")
+                worker = self._require(session, Worker, instance.worker_id, "worker")
+                self._authorize(session, actor, "worker.instance.heartbeat")
+                self._check_worker_owner(session, actor, worker)
+
+                def action():
+                    if instance.status in {"revoked", "offline"}:
+                        raise DomainError("worker_offline", "worker instance is offline or revoked")
+                    if instance.status == "paused":
+                        raise DomainError("worker_paused", "worker instance is paused")
+                    if instance.status == "resource_exceeded":
+                        raise DomainError(
+                            "resource_exceeded", "worker instance exceeded hard limits; resume required"
+                        )
+                    self._assert_not_superseded(session, instance)
+                    limits = self._effective_limits(worker.resource_limits, instance.resource_limits)
+                    violations = self._limit_violations(metrics, limits)
+                    target = "resource_exceeded" if violations else status
+                    expected_version = instance.version
+                    expected_status = instance.status
+                    beat = WorkerHeartbeat(
+                        id=new_id("HBT"),
+                        worker_id=worker.id,
+                        instance_id=instance_id,
+                        status=target,
+                        metrics=metrics,
+                        beat_at=now(),
+                        idempotency_key=idempotency_key or "",
+                        created_at=now(),
+                    )
+                    session.add(beat)
+                    result = session.execute(
+                        update(WorkerInstance)
+                        .where(
+                            WorkerInstance.instance_id == instance_id,
+                            WorkerInstance.version == expected_version,
+                            WorkerInstance.status == expected_status,
+                        )
+                        .values(
+                            status=target,
+                            last_metrics=metrics,
+                            last_heartbeat_at=beat.beat_at,
+                            version=expected_version + 1,
+                        )
+                    )
+                    if result.rowcount != 1:
+                        raise DomainError(
+                            "instance_state_conflict",
+                            "instance state changed before heartbeat write",
+                            409,
+                        )
+                    session.refresh(instance)
+                    worker.status = "paused" if violations else "online"
+                    worker.last_seen_at = beat.beat_at
+                    worker.version += 1
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="worker.instance.heartbeat",
+                        object_type="worker_instance",
+                        object_id=instance_id,
+                        payload={"status": target, "violations": violations},
+                    )
+                    if violations:
+                        self._revoke_active_leases(
+                            session, instance_id=instance_id, reason="resource_exceeded"
+                        )
+                    session.flush()
+                    return {
+                        "worker": _worker(worker),
+                        "instance": _instance(instance),
+                        "heartbeat": _heartbeat(beat),
+                    }
+
+                return self._idempotent(
+                    session, f"worker.instance.heartbeat:{instance_id}", idempotency_key, payload, action
+                )
+        except DomainError as exc:
+            self._record_rejection(
+                actor, "worker.instance.heartbeat", "worker_instance", instance_id, exc.code
+            )
+            raise
+
+    def _set_instance_status(
+        self,
+        actor: ActorContext,
+        instance_id: str,
+        target: str,
+        *,
+        idempotency_key: str | None,
+    ) -> dict:
+        self._sweep_committed()
+        try:
+            with self.database.session() as session, session.begin():
+                instance = self._require(session, WorkerInstance, instance_id, "worker instance")
+                worker = self._require(session, Worker, instance.worker_id, "worker")
+                self._authorize(session, actor, "worker.instance.pause")
+                self._check_worker_owner(session, actor, worker)
+
+                def action():
+                    if target == "online" and instance.status not in {
+                        "paused", "resource_exceeded", "offline"
+                    }:
+                        raise DomainError("invalid_instance_transition", "cannot resume this instance")
+                    if target == "online":
+                        self._assert_not_superseded(session, instance)
+                    expected_version = instance.version
+                    expected_status = instance.status
+                    timestamp = now()
+                    result = session.execute(
+                        update(WorkerInstance)
+                        .where(
+                            WorkerInstance.instance_id == instance_id,
+                            WorkerInstance.version == expected_version,
+                            WorkerInstance.status == expected_status,
+                        )
+                        .values(
+                            status=target,
+                            stopped_at=(
+                                timestamp
+                                if target == "offline"
+                                else None if target == "online" else instance.stopped_at
+                            ),
+                            last_heartbeat_at=(
+                                timestamp if target == "online" else instance.last_heartbeat_at
+                            ),
+                            version=expected_version + 1,
+                        )
+                    )
+                    if result.rowcount != 1:
+                        raise DomainError(
+                            "instance_state_conflict",
+                            "instance state changed before status write",
+                            409,
+                        )
+                    session.refresh(instance)
+                    worker.status = target
+                    worker.version += 1
+                    if target in {"paused", "offline"}:
+                        self._revoke_active_leases(
+                            session, instance_id=instance_id, reason=f"worker_{target}"
+                        )
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action=f"worker.instance.{target}",
+                        object_type="worker_instance",
+                        object_id=instance_id,
+                        payload={"status": target},
+                    )
+                    session.flush()
+                    return {"worker": _worker(worker), "instance": _instance(instance)}
+
+                return self._idempotent(
+                    session,
+                    f"worker.instance.status:{instance_id}",
+                    idempotency_key,
+                    {"target": target},
+                    action,
+                )
+        except DomainError as exc:
+            self._record_rejection(
+                actor, "worker.instance.status", "worker_instance", instance_id, exc.code
+            )
+            raise
+
+    def pause_worker_instance(self, actor: ActorContext, instance_id: str, *, idempotency_key: str | None):
+        return self._set_instance_status(actor, instance_id, "paused", idempotency_key=idempotency_key)
+
+    def resume_worker_instance(self, actor: ActorContext, instance_id: str, *, idempotency_key: str | None):
+        return self._set_instance_status(actor, instance_id, "online", idempotency_key=idempotency_key)
+
+    def offline_worker_instance(self, actor: ActorContext, instance_id: str, *, idempotency_key: str | None):
+        return self._set_instance_status(actor, instance_id, "offline", idempotency_key=idempotency_key)
+
+    def _active_lease(
+        self, session: Session, lease_id: str, epoch: int
+    ) -> ExecutionLease:
+        lease = self._require(session, ExecutionLease, lease_id, "lease")
+        if lease.epoch != epoch:
+            raise DomainError("stale_epoch", "lease epoch is stale")
+        if lease.status == "revoked":
+            raise DomainError("lease_revoked", "lease has been revoked")
+        if lease.status != "active":
+            raise DomainError("lease_expired", "lease is not active")
+        expires = self._parse_time(lease.expires_at)
+        if expires is not None and expires <= datetime.now(timezone.utc):
+            raise DomainError("lease_expired", "lease has expired")
+        return lease
+
+    def acquire_lease(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        worker_id: str,
+        worker_instance_id: str,
+        revision_id: str,
+        ttl_seconds: int | None,
+        idempotency_key: str | None,
+    ) -> dict:
+        payload = {
+            "task_id": task_id,
+            "worker_id": worker_id,
+            "worker_instance_id": worker_instance_id,
+            "revision_id": revision_id,
+            "ttl_seconds": ttl_seconds,
+            "actor_id": actor.actor_id,
+        }
+        self._sweep_committed()
+        try:
+            with self.database.session() as session, session.begin():
+                task_probe = self._require(session, Task, task_id, "task")
+                self._authorize(session, actor, "lease.acquire", task_probe.project_id)
+
+                def action():
+                    task = self._require(session, Task, task_id, "task")
+                    revision = self._require(session, TaskRevision, revision_id, "revision")
+                    worker = self._require(session, Worker, worker_id, "worker")
+                    instance = self._require(session, WorkerInstance, worker_instance_id, "worker instance")
+                    self._check_worker_owner(session, actor, worker)
+                    if instance.worker_id != worker.id or instance.status != "online":
+                        raise DomainError("worker_offline", "worker instance is not online")
+                    self._assert_not_superseded(session, instance)
+                    if revision.task_id != task_id or revision_id != task.current_revision_id:
+                        raise DomainError("revision_mismatch", "lease must target current revision")
+                    if task.lifecycle_status not in {"ready", "running"}:
+                        raise DomainError("invalid_lease", "task is not ready for a lease")
+                    active = session.execute(
+                        select(ExecutionLease).where(
+                            ExecutionLease.task_id == task_id,
+                            ExecutionLease.status == "active",
+                        )
+                    ).scalar_one_or_none()
+                    if active is not None:
+                        raise DomainError("lease_conflict", "task already has an active lease")
+                    active_instance = session.execute(
+                        select(ExecutionLease).where(
+                            ExecutionLease.worker_instance_id == worker_instance_id,
+                            ExecutionLease.status == "active",
+                        )
+                    ).scalar_one_or_none()
+                    if active_instance is not None:
+                        raise DomainError("lease_conflict", "instance already has an active lease")
+                    limits = self._effective_limits(worker.resource_limits, instance.resource_limits)
+                    if set(RESOURCE_LIMIT_UNITS) - set(limits):
+                        raise DomainError("resource_exceeded", "worker resource configuration is incomplete")
+                    occupied = session.execute(
+                        select(func.count()).select_from(ExecutionLease).where(
+                            ExecutionLease.worker_id == worker_id,
+                            ExecutionLease.status == "active",
+                        )
+                    ).scalar_one()
+                    if limits["slots"] < 1 or occupied >= worker.resource_limits["slots"]:
+                        raise DomainError("resource_slot_exceeded", "no authorized execution slot available")
+                    if self._limit_violations(instance.last_metrics, limits):
+                        raise DomainError("resource_exceeded", "latest host metrics do not permit admission")
+                    epoch = session.execute(
+                        select(func.max(ExecutionLease.epoch)).where(
+                            ExecutionLease.task_id == task_id
+                        )
+                    ).scalar() or 0
+                    epoch += 1
+                    attempt_no = session.execute(
+                        select(func.max(ExecutionAttempt.attempt_no)).where(
+                            ExecutionAttempt.task_id == task_id
+                        )
+                    ).scalar() or 0
+                    attempt_id = new_id("ATT")
+                    lease_id = new_id("LSE")
+                    attempt = ExecutionAttempt(
+                        id=attempt_id,
+                        task_id=task_id,
+                        revision_id=revision_id,
+                        worker_id=worker_id,
+                        agent_id=actor.actor_id,
+                        lease_id=lease_id,
+                        worker_instance_id=worker_instance_id,
+                        lease_epoch=epoch,
+                        status="pending",
+                        attempt_no=attempt_no + 1,
+                        started_at=None,
+                        finished_at=None,
+                        evidence={},
+                        idempotency_key=idempotency_key or "",
+                        created_at=now(),
+                    )
+                    session.add(attempt)
+                    session.flush()
+                    ttl = int(ttl_seconds or self.lease_ttl_seconds)
+                    expires = datetime.now(timezone.utc) + timedelta(seconds=ttl)
+                    lease = ExecutionLease(
+                        lease_id=lease_id,
+                        task_id=task_id,
+                        revision_id=revision_id,
+                        attempt_id=attempt_id,
+                        worker_id=worker_id,
+                        worker_instance_id=worker_instance_id,
+                        epoch=epoch,
+                        status="active",
+                        acquired_at=now(),
+                        renewed_at=None,
+                        expires_at=expires.isoformat(),
+                        released_at=None,
+                        revoked_at=None,
+                        revoked_reason=None,
+                        created_by=actor.actor_id,
+                        version=1,
+                    )
+                    session.add(lease)
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="lease.acquired",
+                        object_type="lease",
+                        object_id=lease_id,
+                        project_id=task.project_id,
+                        payload={"task_id": task_id, "epoch": epoch, "instance_id": worker_instance_id},
+                    )
+                    session.flush()
+                    return {"attempt": _attempt(attempt), "lease": _lease(lease)}
+                return self._idempotent(
+                    session, f"lease.acquire:{task_id}", idempotency_key, payload, action
+                )
+        except IntegrityError as exc:
+            raise DomainError("lease_conflict", "concurrent lease acquisition") from exc
+        except DomainError as exc:
+            self._record_rejection(actor, "lease.acquire", "task", task_id, exc.code)
+            raise
+
+    def renew_lease(
+        self,
+        actor: ActorContext,
+        lease_id: str,
+        *,
+        epoch: int,
+        ttl_seconds: int | None,
+        idempotency_key: str | None,
+    ) -> dict:
+        payload = {"lease_id": lease_id, "epoch": epoch, "ttl_seconds": ttl_seconds, "actor_id": actor.actor_id}
+        self._sweep_committed()
+        try:
+            with self.database.session() as session, session.begin():
+                lease = self._require(session, ExecutionLease, lease_id, "lease")
+                worker = self._require(session, Worker, lease.worker_id, "worker")
+                self._authorize(session, actor, "lease.renew")
+                self._check_worker_owner(session, actor, worker)
+
+                def action():
+                    current = self._active_lease(session, lease_id, epoch)
+                    instance = self._require(
+                        session, WorkerInstance, current.worker_instance_id, "worker instance"
+                    )
+                    if instance.status != "online":
+                        raise DomainError("worker_offline", "lease instance is not online")
+                    self._assert_not_superseded(session, instance)
+                    ttl = int(ttl_seconds or self.lease_ttl_seconds)
+                    current.expires_at = (datetime.now(timezone.utc) + timedelta(seconds=ttl)).isoformat()
+                    current.renewed_at = now()
+                    current.version += 1
+                    self._audit(
+                        session, actor_type=actor.actor_type, actor_id=actor.actor_id,
+                        action="lease.renewed", object_type="lease", object_id=lease_id,
+                        payload={"epoch": epoch, "expires_at": current.expires_at},
+                    )
+                    session.flush()
+                    return {"lease": _lease(current)}
+                return self._idempotent(session, f"lease.renew:{lease_id}", idempotency_key, payload, action)
+        except DomainError as exc:
+            self._record_rejection(actor, "lease.renew", "lease", lease_id, exc.code)
+            raise
+
+    def release_lease(
+        self, actor: ActorContext, lease_id: str, *, epoch: int, idempotency_key: str | None
+    ) -> dict:
+        payload = {"lease_id": lease_id, "epoch": epoch, "actor_id": actor.actor_id}
+        self._sweep_committed()
+        try:
+            with self.database.session() as session, session.begin():
+                lease = self._require(session, ExecutionLease, lease_id, "lease")
+                worker = self._require(session, Worker, lease.worker_id, "worker")
+                self._authorize(session, actor, "lease.release")
+                self._check_worker_owner(session, actor, worker)
+
+                def action():
+                    current = self._active_lease(session, lease_id, epoch)
+                    instance = self._require(
+                        session, WorkerInstance, current.worker_instance_id, "worker instance"
+                    )
+                    if instance.status != "online":
+                        raise DomainError("worker_offline", "lease instance is not online")
+                    self._assert_not_superseded(session, instance)
+                    current.status = "released"
+                    current.released_at = now()
+                    current.version += 1
+                    self._audit(
+                        session, actor_type=actor.actor_type, actor_id=actor.actor_id,
+                        action="lease.released", object_type="lease", object_id=lease_id,
+                        payload={"epoch": epoch},
+                    )
+                    session.flush()
+                    return {"lease": _lease(current)}
+                return self._idempotent(session, f"lease.release:{lease_id}", idempotency_key, payload, action)
+        except DomainError as exc:
+            self._record_rejection(actor, "lease.release", "lease", lease_id, exc.code)
+            raise
+
+    def revoke_lease(
+        self, actor: ActorContext, lease_id: str, *, reason: str, idempotency_key: str | None
+    ) -> dict:
+        payload = {"lease_id": lease_id, "reason": reason, "actor_id": actor.actor_id}
+        with self.database.session() as session, session.begin():
+            lease = self._require(session, ExecutionLease, lease_id, "lease")
+            task = self._require(session, Task, lease.task_id, "task")
+            self._authorize(session, actor, "lease.revoke", task.project_id)
+            def action():
+                lease.status = "revoked"
+                lease.revoked_at = now()
+                lease.revoked_reason = reason
+                lease.version += 1
+                self._audit(
+                    session, actor_type=actor.actor_type, actor_id=actor.actor_id,
+                    action="lease.revoked", object_type="lease", object_id=lease_id,
+                    project_id=task.project_id, payload={"reason": reason},
+                )
+                session.flush()
+                return {"lease": _lease(lease)}
+            return self._idempotent(session, f"lease.revoke:{lease_id}", idempotency_key, payload, action)
+
+    def get_lease(self, actor: ActorContext, lease_id: str) -> dict:
+        with self.database.session() as session:
+            lease = self._require(session, ExecutionLease, lease_id, "lease")
+            task = self._require(session, Task, lease.task_id, "task")
+            self._authorize(session, actor, "lease.read", task.project_id)
+            return _lease(lease)
 
     def _new_revision(
         self,
@@ -960,6 +1967,9 @@ class LedgerService:
     ) -> dict:
         if task.current_revision_no != expected_revision_no:
             raise DomainError("revision_conflict", "current revision changed before this request")
+        self._revoke_active_leases(
+            session, task_id=task.id, reason="revision_superseded"
+        )
         new_no = expected_revision_no + 1
         revision = TaskRevision(
             id=new_id("REV"),
@@ -1319,6 +2329,32 @@ class LedgerService:
         payload: dict,
         idempotency_key: str | None,
     ) -> dict:
+        self._sweep_committed()
+        try:
+            return self._transition_task_core(
+                actor,
+                task_id,
+                transition=transition,
+                expected_lifecycle_status=expected_lifecycle_status,
+                expected_version=expected_version,
+                payload=payload,
+                idempotency_key=idempotency_key,
+            )
+        except DomainError as exc:
+            self._record_rejection(actor, "task.transition", "task", task_id, exc.code)
+            raise
+
+    def _transition_task_core(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        transition: str,
+        expected_lifecycle_status: str,
+        expected_version: int,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
         rule = TASK_TRANSITIONS.get(transition)
         if rule is None:
             raise DomainError("invalid_transition", f"unknown transition: {transition}")
@@ -1344,6 +2380,107 @@ class LedgerService:
                     raise DomainError(
                         "invalid_transition",
                         f"transition {transition} not allowed from {task.lifecycle_status}",
+                    )
+                execution_rule = EXECUTION_TRANSITIONS.get(transition)
+                execution_lease = None
+                if execution_rule is not None:
+                    execution_lease = session.execute(
+                        select(ExecutionLease).where(
+                            ExecutionLease.task_id == task_id,
+                            ExecutionLease.status == "active",
+                        )
+                    ).scalar_one_or_none()
+                    if execution_lease is None:
+                        raise DomainError(
+                            "lease_required",
+                            "execution transitions require an active lease",
+                        )
+                    self._active_lease(
+                        session, execution_lease.lease_id, execution_lease.epoch
+                    )
+                    if execution_lease.revision_id != task.current_revision_id:
+                        raise DomainError(
+                            "revision_mismatch", "lease does not target the current revision"
+                        )
+                    execution_worker = self._require(
+                        session, Worker, execution_lease.worker_id, "worker"
+                    )
+                    self._check_execution_owner(
+                        session, actor, execution_worker, task.project_id
+                    )
+                    execution_instance = self._require(
+                        session,
+                        WorkerInstance,
+                        execution_lease.worker_instance_id,
+                        "worker instance",
+                    )
+                    if execution_instance.status != "online":
+                        raise DomainError("worker_offline", "lease instance is not online")
+                    self._assert_not_superseded(session, execution_instance)
+                    expected_attempt, target_attempt = execution_rule
+                    if execution_lease.attempt_id is None:
+                        raise DomainError("invalid_lease", "lease has no attempt")
+                    attempt = session.get(ExecutionAttempt, execution_lease.attempt_id)
+                    if attempt is None or attempt.status != expected_attempt:
+                        raise DomainError(
+                            "invalid_attempt_transition",
+                            f"attempt is not {expected_attempt} for {transition}",
+                        )
+                    attempt_result = session.execute(
+                        update(ExecutionAttempt)
+                        .where(
+                            ExecutionAttempt.id == attempt.id,
+                            ExecutionAttempt.status == expected_attempt,
+                        )
+                        .values(
+                            status=target_attempt,
+                            started_at=attempt.started_at or (now() if target_attempt == "running" else None),
+                            finished_at=(
+                                now()
+                                if target_attempt in {"succeeded", "failed", "cancelled"}
+                                else None
+                            ),
+                        )
+                    )
+                    if attempt_result.rowcount != 1:
+                        raise DomainError(
+                            "invalid_attempt_transition",
+                            "attempt state changed before this request",
+                        )
+                    session.refresh(attempt)
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="attempt.transition",
+                        object_type="attempt",
+                        object_id=attempt.id,
+                        project_id=task.project_id,
+                        payload={
+                            "from": expected_attempt,
+                            "to": target_attempt,
+                            "via": "task_transition",
+                            "lease_id": execution_lease.lease_id,
+                            "lease_epoch": execution_lease.epoch,
+                        },
+                    )
+                    if target_attempt in {"succeeded", "failed"}:
+                        execution_lease.status = "released"
+                        execution_lease.released_at = now()
+                        execution_lease.version += 1
+                        self._audit(
+                            session,
+                            actor_type=actor.actor_type,
+                            actor_id=actor.actor_id,
+                            action="lease.released",
+                            object_type="lease",
+                            object_id=execution_lease.lease_id,
+                            project_id=task.project_id,
+                            payload={"reason": "attempt_finished"},
+                        )
+                elif transition in {"block", "cancel"}:
+                    self._revoke_active_leases(
+                        session, task_id=task_id, reason="task_transition"
                     )
                 previous = task.lifecycle_status
                 result = session.execute(
@@ -1397,61 +2534,11 @@ class LedgerService:
         lease_id: str | None,
         idempotency_key: str | None,
     ) -> dict:
-        payload = {
-            "task_id": task_id,
-            "revision_id": revision_id,
-            "worker_id": worker_id,
-            "agent_id": actor.actor_id,
-            "lease_id": lease_id,
-        }
-        with self.database.session() as session, session.begin():
-            task_probe = self._require(session, Task, task_id, "task")
-            self._authorize(session, actor, "attempt.create", task_probe.project_id)
-
-            def action():
-                task = self._require(session, Task, task_id, "task")
-                revision = self._require(session, TaskRevision, revision_id, "revision")
-                self._require(session, Worker, worker_id, "worker")
-                if revision.task_id != task_id or revision_id != task.current_revision_id:
-                    raise DomainError("invalid_attempt", "attempt must target the current task revision")
-                if task.lifecycle_status not in {"ready", "running"}:
-                    raise DomainError("invalid_attempt", "task is not ready for an execution attempt")
-                current = session.execute(
-                    select(func.max(ExecutionAttempt.attempt_no)).where(
-                        ExecutionAttempt.task_id == task_id
-                    )
-                ).scalar()
-                attempt = ExecutionAttempt(
-                    id=new_id("ATT"),
-                    task_id=task_id,
-                    revision_id=revision_id,
-                    worker_id=worker_id,
-                    agent_id=actor.actor_id,
-                    lease_id=lease_id,
-                    status="pending",
-                    attempt_no=(current or 0) + 1,
-                    started_at=None,
-                    finished_at=None,
-                    evidence={},
-                    idempotency_key=idempotency_key or "",
-                    created_at=now(),
-                )
-                session.add(attempt)
-                self._audit(
-                    session,
-                    actor_type=actor.actor_type,
-                    actor_id=actor.actor_id,
-                    action="attempt.created",
-                    object_type="attempt",
-                    object_id=attempt.id,
-                    project_id=task.project_id,
-                    payload={"task_id": task_id, "worker_id": worker_id},
-                )
-                session.flush()
-                return {"attempt": _attempt(attempt)}
-            return self._idempotent(
-                session, f"attempt.create:{task_id}", idempotency_key, payload, action
-            )
+        raise DomainError(
+            "lease_required",
+            "create attempts through POST /tasks/{task_id}/leases",
+            409,
+        )
 
     def get_attempt(self, actor: ActorContext, attempt_id: str) -> dict:
         with self.database.session() as session:
@@ -1468,6 +2555,36 @@ class LedgerService:
         expected_status: str,
         status: str,
         evidence: dict,
+        lease_id: str | None,
+        lease_epoch: int | None,
+        idempotency_key: str | None,
+    ) -> dict:
+        self._sweep_committed()
+        try:
+            return self._transition_attempt_core(
+                actor,
+                attempt_id,
+                expected_status=expected_status,
+                status=status,
+                evidence=evidence,
+                lease_id=lease_id,
+                lease_epoch=lease_epoch,
+                idempotency_key=idempotency_key,
+            )
+        except DomainError as exc:
+            self._record_rejection(actor, "attempt.transition", "attempt", attempt_id, exc.code)
+            raise
+
+    def _transition_attempt_core(
+        self,
+        actor: ActorContext,
+        attempt_id: str,
+        *,
+        expected_status: str,
+        status: str,
+        evidence: dict,
+        lease_id: str | None,
+        lease_epoch: int | None,
         idempotency_key: str | None,
     ) -> dict:
         rule = ATTEMPT_TRANSITIONS.get(status)
@@ -1487,10 +2604,29 @@ class LedgerService:
             attempt_probe = self._require(session, ExecutionAttempt, attempt_id, "attempt")
             task_probe = self._require(session, Task, attempt_probe.task_id, "task")
             self._authorize(session, actor, "attempt.transition", task_probe.project_id)
+            if not lease_id or lease_epoch is None:
+                raise DomainError("lease_required", "lease id and epoch are required")
+            self._active_lease(session, lease_id, lease_epoch)
+            lease_probe = self._require(session, ExecutionLease, lease_id, "lease")
+            worker_probe = self._require(session, Worker, lease_probe.worker_id, "worker")
+            self._check_execution_owner(session, actor, worker_probe, task_probe.project_id)
+            instance_probe = self._require(
+                session, WorkerInstance, lease_probe.worker_instance_id, "worker instance"
+            )
+            if instance_probe.status != "online":
+                raise DomainError("worker_offline", "lease instance is not online")
+            self._assert_not_superseded(session, instance_probe)
+            if lease_probe.attempt_id != attempt_id:
+                raise DomainError("invalid_lease", "lease does not belong to this attempt")
+            if lease_probe.revision_id != attempt_probe.revision_id:
+                raise DomainError("revision_mismatch", "lease revision mismatch")
+            if lease_probe.worker_instance_id != attempt_probe.worker_instance_id:
+                raise DomainError("stale_epoch", "lease instance mismatch")
 
             def action():
                 attempt = self._require(session, ExecutionAttempt, attempt_id, "attempt")
                 task = self._require(session, Task, attempt.task_id, "task")
+                lease = self._require(session, ExecutionLease, lease_id, "lease")
                 if attempt.status != expected_status:
                     raise DomainError(
                         "invalid_attempt_transition",
@@ -1526,8 +2662,28 @@ class LedgerService:
                     object_type="attempt",
                     object_id=attempt_id,
                     project_id=task.project_id,
-                    payload={"from": expected_status, "to": status},
+                    payload={
+                        "from": expected_status,
+                        "to": status,
+                        "lease_id": lease_id,
+                        "lease_epoch": lease_epoch,
+                        "worker_id": lease_probe.worker_id,
+                    },
                 )
+                if status in {"succeeded", "failed", "cancelled"}:
+                    lease.status = "released"
+                    lease.released_at = now()
+                    lease.version += 1
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="lease.released",
+                        object_type="lease",
+                        object_id=lease.lease_id,
+                        project_id=task.project_id,
+                        payload={"reason": "attempt_finished"},
+                    )
                 session.flush()
                 return {"attempt": _attempt(attempt)}
             return self._idempotent(

@@ -52,6 +52,6 @@ def test_test_07_restart_persists_task_revision_event_audit(db_url, monkeypatch)
         )
         assert audit.status_code == 200
         assert audit.json()
-        assert second.get("/health").json()["migrations"] == 2
+        assert second.get("/health").json()["migrations"] == 3
     finally:
         second_app.state.database.dispose()
