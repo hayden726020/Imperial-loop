@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .models import (
+    AcceptanceReview,
     CabinetReport,
     ExecutionAttempt,
     GitDelivery,
@@ -30,6 +31,7 @@ from .service import (
     now,
     payload_hash,
 )
+from .xingbu import REASON_MESSAGES, evaluate_merge_gate
 
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -156,6 +158,39 @@ def _audit_and_raise(
             payload=payload,
         )
     raise DomainError(code, message, status)
+
+
+def _gate_rejected(
+    service,
+    actor: ActorContext,
+    project_id: str,
+    task_id: str,
+    delivery_id: str,
+    review_ref: str,
+    reasons: list[str],
+) -> None:
+    with service.database.session() as session, session.begin():
+        service._audit(
+            session,
+            actor_type=actor.actor_type,
+            actor_id=actor.actor_id,
+            action="merge.gate_rejected",
+            object_type="task",
+            object_id=task_id,
+            project_id=project_id,
+            payload={
+                "task_id": task_id,
+                "delivery_id": delivery_id,
+                "xingbu_review_ref": review_ref,
+                "reason_codes": reasons,
+            },
+        )
+    raise DomainError(
+        "merge_gate_denied",
+        "merge gate denied",
+        409,
+        {"reasons": [{"code": code, "message": REASON_MESSAGES[code]} for code in reasons]},
+    )
 
 
 def _sha(value, field: str) -> str:
@@ -545,8 +580,6 @@ def create_merge(
             review_ref = payload.get("xingbu_review_ref")
             if not isinstance(review_ref, str) or not ACR_RE.match(review_ref):
                 raise DomainError("validation_error", "xingbu_review_ref is invalid", 422)
-            if payload.get("xingbu_verdict") != "passed":
-                raise DomainError("xingbu_not_passed", "xingbu verdict is not passed", 409)
             ci_summary = _summary(payload.get("ci_check_summary"), "ci_check_summary", 2000)
             approval_ref = payload.get("m3_approval_ref")
             if level == "M3":
@@ -578,6 +611,48 @@ def create_merge(
                     ("xingbu_review_ref", review_ref),
                 ]
             )
+            review = session.get(AcceptanceReview, review_ref)
+            if review is None or review.task_id != task_id:
+                raise DomainError("not_found", "acceptance review not found", 404)
+            if review.revision_id != revision.id:
+                raise DomainError(
+                    "stale_acceptance_revision",
+                    "acceptance review revision is not current",
+                    409,
+                )
+            if review.verdict != "passed":
+                raise DomainError(
+                    "xingbu_not_passed", "xingbu acceptance review is not passed", 409
+                )
+            if payload.get("xingbu_verdict") != "passed":
+                raise DomainError("xingbu_not_passed", "xingbu verdict is not passed", 409)
+            if (
+                review.base_sha != delivery.base_sha
+                or review.head_sha != delivery.head_sha
+            ):
+                raise DomainError(
+                    "acceptance_sha_mismatch",
+                    "acceptance review sha does not match delivery",
+                    409,
+                )
+            reasons, _latest_review = evaluate_merge_gate(
+                service,
+                session,
+                task,
+                expected_revision_no=revision.revision_no,
+                base_sha=expected_base,
+                head_sha=head_sha,
+            )
+            if reasons:
+                _gate_rejected(
+                    service,
+                    actor,
+                    project_id,
+                    task_id,
+                    delivery.id,
+                    review_ref,
+                    reasons,
+                )
             business = {
                 "project_id": project_id,
                 "task_id": task_id,

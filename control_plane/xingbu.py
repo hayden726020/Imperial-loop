@@ -809,6 +809,44 @@ def _gate_self_violation(
     return any(value and value == review.reviewer_actor_id for value in candidates)
 
 
+def evaluate_merge_gate(
+    service,
+    session: Session,
+    task: Task,
+    *,
+    expected_revision_no: int,
+    base_sha: str,
+    head_sha: str,
+) -> tuple[list[str], AcceptanceReview | None]:
+    reasons: list[str] = []
+    revision = None
+    if not task.current_revision_id:
+        reasons.append("stale_revision")
+    else:
+        revision = session.get(TaskRevision, task.current_revision_id)
+        if revision is None:
+            reasons.append("stale_revision")
+    if expected_revision_no != task.current_revision_no:
+        if "stale_revision" not in reasons:
+            reasons.append("stale_revision")
+    if task.lifecycle_status != "test_passed":
+        reasons.append("task_blocked")
+    latest = None
+    if revision is not None:
+        latest = _latest_review(session, task.id, revision.id)
+    if latest is None:
+        reasons.append("missing_xingbu_acceptance")
+    else:
+        if latest.verdict != "passed":
+            reasons.append("latest_review_not_passed")
+        else:
+            if latest.base_sha != base_sha or latest.head_sha != head_sha:
+                reasons.append("sha_mismatch")
+            if _gate_self_violation(service, session, task, latest):
+                reasons.append("self_acceptance_violation")
+    return reasons, latest
+
+
 def check_merge_gate(
     service,
     actor: ActorContext,
@@ -825,32 +863,14 @@ def check_merge_gate(
     with service.database.session() as session, session.begin():
         task = service._require(session, Task, task_id, "task")
         service._authorize(session, actor, "merge.gate.check", task.project_id)
-        reasons: list[str] = []
-        revision = None
-        if not task.current_revision_id:
-            reasons.append("stale_revision")
-        else:
-            revision = session.get(TaskRevision, task.current_revision_id)
-            if revision is None:
-                reasons.append("stale_revision")
-        if expected_revision_no != task.current_revision_no:
-            if "stale_revision" not in reasons:
-                reasons.append("stale_revision")
-        if task.lifecycle_status != "test_passed":
-            reasons.append("task_blocked")
-        latest = None
-        if revision is not None:
-            latest = _latest_review(session, task_id, revision.id)
-        if latest is None:
-            reasons.append("missing_xingbu_acceptance")
-        else:
-            if latest.verdict != "passed":
-                reasons.append("latest_review_not_passed")
-            else:
-                if latest.base_sha != base_sha or latest.head_sha != head_sha:
-                    reasons.append("sha_mismatch")
-                if _gate_self_violation(service, session, task, latest):
-                    reasons.append("self_acceptance_violation")
+        reasons, latest = evaluate_merge_gate(
+            service,
+            session,
+            task,
+            expected_revision_no=expected_revision_no,
+            base_sha=base_sha,
+            head_sha=head_sha,
+        )
         allowed = not reasons
         checked_at = now()
         service._audit(

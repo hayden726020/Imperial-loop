@@ -963,10 +963,10 @@ def create_app(db_url: str | None = None) -> FastAPI:
 
     @app.exception_handler(DomainError)
     async def domain_error(_request: Request, exc: DomainError):
-        return JSONResponse(
-            status_code=exc.status_code,
-            content={"error": {"code": exc.code, "message": exc.message}},
-        )
+        payload = {"code": exc.code, "message": exc.message}
+        if getattr(exc, "details", None):
+            payload["details"] = exc.details
+        return JSONResponse(status_code=exc.status_code, content={"error": payload})
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request: Request, _exc: RequestValidationError):

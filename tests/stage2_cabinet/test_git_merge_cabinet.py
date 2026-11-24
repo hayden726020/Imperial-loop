@@ -1,4 +1,5 @@
 import contextlib
+import json
 import sqlite3
 from pathlib import Path
 
@@ -11,8 +12,10 @@ from tests.stage1 import test_ledger as h
 ROOT = Path(__file__).resolve().parents[2]
 BASE = "a" * 40
 HEAD = "b" * 40
+HEAD_REWORK = "c" * 40
 MERGE_SHA = "c" * 40
 ACR = "ACR-01234567-89ab-cdef-0123-456789abcdef"
+UNKNOWN_ACR = "ACR-ffffffff-ffff-ffff-ffff-ffffffffffff"
 SECRET = "sk-" + "A" * 24
 
 
@@ -40,6 +43,14 @@ def succeeded_attempt(client, team, key):
     return task, lease["attempt"]["id"]
 
 
+def prepare_testing_task(client, team, key):
+    task, attempt_id = succeeded_attempt(client, team, key)
+    task = h.transition(
+        client, team["tester_token"], task, "start_test", "awaiting_test", f"{key}-test"
+    )
+    return task, attempt_id
+
+
 def delivery_body(task, attempt_id, **overrides):
     body = {
         "revision_id": task["current_revision_id"],
@@ -64,7 +75,67 @@ def post_delivery(client, token, task, attempt_id, key, **overrides):
     )
 
 
-def merge_body(delivery, **overrides):
+def commands(exit_code=0, output="25 tests passed in 18.63s"):
+    return [
+        {
+            "command": "python -m pytest tests/stage1 -q",
+            "working_dir": ".",
+            "exit_code": exit_code,
+            "output_summary": output,
+            "env_summary": "Python 3.14 / SQLite / temp workspace",
+            "started_at": "2026-11-23T00:00:00+00:00",
+            "finished_at": "2026-11-23T00:01:00+00:00",
+        }
+    ]
+
+
+def review_body(
+    task,
+    attempt_id,
+    *,
+    verdict="passed",
+    base_sha=BASE,
+    head_sha=HEAD,
+    command_list=None,
+    failure_reason="",
+    branch_name="feat/stage2-s2-xingbu-acceptance",
+):
+    return {
+        "revision_id": task["current_revision_id"],
+        "revision_no": task["current_revision_no"],
+        "attempt_id": attempt_id,
+        "base_sha": base_sha,
+        "head_sha": head_sha,
+        "branch_name": branch_name,
+        "verdict": verdict,
+        "commands": command_list if command_list is not None else commands(),
+        "failure_reason": failure_reason,
+    }
+
+
+def post_review(client, token, task, attempt_id, key, **kwargs):
+    return client.post(
+        f"/api/v1/tasks/{task['id']}/acceptance-reviews",
+        json=review_body(task, attempt_id, **kwargs),
+        headers={**h.auth(token), "Idempotency-Key": key},
+    )
+
+
+def mergeable(client, team, key, submitter="developer_token"):
+    task, attempt_id = prepare_testing_task(client, team, key)
+    delivery = post_delivery(
+        client, team[submitter], task, attempt_id, f"{key}-delivery"
+    ).json()["delivery"]
+    reviewed = post_review(
+        client, team["tester_token"], task, attempt_id, f"{key}-review"
+    )
+    assert reviewed.status_code == 200, reviewed.text
+    review_id = reviewed.json()["review"]["review_id"]
+    assert reviewed.json()["task"]["lifecycle_status"] == "test_passed"
+    return reviewed.json()["task"], delivery, review_id
+
+
+def merge_body(delivery, review_ref, **overrides):
     body = {
         "expected_revision_no": delivery["revision_no"],
         "delivery_id": delivery["delivery_id"],
@@ -73,7 +144,7 @@ def merge_body(delivery, **overrides):
         "expected_base_sha": delivery["base_sha"],
         "head_sha": delivery["head_sha"],
         "merge_sha": MERGE_SHA,
-        "xingbu_review_ref": ACR,
+        "xingbu_review_ref": review_ref,
         "xingbu_verdict": "passed",
         "ci_check_summary": "stage1 checks and cabinet tests passed",
     }
@@ -81,12 +152,30 @@ def merge_body(delivery, **overrides):
     return body
 
 
-def post_merge(client, token, task, delivery, key, **overrides):
+def post_merge(client, token, task, delivery, key, review_ref=ACR, **overrides):
     return client.post(
         f"/api/v1/tasks/{task['id']}/merge-records",
-        json=merge_body(delivery, **overrides),
+        json=merge_body(delivery, review_ref, **overrides),
         headers={**h.auth(token), "Idempotency-Key": key},
     )
+
+
+def count_merges(db_url, task_id):
+    db_path = Path(db_url.removeprefix("sqlite:///"))
+    with contextlib.closing(sqlite3.connect(db_path)) as connection:
+        return connection.execute(
+            "SELECT COUNT(*) FROM merge_records WHERE task_id=?", (task_id,)
+        ).fetchone()[0]
+
+
+def audit_payloads(db_url, action, object_id):
+    db_path = Path(db_url.removeprefix("sqlite:///"))
+    with contextlib.closing(sqlite3.connect(db_path)) as connection:
+        rows = connection.execute(
+            "SELECT payload_json FROM audit_events WHERE action=? AND object_id=? ORDER BY id",
+            (action, object_id),
+        ).fetchall()
+    return [json.loads(row[0]) for row in rows]
 
 
 def report_body(task, **overrides):
@@ -256,40 +345,42 @@ def test_a05_rules_roles_and_idempotency(client):
 
 def test_a07_merge_levels_self_m3_xingbu_and_duplicate(client):
     team = h.setup_team(client)
-    task, attempt = succeeded_attempt(client, team, "merge")
-    delivery = post_delivery(
-        client, team["developer_token"], task, attempt, "merge-delivery"
-    ).json()["delivery"]
-    merged = post_merge(client, team["agent_token"], task, delivery, "merge-m1")
+    task, delivery, review_id = mergeable(client, team, "merge")
+    merged = post_merge(
+        client, team["agent_token"], task, delivery, "merge-m1", review_ref=review_id
+    )
     assert merged.status_code == 200, merged.text
     assert merged.json()["merge"]["merge_level"] == "M1"
+    assert merged.json()["merge"]["xingbu_review_ref"] == review_id
 
     duplicate = post_merge(
-        client, team["agent_token"], task, delivery, "merge-m1-duplicate"
+        client, team["agent_token"], task, delivery, "merge-m1-duplicate", review_ref=review_id
     )
     assert duplicate.status_code == 409
     assert duplicate.json()["error"]["code"] == "duplicate_merge_record"
 
-    self_task, self_attempt = succeeded_attempt(client, team, "merge-self")
-    self_delivery = post_delivery(
-        client, team["agent_token"], self_task, self_attempt, "merge-self"
-    ).json()["delivery"]
+    self_task, self_delivery, self_review = mergeable(
+        client, team, "merge-self", submitter="agent_token"
+    )
     self_merge = post_merge(
-        client, team["agent_token"], self_task, self_delivery, "merge-self"
+        client,
+        team["agent_token"],
+        self_task,
+        self_delivery,
+        "merge-self",
+        review_ref=self_review,
     )
     assert self_merge.status_code == 403
     assert self_merge.json()["error"]["code"] == "self_merge_forbidden"
 
-    m3_task, m3_attempt = succeeded_attempt(client, team, "merge-m3")
-    m3_delivery = post_delivery(
-        client, team["developer_token"], m3_task, m3_attempt, "merge-m3"
-    ).json()["delivery"]
+    m3_task, m3_delivery, m3_review = mergeable(client, team, "merge-m3")
     denied = post_merge(
         client,
         team["agent_token"],
         m3_task,
         m3_delivery,
         "merge-m3-agent",
+        review_ref=m3_review,
         merge_level="M3",
         m3_approval_ref="OWNER-APPROVAL-1",
     )
@@ -301,6 +392,7 @@ def test_a07_merge_levels_self_m3_xingbu_and_duplicate(client):
         m3_task,
         m3_delivery,
         "merge-m3-missing-ref",
+        review_ref=m3_review,
         merge_level="M3",
     )
     assert missing_ref.status_code == 422
@@ -310,22 +402,20 @@ def test_a07_merge_levels_self_m3_xingbu_and_duplicate(client):
         m3_task,
         m3_delivery,
         "merge-m3-governor",
+        review_ref=m3_review,
         merge_level="M3",
         m3_approval_ref="OWNER-APPROVAL-1",
     )
     assert allowed.status_code == 200, allowed.text
 
-    xing_task, xing_attempt = succeeded_attempt(client, team, "merge-xingbu")
-    xing_delivery = post_delivery(
-        client, team["developer_token"], xing_task, xing_attempt, "merge-xingbu"
-    ).json()["delivery"]
+    xing_task, xing_delivery, xing_review = mergeable(client, team, "merge-xingbu")
     bad_ref = post_merge(
         client,
         team["agent_token"],
         xing_task,
         xing_delivery,
         "merge-xingbu-ref",
-        xingbu_review_ref="XBR-01234567-89ab-cdef-0123-456789abcdef",
+        review_ref="XBR-01234567-89ab-cdef-0123-456789abcdef",
     )
     assert bad_ref.status_code == 422
     assert bad_ref.json()["error"]["code"] == "validation_error"
@@ -335,6 +425,7 @@ def test_a07_merge_levels_self_m3_xingbu_and_duplicate(client):
         xing_task,
         xing_delivery,
         "merge-xingbu-failed",
+        review_ref=xing_review,
         xingbu_verdict="failed",
     )
     assert failed.status_code == 409
@@ -350,7 +441,7 @@ def test_a07_merge_levels_self_m3_xingbu_and_duplicate(client):
             "expected_base_sha": BASE,
             "head_sha": HEAD,
             "merge_sha": MERGE_SHA,
-            "xingbu_review_ref": ACR,
+            "xingbu_review_ref": xing_review,
             "xingbu_verdict": "passed",
             "ci_check_summary": "stage1 checks and cabinet tests passed",
         },
@@ -359,19 +450,208 @@ def test_a07_merge_levels_self_m3_xingbu_and_duplicate(client):
     assert missing.status_code == 404
     assert missing.json()["error"]["code"] == "not_found"
     developer_merge = post_merge(
-        client, team["developer_token"], task, delivery, "merge-developer"
+        client, team["developer_token"], task, delivery, "merge-developer", review_ref=review_id
     )
     assert developer_merge.status_code == 403
 
 
+def test_s2b01_acceptance_review_lookup_is_bound_to_task(client, db_url):
+    team = h.setup_team(client)
+    task, delivery, review_id = mergeable(client, team, "bind")
+    unknown = post_merge(
+        client, team["agent_token"], task, delivery, "bind-unknown", review_ref=UNKNOWN_ACR
+    )
+    assert unknown.status_code == 404
+    assert unknown.json()["error"] == {
+        "code": "not_found",
+        "message": "acceptance review not found",
+    }
+
+    other_task, other_delivery, _ = mergeable(client, team, "bind-other")
+    cross_task = post_merge(
+        client,
+        team["agent_token"],
+        other_task,
+        other_delivery,
+        "bind-cross",
+        review_ref=review_id,
+    )
+    assert cross_task.status_code == 404
+    assert cross_task.json()["error"] == {
+        "code": "not_found",
+        "message": "acceptance review not found",
+    }
+    assert count_merges(db_url, task["id"]) == 0
+    assert count_merges(db_url, other_task["id"]) == 0
+
+
+def test_s2b02_stale_acceptance_revision_rejects_before_verdict(client, db_url):
+    team = h.setup_team(client)
+    task, attempt = prepare_testing_task(client, team, "stale")
+    failed = post_review(
+        client,
+        team["tester_token"],
+        task,
+        attempt,
+        "stale-fail",
+        verdict="failed",
+        command_list=commands(exit_code=1, output="1 failed"),
+        failure_reason="ledger assertion failed",
+    )
+    assert failed.status_code == 200, failed.text
+    review_id = failed.json()["review"]["review_id"]
+    task = failed.json()["task"]
+    assert task["lifecycle_status"] == "test_failed"
+
+    task = h.transition(
+        client, team["developer_token"], task, "reopen", "test_failed", "stale-reopen"
+    )
+    revised = h.post_auth(
+        client,
+        team["developer_token"],
+        f"/api/v1/tasks/{task['id']}/revisions",
+        {
+            "expected_revision_no": 1,
+            "title": "stale v2",
+            "goal": "advance revision",
+            "acceptance_criteria": [],
+            "constraints": [],
+        },
+        "stale-rev2",
+    )
+    assert revised.status_code == 200, revised.text
+    task = revised.json()["task"]
+    assert task["current_revision_no"] == 2
+
+    lease = h.execution_lease(client, team, task, team["project"]["id"], "stale-rev2")
+    task = h.transition(
+        client, team["worker_token"], task, "start_execution", "ready", "stale-rev2-start"
+    )
+    task = h.transition(
+        client, team["worker_token"], task, "execution_succeeded", "running", "stale-rev2-exec"
+    )
+    delivery = post_delivery(
+        client, team["developer_token"], task, lease["attempt"]["id"], "stale-rev2-delivery"
+    ).json()["delivery"]
+    stale = post_merge(
+        client, team["agent_token"], task, delivery, "stale-merge", review_ref=review_id
+    )
+    assert stale.status_code == 409
+    assert stale.json()["error"]["code"] == "stale_acceptance_revision"
+    assert count_merges(db_url, task["id"]) == 0
+
+
+def test_s2b03_verdict_checks_run_after_lookup(client, db_url):
+    team = h.setup_team(client)
+    task, delivery, review_id = mergeable(client, team, "verdict")
+    absent = post_merge(
+        client,
+        team["agent_token"],
+        task,
+        delivery,
+        "verdict-absent",
+        review_ref=UNKNOWN_ACR,
+        xingbu_verdict="failed",
+    )
+    assert absent.status_code == 404
+    assert absent.json()["error"]["code"] == "not_found"
+
+    not_passed = post_merge(
+        client,
+        team["agent_token"],
+        task,
+        delivery,
+        "verdict-request",
+        review_ref=review_id,
+        xingbu_verdict="failed",
+    )
+    assert not_passed.status_code == 409
+    assert not_passed.json()["error"]["code"] == "xingbu_not_passed"
+
+    fail_task, fail_attempt = prepare_testing_task(client, team, "verdict-db")
+    failed = post_review(
+        client,
+        team["tester_token"],
+        fail_task,
+        fail_attempt,
+        "verdict-db-fail",
+        verdict="failed",
+        command_list=commands(exit_code=1, output="1 failed"),
+        failure_reason="ledger assertion failed",
+    )
+    assert failed.status_code == 200, failed.text
+    failed_review = failed.json()["review"]["review_id"]
+    fail_task = failed.json()["task"]
+    fail_delivery = post_delivery(
+        client, team["developer_token"], fail_task, fail_attempt, "verdict-db-delivery"
+    ).json()["delivery"]
+    db_not_passed = post_merge(
+        client,
+        team["agent_token"],
+        fail_task,
+        fail_delivery,
+        "verdict-db-merge",
+        review_ref=failed_review,
+    )
+    assert db_not_passed.status_code == 409
+    assert db_not_passed.json()["error"]["code"] == "xingbu_not_passed"
+    assert count_merges(db_url, task["id"]) == 0
+    assert count_merges(db_url, fail_task["id"]) == 0
+
+
+def test_s2b04_acceptance_sha_mismatch(client, db_url):
+    team = h.setup_team(client)
+    task, attempt = prepare_testing_task(client, team, "sha")
+    delivery = post_delivery(
+        client, team["developer_token"], task, attempt, "sha-delivery"
+    ).json()["delivery"]
+    reviewed = post_review(
+        client, team["tester_token"], task, attempt, "sha-review", head_sha=HEAD_REWORK
+    )
+    assert reviewed.status_code == 200, reviewed.text
+    review_id = reviewed.json()["review"]["review_id"]
+    task = reviewed.json()["task"]
+    mismatch = post_merge(
+        client, team["agent_token"], task, delivery, "sha-merge", review_ref=review_id
+    )
+    assert mismatch.status_code == 409
+    assert mismatch.json()["error"]["code"] == "acceptance_sha_mismatch"
+    assert count_merges(db_url, task["id"]) == 0
+
+
+def test_s2b05b_passed_then_blocked_merge_gate_denied(client, db_url):
+    team = h.setup_team(client)
+    task, delivery, review_id = mergeable(client, team, "blocked")
+    task = h.transition(
+        client, team["developer_token"], task, "block", "test_passed", "blocked-block"
+    )
+    assert task["lifecycle_status"] == "blocked"
+    denied = post_merge(
+        client, team["agent_token"], task, delivery, "blocked-merge", review_ref=review_id
+    )
+    assert denied.status_code == 409
+    error = denied.json()["error"]
+    assert error["code"] == "merge_gate_denied"
+    assert error["message"] == "merge gate denied"
+    assert "reasons" in error["details"]
+    reason_codes = [item["code"] for item in error["details"]["reasons"]]
+    assert "task_blocked" in reason_codes
+    assert all(item["message"] for item in error["details"]["reasons"])
+    assert count_merges(db_url, task["id"]) == 0
+
+    payloads = audit_payloads(db_url, "merge.gate_rejected", task["id"])
+    assert payloads
+    assert payloads[-1]["task_id"] == task["id"]
+    assert payloads[-1]["delivery_id"] == delivery["delivery_id"]
+    assert payloads[-1]["xingbu_review_ref"] == review_id
+    assert payloads[-1]["reason_codes"] == reason_codes
+
+
 def test_a08_cabinet_reports_state_roles_refs_and_immutability(client, db_url):
     team = h.setup_team(client)
-    task, attempt = succeeded_attempt(client, team, "report")
-    delivery = post_delivery(
-        client, team["developer_token"], task, attempt, "report-delivery"
-    ).json()["delivery"]
+    task, delivery, review_id = mergeable(client, team, "report")
     merge = post_merge(
-        client, team["agent_token"], task, delivery, "report-merge"
+        client, team["agent_token"], task, delivery, "report-merge", review_ref=review_id
     ).json()["merge"]
 
     progress = post_report(client, team["agent_token"], task, "report-progress")
@@ -488,12 +768,9 @@ def test_a08_cabinet_reports_state_roles_refs_and_immutability(client, db_url):
 
 def test_cross_project_roles_idempotency_and_dynamic_migration(client):
     team = h.setup_team(client)
-    task, attempt = succeeded_attempt(client, team, "cross")
-    delivery = post_delivery(
-        client, team["developer_token"], task, attempt, "cross-delivery"
-    ).json()["delivery"]
+    task, delivery, review_id = mergeable(client, team, "cross")
     merge = post_merge(
-        client, team["agent_token"], task, delivery, "cross-merge"
+        client, team["agent_token"], task, delivery, "cross-merge", review_ref=review_id
     ).json()["merge"]
     report = post_report(
         client, team["agent_token"], task, "cross-report"
@@ -503,7 +780,7 @@ def test_cross_project_roles_idempotency_and_dynamic_migration(client):
         client, team["governor_token"], "Outsider", "tester"
     )
     assert post_delivery(
-        client, outsider_token, task, attempt, "cross-outsider-delivery"
+        client, outsider_token, task, "ATT-outsider", "cross-outsider-delivery"
     ).status_code == 403
     assert post_report(
         client, outsider_token, task, "cross-outsider-report"
@@ -555,5 +832,13 @@ def test_cross_project_roles_idempotency_and_dynamic_migration(client):
 
     health = client.get("/health").json()
     migration_files = sorted((ROOT / "migrations").glob("*.sql"))
-    assert health["migrations"] == len(migration_files)
-    assert health["schema_version"] == migration_files[-1].stem
+    assert [path.stem for path in migration_files] == [
+        "001_initial",
+        "002_ledger_v01",
+        "003_worker_leases_v02",
+        "004_xingbu_acceptance",
+        "005_admission_dispatch",
+        "006_git_merge_cabinet",
+    ]
+    assert health["migrations"] == 6
+    assert health["schema_version"] == "006_git_merge_cabinet"
