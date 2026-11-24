@@ -922,3 +922,145 @@ class QuotaUsageLedger(Base):
         ForeignKey("agent_identities.id"), nullable=False
     )
     created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class KnowledgeEntry(Base):
+    __tablename__ = "knowledge_entries"
+    __table_args__ = (UniqueConstraint("project_id", "knowledge_key"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    knowledge_key: Mapped[str] = mapped_column(String, nullable=False)
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    summary: Mapped[str] = mapped_column(String, nullable=False)
+    body: Mapped[str] = mapped_column(String, nullable=False)
+    category: Mapped[str] = mapped_column(String, nullable=False)
+    visibility_scope: Mapped[str] = mapped_column(
+        String, default="project", nullable=False
+    )
+    status: Mapped[str] = mapped_column(String, default="draft", nullable=False)
+    current_version_no: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class KnowledgeEntryVersion(Base):
+    __tablename__ = "knowledge_entry_versions"
+    __table_args__ = (UniqueConstraint("entry_id", "version_no"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    entry_id: Mapped[str] = mapped_column(
+        ForeignKey("knowledge_entries.id"), nullable=False
+    )
+    version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    summary: Mapped[str] = mapped_column(String, nullable=False)
+    body: Mapped[str] = mapped_column(String, nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    change_reason: Mapped[str] = mapped_column(String, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class Skill(Base):
+    __tablename__ = "skills"
+    __table_args__ = (UniqueConstraint("project_id", "skill_key"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    skill_key: Mapped[str] = mapped_column(String, nullable=False)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    summary: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, default="draft", nullable=False)
+    current_version_no: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class SkillVersion(Base):
+    __tablename__ = "skill_versions"
+    __table_args__ = (UniqueConstraint("skill_id", "version_no"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    skill_id: Mapped[str] = mapped_column(ForeignKey("skills.id"), nullable=False)
+    version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    instruction: Mapped[str] = mapped_column(String, nullable=False)
+    risk_level: Mapped[str] = mapped_column(String, nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    change_reason: Mapped[str] = mapped_column(String, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class SkillReviewEvent(Base):
+    __tablename__ = "skill_review_events"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    skill_id: Mapped[str] = mapped_column(ForeignKey("skills.id"), nullable=False)
+    skill_version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    from_status: Mapped[str] = mapped_column(String, nullable=False)
+    to_status: Mapped[str] = mapped_column(String, nullable=False)
+    reviewer_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    reason: Mapped[str] = mapped_column(String, default="", nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class KnowledgeSkillRef(Base):
+    __tablename__ = "knowledge_skill_refs"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id",
+            "source_type",
+            "source_id",
+            "source_version_no",
+            "ref_type",
+            "ref_id",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    source_type: Mapped[str] = mapped_column(String, nullable=False)
+    source_id: Mapped[str] = mapped_column(String, nullable=False)
+    source_version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    ref_type: Mapped[str] = mapped_column(String, nullable=False)
+    ref_id: Mapped[str] = mapped_column(String, nullable=False)
+    used_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    reason: Mapped[str] = mapped_column(String, default="", nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class KnowledgeSkillEvent(Base):
+    __tablename__ = "knowledge_skill_events"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    entity_type: Mapped[str] = mapped_column(String, nullable=False)
+    entity_id: Mapped[str] = mapped_column(String, nullable=False)
+    event_type: Mapped[str] = mapped_column(String, nullable=False)
+    from_status: Mapped[str] = mapped_column(String, nullable=False)
+    to_status: Mapped[str] = mapped_column(String, nullable=False)
+    actor_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    reason: Mapped[str] = mapped_column(String, default="", nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)

@@ -152,6 +152,21 @@ ACTION_ROLES = {
     "governance.evaluate": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "governance.usage.record": {SUPREME, AGENT},
     "governance.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "knowledge.entry.create": {SUPREME, AGENT},
+    "knowledge.entry.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "knowledge.entry.version.create": {SUPREME, AGENT},
+    "knowledge.entry.submit": {SUPREME, AGENT},
+    "knowledge.entry.review": {SUPREME},
+    "knowledge.search": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "knowledge.ref.record": {SUPREME, DEVELOPER, TESTER, AGENT},
+    "knowledge.ref.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "knowledge.events.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "skill.create": {SUPREME, AGENT},
+    "skill.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "skill.version.create": {SUPREME, AGENT},
+    "skill.submit": {SUPREME, AGENT},
+    "skill.review": {SUPREME},
+    "skill.events.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "audit.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
 }
 
@@ -5502,6 +5517,285 @@ class LedgerService:
             actor,
             project_id,
             department_key=department_key,
+            limit=limit,
+            offset=offset,
+        )
+
+    def create_knowledge_entry(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import knowledge
+
+        return knowledge.create_knowledge_entry(
+            self, actor, project_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_knowledge_entries(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        q: str | None = None,
+        category: str | None = None,
+        status: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict:
+        from . import knowledge
+
+        return knowledge.list_knowledge_entries(
+            self,
+            actor,
+            project_id,
+            q=q,
+            category=category,
+            status=status,
+            limit=limit,
+            offset=offset,
+        )
+
+    def get_knowledge_entry(
+        self, actor: ActorContext, project_id: str, entry_id: str
+    ) -> dict:
+        from . import knowledge
+
+        return knowledge.get_knowledge_entry(self, actor, project_id, entry_id)
+
+    def add_knowledge_version(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        entry_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import knowledge
+
+        return knowledge.add_knowledge_version(
+            self, actor, project_id, entry_id,
+            payload=payload, idempotency_key=idempotency_key,
+        )
+
+    def submit_knowledge_entry(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        entry_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import knowledge
+
+        return knowledge.submit_knowledge_entry(
+            self, actor, project_id, entry_id,
+            payload=payload, idempotency_key=idempotency_key,
+        )
+
+    def review_knowledge_entry(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        entry_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import knowledge
+
+        return knowledge.review_knowledge_entry(
+            self, actor, project_id, entry_id,
+            payload=payload, idempotency_key=idempotency_key,
+        )
+
+    def search_knowledge(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        q: str | None = None,
+        category: str | None = None,
+        status: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict:
+        from . import knowledge
+
+        return knowledge.search_knowledge(
+            self,
+            actor,
+            project_id,
+            q=q,
+            category=category,
+            status=status,
+            limit=limit,
+            offset=offset,
+        )
+
+    def create_knowledge_ref(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import knowledge
+
+        return knowledge.create_knowledge_ref(
+            self, actor, project_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_knowledge_refs(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        source_type: str | None = None,
+        source_id: str | None = None,
+        ref_type: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict:
+        from . import knowledge
+
+        return knowledge.list_knowledge_refs(
+            self,
+            actor,
+            project_id,
+            source_type=source_type,
+            source_id=source_id,
+            ref_type=ref_type,
+            limit=limit,
+            offset=offset,
+        )
+
+    def list_knowledge_events(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        entity_type: str | None = None,
+        entity_id: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict:
+        from . import knowledge
+
+        return knowledge.list_knowledge_events(
+            self,
+            actor,
+            project_id,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            limit=limit,
+            offset=offset,
+        )
+
+    def create_skill(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import knowledge
+
+        return knowledge.create_skill(
+            self, actor, project_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_skills(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        status: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict:
+        from . import knowledge
+
+        return knowledge.list_skills(
+            self, actor, project_id, status=status, limit=limit, offset=offset
+        )
+
+    def get_skill(self, actor: ActorContext, project_id: str, skill_id: str) -> dict:
+        from . import knowledge
+
+        return knowledge.get_skill(self, actor, project_id, skill_id)
+
+    def add_skill_version(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        skill_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import knowledge
+
+        return knowledge.add_skill_version(
+            self, actor, project_id, skill_id,
+            payload=payload, idempotency_key=idempotency_key,
+        )
+
+    def submit_skill(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        skill_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import knowledge
+
+        return knowledge.submit_skill(
+            self, actor, project_id, skill_id,
+            payload=payload, idempotency_key=idempotency_key,
+        )
+
+    def review_skill(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        skill_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import knowledge
+
+        return knowledge.review_skill(
+            self, actor, project_id, skill_id,
+            payload=payload, idempotency_key=idempotency_key,
+        )
+
+    def list_skill_events(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        skill_id: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict:
+        from . import knowledge
+
+        return knowledge.list_skill_events(
+            self,
+            actor,
+            project_id,
+            skill_id=skill_id,
             limit=limit,
             offset=offset,
         )
