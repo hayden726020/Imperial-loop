@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -95,6 +97,12 @@ class TaskCreate(BaseModel):
     created_by: str | None = None
 
 
+class IntentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    project_id: str = Field(min_length=1)
+    intent_text: str = ""
+
+
 class TaskPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_revision_no: int = Field(ge=1)
@@ -136,3 +144,122 @@ class AttemptTransition(BaseModel):
     expected_status: str = Field(min_length=1)
     status: str = Field(min_length=1)
     evidence: dict = Field(default_factory=dict)
+
+
+class CommandEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    command: str = Field(min_length=1, max_length=2000)
+    working_dir: str = Field(min_length=1, max_length=500)
+    exit_code: int = Field(ge=0, le=255)
+    output_summary: str = Field(min_length=1, max_length=4000)
+    env_summary: str = Field(min_length=1, max_length=1000)
+    started_at: str = Field(min_length=1)
+    finished_at: str = Field(min_length=1)
+
+
+class AcceptanceReviewCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision_id: str = Field(min_length=1)
+    revision_no: int = Field(ge=1)
+    attempt_id: str = Field(min_length=1)
+    base_sha: str = Field(min_length=1)
+    head_sha: str = Field(min_length=1)
+    branch_name: str = Field(min_length=1, max_length=200)
+    verdict: Literal["passed", "failed"]
+    commands: list[CommandEvidence] = Field(min_length=1, max_length=50)
+    failure_reason: str = Field(default="", max_length=4000)
+
+
+class MergeGateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision_no: int = Field(ge=1)
+    base_sha: str = Field(min_length=1)
+    head_sha: str = Field(min_length=1)
+
+
+class ChannelCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=100)
+    channel_type: Literal["cli", "api"]
+    provider: str = Field(min_length=1, max_length=100)
+    model_tier: Literal["D1", "D2", "D3", "D4"]
+    license_mode: Literal["free_local", "owner_subscription", "api_metered", "unknown"]
+    quota_status: Literal["available", "low", "exhausted", "unknown"]
+    remaining_units: int | None = Field(default=None, ge=0)
+    owner_approved: bool = False
+    status: Literal["active", "disabled"] = "active"
+
+
+class ChannelUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1)
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    license_mode: Literal[
+        "free_local", "owner_subscription", "api_metered", "unknown"
+    ] | None = None
+    quota_status: Literal["available", "low", "exhausted", "unknown"] | None = None
+    remaining_units: int | None = Field(default=None, ge=0)
+    owner_approved: bool | None = None
+    status: Literal["active", "disabled"] | None = None
+
+
+class AdmissionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision_no: int = Field(ge=1)
+
+
+class SubPrdCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision_no: int = Field(ge=1)
+    core_ids: list[str] = Field(min_length=1, max_length=15)
+    goal: str = Field(min_length=1)
+    non_goals: list[str] = Field(min_length=1, max_length=50)
+    inherited_constraints: list[str] = Field(min_length=1, max_length=50)
+    acceptance_criteria: list[str] = Field(min_length=1, max_length=50)
+    doc_path: str = Field(min_length=1, max_length=500)
+    doc_sha256: str = Field(min_length=1, max_length=64)
+
+
+class DispatchGateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision_no: int = Field(ge=1)
+    worker_id: str | None = None
+
+
+class GitDeliveryCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision_id: str = Field(min_length=1)
+    revision_no: int = Field(ge=1)
+    attempt_id: str = Field(min_length=1)
+    base_sha: str = Field(min_length=1)
+    head_sha: str = Field(min_length=1)
+    branch_name: str = Field(min_length=1, max_length=200)
+    worktree_ref: str = Field(min_length=1, max_length=500)
+    changed_files: list[str] = Field(min_length=1, max_length=200)
+    diff_summary: str = Field(min_length=1)
+    pr_number: int | None = Field(default=None, ge=1)
+    pr_url: str | None = Field(default=None, max_length=500)
+
+
+class MergeRecordCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision_no: int = Field(ge=1)
+    delivery_id: str = Field(min_length=1)
+    merge_level: Literal["M1", "M2", "M3"]
+    target_branch: str = Field(min_length=1, max_length=200)
+    expected_base_sha: str = Field(min_length=1)
+    head_sha: str = Field(min_length=1)
+    merge_sha: str = Field(min_length=1)
+    xingbu_review_ref: str = Field(min_length=1)
+    xingbu_verdict: str = Field(min_length=1)
+    ci_check_summary: str = Field(min_length=1)
+    m3_approval_ref: str | None = None
+
+
+class CabinetReportCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision_no: int = Field(ge=1)
+    report_type: Literal["progress", "blocked", "merged", "delivered"]
+    target_channel: Literal["group_chat", "direct_user"]
+    summary: str = Field(min_length=1)
+    related_object_refs: list[dict] = Field(min_length=1)
