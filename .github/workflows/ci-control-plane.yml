@@ -1,0 +1,265 @@
+name: CI Control Plane
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'control_plane/**'
+      - 'migrations/**'
+      - 'tests/**'
+      - 'scripts/**'
+      - 'requirements-control-plane.txt'
+      - '.github/workflows/ci-control-plane.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'control_plane/**'
+      - 'migrations/**'
+      - 'tests/**'
+      - 'scripts/**'
+      - 'requirements-control-plane.txt'
+      - '.github/workflows/ci-control-plane.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-cp-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+  EVENT_NAME: ${{ github.event_name }}
+  PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+  PUSH_BEFORE: ${{ github.event.before }}
+
+jobs:
+  static-gate:
+    name: static-gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify checked-out SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          echo "expected=${EXPECTED_SHA} actual=${actual}"
+          if [ "${actual}" != "${EXPECTED_SHA}" ]; then
+            echo "::error::Checked-out SHA does not match the event SHA"
+            exit 1
+          fi
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements-control-plane.txt
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check --no-input -r requirements-control-plane.txt
+          python -m pip install --disable-pip-version-check --no-input "ruff>=0.15.0,<0.16.0"
+
+      - name: Check whitespace and line endings
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${EVENT_NAME}" in
+            pull_request)
+              git diff --check "${PR_BASE_SHA}...HEAD"
+              ;;
+            push)
+              if [ -z "${PUSH_BEFORE}" ] || [ "${PUSH_BEFORE}" = "0000000000000000000000000000000000000000" ]; then
+                if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+                  git diff --check HEAD~1 HEAD
+                else
+                  echo "No parent commit available; skipping whitespace diff check"
+                fi
+              else
+                git diff --check "${PUSH_BEFORE}..HEAD"
+              fi
+              ;;
+            *)
+              if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+                git diff --check HEAD~1 HEAD
+              else
+                echo "No parent commit available; skipping whitespace diff check"
+              fi
+              ;;
+          esac
+
+      - name: Ruff check
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B -m ruff check --no-cache control_plane/ tests/ scripts/ \
+            --per-file-ignores "tests/stage1/run_checks.py:E402" \
+            --per-file-ignores "tests/test_stage0_artifacts.py:E402" \
+            --per-file-ignores "scripts/stage1_api_checks.py:E402" \
+            --per-file-ignores "scripts/stage1_api_direct_checks.py:E402"
+
+      - name: Verify stage 0 baseline
+        shell: bash
+        run: python -B scripts/verify_stage0.py
+
+      - name: Verify stage 1 service checks
+        shell: bash
+        run: python -B scripts/stage1_checks.py
+
+      - name: Run unittest suite
+        shell: bash
+        run: python -B -m unittest discover -s tests -q
+
+  control-plane-tests:
+    name: control-plane-tests
+    needs: static-gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify checked-out SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          echo "expected=${EXPECTED_SHA} actual=${actual}"
+          if [ "${actual}" != "${EXPECTED_SHA}" ]; then
+            echo "::error::Checked-out SHA does not match the event SHA"
+            exit 1
+          fi
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements-control-plane.txt
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check --no-input -r requirements-control-plane.txt
+          python -m pip install --disable-pip-version-check --no-input "psutil==7.2.2"
+          python -m pip check
+
+      - name: Discover and run control-plane tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t TEST_DIRS < <(python - <<'PY'
+          import pathlib
+
+          tests_dir = pathlib.Path("tests")
+          dirs = [
+              d.as_posix()
+              for d in sorted(tests_dir.iterdir())
+              if d.is_dir()
+              and d.name.startswith("stage")
+              and d.name != "stage1_gui_v02"
+              and any(d.glob("test_*.py"))
+          ]
+          if dirs:
+              print("\n".join(dirs))
+          PY
+          )
+          if [ "${#TEST_DIRS[@]}" -eq 0 ]; then
+            echo "::error::No stage test directories discovered"
+            exit 1
+          fi
+          printf 'Discovered test directories: %s\n' "${TEST_DIRS[@]}"
+          python -B -m pytest -p no:cacheprovider "${TEST_DIRS[@]}" -v --tb=short --junitxml=junit-control-plane.xml
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-control-plane
+          path: junit-control-plane.xml
+          retention-days: 7
+
+  gui-regression:
+    name: gui-regression
+    needs: static-gate
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify checked-out SHA
+        shell: pwsh
+        run: |
+          $actual = (git rev-parse HEAD).Trim()
+          Write-Host "expected=$env:EXPECTED_SHA actual=$actual"
+          if ($actual -ne $env:EXPECTED_SHA) {
+            Write-Error "Checked-out SHA does not match the event SHA"
+            exit 1
+          }
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements-control-plane.txt
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check --no-input -r requirements-control-plane.txt
+          if ($LASTEXITCODE -ne 0) { throw "base requirements install failed" }
+          python -m pip install --disable-pip-version-check --no-input "psutil==7.2.2" "playwright==1.65.2"
+          if ($LASTEXITCODE -ne 0) { throw "test dependency install failed" }
+          python -m pip check
+          if ($LASTEXITCODE -ne 0) { throw "pip check failed" }
+
+      - name: Preflight Microsoft Edge
+        shell: pwsh
+        run: |
+          $edge = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+          if (-not (Test-Path $edge)) {
+            $edge = "C:\Program Files\Microsoft\Edge\Application\msedge.exe"
+          }
+          if (-not (Test-Path $edge)) {
+            throw "Microsoft Edge is not installed"
+          }
+          Write-Host "Edge found at $edge"
+
+      - name: Run GUI regression tests
+        shell: pwsh
+        run: |
+          python -B -m pytest -p no:cacheprovider tests/stage1_gui_v02 -v --tb=short --junitxml=junit-gui.xml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-gui
+          path: junit-gui.xml
+          retention-days: 7
