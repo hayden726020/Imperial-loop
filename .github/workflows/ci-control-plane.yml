@@ -114,7 +114,13 @@ jobs:
 
       - name: Verify stage 0 baseline
         shell: bash
-        run: python -B scripts/verify_stage0.py
+        run: |
+          set -euo pipefail
+          # Isolate HOME so Path.home().name is a random temp directory instead of the
+          # runner account name, which would otherwise be flagged as a leaked username.
+          ci_home="$(mktemp -d)"
+          trap 'rm -rf "${ci_home}"' EXIT
+          HOME="${ci_home}" python -B scripts/verify_stage0.py
 
       - name: Verify stage 1 service checks
         shell: bash
@@ -122,7 +128,13 @@ jobs:
 
       - name: Run unittest suite
         shell: bash
-        run: python -B -m unittest discover -s tests -q
+        run: |
+          set -euo pipefail
+          # tests/test_stage0_artifacts.py derives the username from Path.home().name as
+          # well, so the same isolated HOME is required for the unittest suite.
+          ci_home="$(mktemp -d)"
+          trap 'rm -rf "${ci_home}"' EXIT
+          HOME="${ci_home}" python -B -m unittest discover -s tests -q
 
   control-plane-tests:
     name: control-plane-tests

@@ -4,7 +4,7 @@
 
 | 字段 | 内容 |
 |---|---|
-| 版本 | v0.5 |
+| 版本 | v0.6 |
 | 日期 | 2026-11-24 |
 | 任务 | `INT-B01-01`（工作线 B 首单） |
 | 工作树 | `.runtime/worktrees/stage2-5-ci-integration-closure` |
@@ -21,6 +21,7 @@
 | v0.3 | 2026-11-24 | 千问大小姐 | 按 Grok 完整版补充意见与总管核验意见最终收口（保留 v0.1/v0.2 全部历史）：<br>1. **Job 1 PR 检出与 diff 口径固化**：PR 事件显式检出 `github.event.pull_request.head.sha` 并核验 `HEAD` 与其一致（push 核验 `github.sha`）；`fetch-depth: 0`；PR 用 `base.sha...HEAD`，push 用 `BEFORE...${{ github.sha }}`，空/全零 before 兜底 `HEAD~1 HEAD`；<br>2. **实测数字与 PR #8 表态**：§1.3 文件数列（18/10/18/20/8/20/21）与共享文件仅 5 切片修改、§1.4 `stage1_worker` 69 项（27 项受阻）均保持实测口径；§5 PR #8 行明确表态“Batch-1 不改 W12、不把 PR #8 当未落地依赖、本方案不合并 PR #8”；<br>3. **授权边界四处同句**：§3.1、§3.3、§3.4、§6.2 与 §3.5 使用同一句；§3.4 清除陈旧的 ST6-S1 `[待准入]` 旧表述，统一为“当前 `main` 无 `tests/stage6*`，阶段 6 在独立隔离工作树另行并行推进”；§6.2 第 4 步明确须在 Batch-1 首绿与各批独立门禁/复核前提下逐批推进，批准本方案不构成自动合流授权。 |
 | v0.4 | 2026-11-24 | 千问大小姐 | 按 Grok 第 2 轮复核最后 2 处精准微调收口（保留 v0.1–v0.3 历史）：<br>1. **阶段 3 用例数口径修正**：`c808b46` 上三个 `tests/stage3*` 目录共 55 个 `def test_` 且无 `parametrize`（ST3-S1 20 + ST3-S2 20 + ST3-S3 15），pytest 收集同为 55 项；全文清除阶段 3 旧口径中的参数化用例数字表述；<br>2. **权威句补全并五处逐字统一**：将“批准本方案不构成任何合流授权”写入 §3.5 唯一权威句，§3.1、§3.3、§3.4、§3.5、§6.2 五处逐字一致使用完整权威句。 |
 | v0.5 | 2026-11-24 | 千问大小姐 | Batch-1 实施期实测收口（保留 v0.1–v0.4 历史；**§3.1/§3.3/§3.4/§3.5/§6.2 五处权威句与阶段 3 的 55 项口径零改动**）：<br>1. **Ruff 精确豁免与版本对齐**：`[实测]` 在 `7d8331d` 上 `ruff check --no-cache control_plane/ tests/ scripts/` 有 8 处阶段 1 既有 E402（`tests/stage1/run_checks.py` 3 处、`tests/test_stage0_artifacts.py` 1 处、`scripts/stage1_api_checks.py` 2 处、`scripts/stage1_api_direct_checks.py` 2 处）；`control_plane/` 本身 0 告警。故采用**按文件精确豁免**：仅上述 4 个冻结历史文件豁免 `E402`，`control_plane/` 与所有新文件保持零豁免；`ruff` 钉扎 `>=0.15.0,<0.16.0`（对齐本机实测 0.15.10），该完整命令实测 `All checks passed!`、EXIT=0；<br>2. **Job 2 补装 `psutil==7.2.2` + `pip check`**：`[实测]` `tests/stage1_worker/test_worker_daemon_unit.py:71,92` 依赖 `resources.psutil`，与 W12/Job 3 对齐；<br>3. **Job 2 动态发现空目录防错**：脚本改为 `if dirs: print('\n'.join(dirs))` 并以 `mapfile -t TEST_DIRS` 按行读入，避免空目录时读入空串绕过空值检查。 |
+| v0.6 | 2026-11-24 | 千问大小姐 | Batch-1 PR #18（Actions Run `#45411942055`）首跑实测收口（保留 v0.1–v0.5 历史；**§3.1/§3.3/§3.4/§3.5/§6.2 五处权威句与阶段 3 的 55 项口径零改动**）：<br>1. **首跑结果**：`[实测]` `Checkout`（PR head `ref` + `fetch-depth: 0`）、`Verify checked-out SHA`、Python 3.14 + 依赖 + `ruff` 安装、`git diff --check`、`Ruff check`（4 文件精确 `--per-file-ignores`）全部一次通过；仅 `Verify stage 0 baseline` 因 Runner 账号名假阳性失败；<br>2. **精确源码根因**：`[实测]` `scripts/verify_stage0.py:16-17` 与 `tests/test_stage0_artifacts.py:15-16` 均以 `HOME = Path.home()`、`USERNAME = HOME.name` 取当前账号名，而 `sensitive_hit()` 把 `HOME` 与 `USERNAME` 同时列为敏感候选；GitHub Ubuntu Runner 的 `$HOME` 目录名即账号名，使 `USERNAME="runner"`，将仓库内正常英文技术词 `runner` 判为敏感用户名泄露；<br>3. **修复口径**：`Verify stage 0 baseline` 与 `Run unittest suite` 两个 `shell: bash` 步骤内用 `mktemp -d` 生成运行时随机临时目录并 `trap 'rm -rf "${ci_home}"' EXIT` 自动清理，以 `HOME="${ci_home}"` 前缀执行，使 `Path.home().name` 为随机目录名（如 `tmp.XXXXXXXXXX`）而绝不写入仓库文本；**不在 YAML 内写死任何静态 HOME 目录名**，否则该字面量会命中工作流文件自身再次失败；<br>4. **零触碰边界**：不修改 `scripts/verify_stage0.py`、`tests/test_stage0_artifacts.py`、`w12-full-regression.yml`，完整保留全部真实敏感模式扫描。 |
 
 ---
 
@@ -175,9 +176,9 @@ Timeout: 15 minutes
 | 依赖安装 | `pip install -r requirements-control-plane.txt`<br>`pip install "ruff>=0.15.0,<0.16.0"` | 钉扎生产依赖与 linter 版本范围（`ruff` 对齐本机实测 `0.15.10`）。 |
 | `git diff --check` | PR 触发时：<br>`git diff --check "${{ github.event.pull_request.base.sha }}...HEAD"`<br>Push 触发时：<br>`BEFORE="${{ github.event.before }}"`<br>`if [ -z "$BEFORE" ] \|\| [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then`<br>&nbsp;&nbsp;`git diff --check HEAD~1 HEAD`<br>`else`<br>&nbsp;&nbsp;`git diff --check "$BEFORE...${{ github.sha }}"`<br>`fi` | **`[实测]`** 严格检查行尾与空白冲突。<br>PR 采用三点 `base.sha...HEAD`，以 merge-base 为比较基点，避免 base 分支前进带入无关差异；push 采用三点 `before...github.sha`（checkout 已核验 `HEAD == github.sha`），并对首次 push / 空 before / 全零 before 兜底为 `HEAD~1 HEAD`。<br>PR 右端用 `HEAD`（已核验等于 `pull_request.head.sha`）；push 右端用 `github.sha`（已核验等于 `HEAD`）。 |
 | Ruff 检查 | `python -B -m ruff check --no-cache control_plane/ tests/ scripts/`<br>&nbsp;&nbsp;`--per-file-ignores "tests/stage1/run_checks.py:E402"`<br>&nbsp;&nbsp;`--per-file-ignores "tests/test_stage0_artifacts.py:E402"`<br>&nbsp;&nbsp;`--per-file-ignores "scripts/stage1_api_checks.py:E402"`<br>&nbsp;&nbsp;`--per-file-ignores "scripts/stage1_api_direct_checks.py:E402"` | **`[实测]` 精确豁免（非全局放宽）**：当前 `main` `7d8331d` 上共有 **8 处阶段 1 既有 `E402`**——`tests/stage1/run_checks.py` 3 处、`tests/test_stage0_artifacts.py` 1 处、`scripts/stage1_api_checks.py` 2 处、`scripts/stage1_api_direct_checks.py` 2 处（均为 `sys.path.insert` 后导入的既有写法）；`control_plane/` 本身 0 告警。故**仅对这 4 个冻结历史文件豁免 `E402`**，`control_plane/` 与所有新文件保持零豁免；该完整命令实测 `All checks passed!`、EXIT=0。 |
-| `verify_stage0` | `python -B scripts/verify_stage0.py` | 阶段 0 基线、文档结构、未追踪敏感词、状态标签严格验证。 |
+| `verify_stage0` | `ci_home="$(mktemp -d)"`<br>`trap 'rm -rf "${ci_home}"' EXIT`<br>`HOME="${ci_home}" python -B scripts/verify_stage0.py` | 阶段 0 基线、文档结构、未追踪敏感词、状态标签严格验证。<br>**`[实测]` 必须以隔离 `HOME` 执行**：脚本第 16–17 行用 `HOME = Path.home()` / `USERNAME = HOME.name` 取账号名，`sensitive_hit()` 又把二者列为敏感候选；GitHub Ubuntu Runner 的 `$HOME` 目录名即账号名，会产生 `USERNAME="runner"`，把仓库内正常技术词 `runner` 误判为用户名泄露。改用 `mktemp -d` 随机临时目录后 `Path.home().name` 为随机名，且**不得在 YAML 内写死静态 HOME 目录名**（该字面量会命中工作流文件自身再次失败）。 |
 | `stage1_checks` | `python -B scripts/stage1_checks.py` | 阶段 1 服务层无持久化验证。 |
-| unittest 全量 | `python -B -m unittest discover -s tests -q` | 运行根目录与测试套件中的标准 unittest（当前 `main` 包含 25 项）。 |
+| unittest 全量 | `ci_home="$(mktemp -d)"`<br>`trap 'rm -rf "${ci_home}"' EXIT`<br>`HOME="${ci_home}" python -B -m unittest discover -s tests -q` | 运行根目录与测试套件中的标准 unittest（当前 `main` 包含 25 项）。<br>**`[实测]` 同一隔离 `HOME` 必须沿用**：`tests/test_stage0_artifacts.py:15-16` 与 `verify_stage0.py` 采用相同的 `Path.home().name` 取用户名逻辑，若此步骤不隔离 `HOME`，在 Ubuntu Runner 上仍会复现 `runner` 假阳性。 |
 
 #### Job 2：`control-plane-tests`（控制面动态全量回归）
 
@@ -322,6 +323,8 @@ migrations: 001~006 (main) ──> 007~008 (Batch-2) ──> 009 (Batch-3) ─�
 
 ### 4.2 CI 落地后验证路线
 
+**`[实测]` 首跑回执（PR #18 / Actions Run `#45411942055`）**：`Checkout`（PR head `ref` + `fetch-depth: 0`）、`Verify checked-out SHA`、Python 3.14 + 全部依赖 + `ruff` 安装、`git diff --check`、`Ruff check`（4 文件精确 `--per-file-ignores`）**均一次通过**；仅 `Verify stage 0 baseline` 因 Ubuntu Runner 的 `$HOME` 目录名即账号名（`USERNAME="runner"`）产生用户名假阳性而失败。v0.6 已按上述根因在两个步骤内以 `mktemp -d` 隔离 `HOME` 修复，待下次触发复核。
+
 1. **Batch-1 PR 触发**：推送 `.github/workflows/ci-control-plane.yml`，在 GitHub Actions 观察 3 个 Job 执行时长与退出码；
 2. **Ubuntu 环境实测验证**：核查 `tests/stage1_worker` 全部 69 项（含 27 项本机沙箱受阻项）在 Linux Runner 上的通过率，给出正式实测结论；
 3. **Windows-2025 GUI 回归**：观察 Playwright + Edge 在 Windows Runner 上的 DOM 交互回执与截图产物；
@@ -351,7 +354,8 @@ migrations: 001~006 (main) ──> 007~008 (Batch-2) ──> 009 (Batch-3) ─�
 
 ### 6.1 本单交付物
 
-- [x] `docs/plans/stage2-5-ci-and-integration-closure-plan.md`（**v0.5** 修订版落盘完成，保留 v0.1–v0.4 历史）
+- [x] `docs/plans/stage2-5-ci-and-integration-closure-plan.md`（**v0.6** 修订版落盘完成，保留 v0.1–v0.5 历史）
+- [x] `.github/workflows/ci-control-plane.yml`（Batch-1 通用控制面 CI 工作流，含 v0.6 的隔离 `HOME` 首跑修复）
 
 ### 6.2 下一步路线图
 
