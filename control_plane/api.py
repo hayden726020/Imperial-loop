@@ -21,6 +21,8 @@ from .schemas import (
     BugReopenCreate,
     BugReportCreate,
     BugRetestCreate,
+    BuildRevokeCreate,
+    BuildVerifyCreate,
     HeartbeatCreate,
     InstanceHeartbeatCreate,
     IntentRequest,
@@ -31,6 +33,10 @@ from .schemas import (
     MergeGateRequest,
     ProjectCreate,
     ProjectMemberCreate,
+    ReleaseApprovalCreate,
+    ReleaseBuildCreate,
+    ReleaseDeployCreate,
+    ReleaseRollbackCreate,
     RevisionCreate,
     TaskCreate,
     TaskPatch,
@@ -1280,6 +1286,154 @@ def reopen_bug_case(
 ):
     return service.reopen_bug_case(
         actor, case_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.post("/projects/{project_id}/release-builds")
+def create_release_build(
+    project_id: str,
+    body: ReleaseBuildCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_release_build(
+        actor, project_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/projects/{project_id}/release-builds")
+def list_release_builds(
+    project_id: str,
+    status: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_release_builds(
+        actor, project_id, status=status, limit=limit, offset=offset
+    )
+
+
+@router.get("/release-builds/{build_id}")
+def get_release_build(
+    build_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_release_build(actor, build_id)
+
+
+@router.post("/release-builds/{build_id}/verify")
+def verify_release_build(
+    build_id: str,
+    body: BuildVerifyCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.verify_release_build(
+        actor, build_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.post("/release-builds/{build_id}/revoke")
+def revoke_release_build(
+    build_id: str,
+    body: BuildRevokeCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.revoke_release_build(
+        actor, build_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.post("/projects/{project_id}/release-approvals")
+def create_release_approval(
+    project_id: str,
+    body: ReleaseApprovalCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_release_approval(
+        actor, project_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/release-builds/{build_id}/release-approvals")
+def list_release_approvals(
+    build_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_release_approvals(actor, build_id)
+
+
+@router.post("/projects/{project_id}/release-deployments")
+def deploy_release(
+    project_id: str,
+    body: ReleaseDeployCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.deploy_release(
+        actor, project_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/projects/{project_id}/release-deployments")
+def list_release_deployments(
+    project_id: str,
+    target_env: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_release_deployments(
+        actor, project_id, target_env=target_env, limit=limit, offset=offset
+    )
+
+
+@router.get("/projects/{project_id}/environment-active-release")
+def get_active_release(
+    project_id: str,
+    target_env: str = Query(min_length=1),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_active_release(actor, project_id, target_env=target_env)
+
+
+@router.post("/projects/{project_id}/release-rollbacks")
+def rollback_release(
+    project_id: str,
+    body: ReleaseRollbackCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.rollback_release(
+        actor, project_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/projects/{project_id}/release-rollbacks")
+def list_release_rollbacks(
+    project_id: str,
+    target_env: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_release_rollbacks(
+        actor, project_id, target_env=target_env, limit=limit, offset=offset
     )
 
 

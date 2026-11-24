@@ -379,3 +379,50 @@ class BugReopenCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_version: int = Field(ge=1)
     reason: str = Field(min_length=8, max_length=2000)
+
+
+class ReleaseBuildCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version_tag: str = Field(min_length=1, max_length=200)
+    git_commit_sha: str = Field(min_length=40, max_length=40)
+    merge_record_id: str | None = None
+    artifact_uri: str = Field(min_length=1, max_length=500)
+    artifact_sha256: str = Field(min_length=64, max_length=64)
+    signature_ref: str = Field(min_length=1, max_length=500)
+    signature_status: Literal["unverified", "verified", "revoked"]
+    platform_compat: dict
+
+
+class BuildVerifyCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    outcome: Literal["verified", "failed"]
+    signature_ref: str | None = Field(default=None, max_length=500)
+
+
+class BuildRevokeCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=8, max_length=2000)
+
+
+class ReleaseApprovalCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    build_id: str = Field(min_length=1)
+    artifact_sha256: str = Field(min_length=64, max_length=64)
+    target_env: Literal["production"] = "production"
+    approval_ref: str = Field(min_length=1, max_length=500)
+
+
+class ReleaseDeployCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    build_id: str = Field(min_length=1)
+    target_env: Literal["dev", "staging", "preprod", "production"]
+    release_level: Literal["R0", "R1", "R2", "R3"]
+    deployment_ref: str = Field(min_length=1, max_length=500)
+
+
+class ReleaseRollbackCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target_build_id: str = Field(min_length=1)
+    target_env: Literal["dev", "staging", "preprod", "production"]
+    rollback_reason: str = Field(min_length=8, max_length=2000)
+    rollback_ref: str = Field(min_length=1, max_length=500)
