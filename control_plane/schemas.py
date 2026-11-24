@@ -81,6 +81,19 @@ class LeaseRevoke(BaseModel):
     reason: str = Field(min_length=2)
 
 
+class WorkerQueueEnqueue(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision_no: int = Field(ge=1)
+    priority: str | None = None
+
+
+class WorkerQueueClaim(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    project_id: str = Field(min_length=1)
+    ttl_seconds: int | None = Field(default=None, ge=2, le=3600)
+    max_candidates: int | None = Field(default=None, ge=1, le=10)
+
+
 class HeartbeatCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     status: str = Field(min_length=1)

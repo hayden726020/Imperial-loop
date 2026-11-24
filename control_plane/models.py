@@ -440,3 +440,24 @@ class CabinetReport(Base):
     report_sha256: Mapped[str] = mapped_column(String, nullable=False)
     idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class WorkerPoolQueue(Base):
+    __tablename__ = "worker_pool_queue"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    revision_id: Mapped[str] = mapped_column(ForeignKey("task_revisions.id"), nullable=False)
+    revision_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    priority: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    enqueued_at: Mapped[str] = mapped_column(String, nullable=False)
+    claimed_lease_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    claimed_by_worker_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    cancel_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    requeue_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_requeue_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    last_requeue_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_by: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)

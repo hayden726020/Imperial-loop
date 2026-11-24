@@ -257,6 +257,61 @@ class WorkerDaemon:
                 self.active_lease = None
         return {"ok": True}
 
+    def poll_once(
+        self,
+        *,
+        project_id: str,
+        ttl_seconds: int | None = None,
+        max_candidates: int | None = None,
+    ) -> dict:
+        event = None
+        result = None
+        with self._claim_lock:
+            if not self._can_claim_locked() or not self.instance_id:
+                return {"ok": False, "code": "not_ready"}
+            try:
+                response = self.client.claim_next_queued_task(
+                    self.instance_id,
+                    project_id=project_id,
+                    ttl_seconds=ttl_seconds,
+                    max_candidates=max_candidates,
+                    idempotency_key=(
+                        f"worker.pool.claim:{project_id}:{self.instance_id}:{uuid.uuid4().hex}"
+                    ),
+                )
+            except WorkerClientError as exc:
+                if exc.code in {"lease_conflict", "resource_slot_exceeded"}:
+                    result = {"ok": False, "code": exc.code}
+                elif exc.code in LOSS_CODES:
+                    event = self._abort_locked(exc.code)
+                    result = {"ok": False, "code": exc.code}
+                else:
+                    result = {"ok": False, "code": exc.code}
+            else:
+                claimed = (response or {}).get("claimed")
+                if not claimed:
+                    result = {"ok": False, "code": "empty"}
+                else:
+                    lease = claimed["lease"]
+                    attempt = claimed["attempt"]
+                    self.active_lease = {
+                        "task_id": lease["task_id"],
+                        "revision_id": lease["revision_id"],
+                        "lease_id": lease["lease_id"],
+                        "attempt_id": attempt["id"],
+                        "epoch": lease["epoch"],
+                        "fencing_token": lease["fencing_token"],
+                    }
+                    result = {
+                        "ok": True,
+                        "lease": lease,
+                        "attempt": attempt,
+                        "entry": claimed.get("entry"),
+                    }
+        if event is not None:
+            self._notify_abort(event)
+        return result
+
     def abandon(self, *, idempotency_key: str | None = None) -> dict:
         with self._claim_lock:
             lease = dict(self.active_lease) if self.active_lease else None

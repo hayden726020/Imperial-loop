@@ -318,3 +318,24 @@ class WorkerClient:
 
     def list_lease_handoffs(self, task_id: str) -> dict:
         return self._request("GET", f"/api/v1/tasks/{task_id}/lease-handoffs")
+
+    def claim_next_queued_task(
+        self,
+        instance_id: str,
+        *,
+        project_id: str,
+        ttl_seconds: int | None = None,
+        max_candidates: int | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict:
+        body: dict = {"project_id": project_id}
+        if ttl_seconds is not None:
+            body["ttl_seconds"] = ttl_seconds
+        if max_candidates is not None:
+            body["max_candidates"] = max_candidates
+        return self._request(
+            "POST",
+            f"/api/v1/worker-instances/{instance_id}/claim-next",
+            body=body,
+            idempotency_key=idempotency_key,
+        )

@@ -30,6 +30,7 @@ from .models import (
     Worker,
     WorkerHeartbeat,
     WorkerInstance,
+    WorkerPoolQueue,
 )
 
 
@@ -69,6 +70,8 @@ ACTION_ROLES = {
     "worker.list": {SUPREME, WORKER},
     "worker.read": {SUPREME, WORKER},
     "worker.discover": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "worker.queue.manage": {SUPREME, DEVELOPER, AGENT},
+    "worker.pool.claim": {SUPREME, WORKER},
     "worker.heartbeat": {SUPREME, WORKER},
     "worker.instance.create": {SUPREME, WORKER},
     "worker.instance.read": {SUPREME, WORKER},
@@ -306,6 +309,21 @@ HANDOFF_REASONS = frozenset(
         "task_transition",
         "revision_superseded",
         "manual_revoke",
+    }
+)
+
+QUEUE_PRIORITIES = frozenset({"P0", "P1", "P2", "P3"})
+
+QUEUE_SKIP_CODES = frozenset(
+    {
+        "lease_conflict",
+        "invalid_lease",
+        "stale_epoch",
+        "stale_fencing_token",
+        "task_not_queueable",
+        "not_found",
+        "revision_mismatch",
+        "worker_offline",
     }
 )
 
@@ -1260,6 +1278,7 @@ class LedgerService:
                     "reason": reason,
                 },
             )
+            self._requeue_after_reclaim(session, task, lease, reason)
         if status == "expired":
             self._audit(
                 session,
@@ -1790,7 +1809,6 @@ class LedgerService:
                         "instance": _instance(instance),
                         "heartbeat": _heartbeat(beat),
                     }
-
                 return self._idempotent(
                     session, f"worker.instance.heartbeat:{instance_id}", idempotency_key, payload, action
                 )
@@ -1939,115 +1957,16 @@ class LedgerService:
                 )
 
                 def action():
-                    task = self._require(session, Task, task_id, "task")
-                    revision = self._require(session, TaskRevision, revision_id, "revision")
-                    worker = self._require(session, Worker, worker_id, "worker")
-                    instance = self._require(session, WorkerInstance, worker_instance_id, "worker instance")
-                    self._check_worker_owner(session, actor, worker)
-                    if instance.worker_id != worker.id or instance.status != "online":
-                        raise DomainError("worker_offline", "worker instance is not online")
-                    self._assert_not_superseded(session, instance)
-                    if revision.task_id != task_id or revision_id != task.current_revision_id:
-                        raise DomainError("revision_mismatch", "lease must target current revision")
-                    if task.lifecycle_status not in {"ready", "running"}:
-                        raise DomainError("invalid_lease", "task is not ready for a lease")
-                    active = session.execute(
-                        select(ExecutionLease).where(
-                            ExecutionLease.task_id == task_id,
-                            ExecutionLease.status == "active",
-                        )
-                    ).scalar_one_or_none()
-                    if active is not None:
-                        raise DomainError("lease_conflict", "task already has an active lease")
-                    active_instance = session.execute(
-                        select(ExecutionLease).where(
-                            ExecutionLease.worker_instance_id == worker_instance_id,
-                            ExecutionLease.status == "active",
-                        )
-                    ).scalar_one_or_none()
-                    if active_instance is not None:
-                        raise DomainError("lease_conflict", "instance already has an active lease")
-                    limits = self._effective_limits(worker.resource_limits, instance.resource_limits)
-                    if set(RESOURCE_LIMIT_UNITS) - set(limits):
-                        raise DomainError("resource_exceeded", "worker resource configuration is incomplete")
-                    occupied = session.execute(
-                        select(func.count()).select_from(ExecutionLease).where(
-                            ExecutionLease.worker_id == worker_id,
-                            ExecutionLease.status == "active",
-                        )
-                    ).scalar_one()
-                    if limits["slots"] < 1 or occupied >= worker.resource_limits["slots"]:
-                        raise DomainError("resource_slot_exceeded", "no authorized execution slot available")
-                    if self._limit_violations(instance.last_metrics, limits):
-                        raise DomainError("resource_exceeded", "latest host metrics do not permit admission")
-                    epoch = session.execute(
-                        select(func.max(ExecutionLease.epoch)).where(
-                            ExecutionLease.task_id == task_id
-                        )
-                    ).scalar() or 0
-                    epoch += 1
-                    attempt_no = session.execute(
-                        select(func.max(ExecutionAttempt.attempt_no)).where(
-                            ExecutionAttempt.task_id == task_id
-                        )
-                    ).scalar() or 0
-                    attempt_id = new_id("ATT")
-                    lease_id = new_id("LSE")
-                    attempt = ExecutionAttempt(
-                        id=attempt_id,
-                        task_id=task_id,
-                        revision_id=revision_id,
-                        worker_id=worker_id,
-                        agent_id=actor.actor_id,
-                        lease_id=lease_id,
-                        worker_instance_id=worker_instance_id,
-                        lease_epoch=epoch,
-                        fencing_token=epoch,
-                        status="pending",
-                        attempt_no=attempt_no + 1,
-                        started_at=None,
-                        finished_at=None,
-                        evidence={},
-                        idempotency_key=idempotency_key or "",
-                        created_at=now(),
-                    )
-                    session.add(attempt)
-                    session.flush()
-                    ttl = int(ttl_seconds or self.lease_ttl_seconds)
-                    expires = datetime.now(timezone.utc) + timedelta(seconds=ttl)
-                    lease = ExecutionLease(
-                        lease_id=lease_id,
-                        task_id=task_id,
-                        revision_id=revision_id,
-                        attempt_id=attempt_id,
-                        worker_id=worker_id,
-                        worker_instance_id=worker_instance_id,
-                        epoch=epoch,
-                        fencing_token=epoch,
-                        status="active",
-                        acquired_at=now(),
-                        renewed_at=None,
-                        expires_at=expires.isoformat(),
-                        released_at=None,
-                        revoked_at=None,
-                        revoked_reason=None,
-                        created_by=actor.actor_id,
-                        version=1,
-                    )
-                    session.add(lease)
-                    self._audit(
+                    return self._acquire_lease_locked(
                         session,
-                        actor_type=actor.actor_type,
-                        actor_id=actor.actor_id,
-                        action="lease.acquired",
-                        object_type="lease",
-                        object_id=lease_id,
-                        project_id=task.project_id,
-                        payload={"task_id": task_id, "epoch": epoch, "fencing_token": epoch, "instance_id": worker_instance_id},
+                        actor,
+                        task_id,
+                        worker_id=worker_id,
+                        worker_instance_id=worker_instance_id,
+                        revision_id=revision_id,
+                        ttl_seconds=ttl_seconds,
+                        idempotency_key=idempotency_key,
                     )
-                    session.flush()
-                    self._record_handoff(session, task, actor, lease)
-                    return {"attempt": _attempt(attempt), "lease": _lease(lease)}
                 return self._idempotent(
                     session, f"lease.acquire:{task_id}", idempotency_key, payload, action
                 )
@@ -2060,6 +1979,128 @@ class LedgerService:
         except DomainError as exc:
             self._record_rejection(actor, "lease.acquire", "task", task_id, exc.code)
             raise
+
+    def _acquire_lease_locked(
+        self,
+        session: Session,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        worker_id: str,
+        worker_instance_id: str,
+        revision_id: str,
+        ttl_seconds: int | None,
+        idempotency_key: str | None,
+    ) -> dict:
+        task = self._require(session, Task, task_id, "task")
+        revision = self._require(session, TaskRevision, revision_id, "revision")
+        worker = self._require(session, Worker, worker_id, "worker")
+        instance = self._require(session, WorkerInstance, worker_instance_id, "worker instance")
+        self._check_worker_owner(session, actor, worker)
+        if instance.worker_id != worker.id or instance.status != "online":
+            raise DomainError("worker_offline", "worker instance is not online")
+        self._assert_not_superseded(session, instance)
+        if revision.task_id != task_id or revision_id != task.current_revision_id:
+            raise DomainError("revision_mismatch", "lease must target current revision")
+        if task.lifecycle_status not in {"ready", "running"}:
+            raise DomainError("invalid_lease", "task is not ready for a lease")
+        active = session.execute(
+            select(ExecutionLease).where(
+                ExecutionLease.task_id == task_id,
+                ExecutionLease.status == "active",
+            )
+        ).scalar_one_or_none()
+        if active is not None:
+            raise DomainError("lease_conflict", "task already has an active lease")
+        active_instance = session.execute(
+            select(ExecutionLease).where(
+                ExecutionLease.worker_instance_id == worker_instance_id,
+                ExecutionLease.status == "active",
+            )
+        ).scalar_one_or_none()
+        if active_instance is not None:
+            raise DomainError("lease_conflict", "instance already has an active lease")
+        limits = self._effective_limits(worker.resource_limits, instance.resource_limits)
+        if set(RESOURCE_LIMIT_UNITS) - set(limits):
+            raise DomainError("resource_exceeded", "worker resource configuration is incomplete")
+        occupied = session.execute(
+            select(func.count()).select_from(ExecutionLease).where(
+                ExecutionLease.worker_id == worker_id,
+                ExecutionLease.status == "active",
+            )
+        ).scalar_one()
+        if limits["slots"] < 1 or occupied >= worker.resource_limits["slots"]:
+            raise DomainError("resource_slot_exceeded", "no authorized execution slot available")
+        if self._limit_violations(instance.last_metrics, limits):
+            raise DomainError("resource_exceeded", "latest host metrics do not permit admission")
+        epoch = session.execute(
+            select(func.max(ExecutionLease.epoch)).where(
+                ExecutionLease.task_id == task_id
+            )
+        ).scalar() or 0
+        epoch += 1
+        attempt_no = session.execute(
+            select(func.max(ExecutionAttempt.attempt_no)).where(
+                ExecutionAttempt.task_id == task_id
+            )
+        ).scalar() or 0
+        attempt_id = new_id("ATT")
+        lease_id = new_id("LSE")
+        attempt = ExecutionAttempt(
+            id=attempt_id,
+            task_id=task_id,
+            revision_id=revision_id,
+            worker_id=worker_id,
+            agent_id=actor.actor_id,
+            lease_id=lease_id,
+            worker_instance_id=worker_instance_id,
+            lease_epoch=epoch,
+            fencing_token=epoch,
+            status="pending",
+            attempt_no=attempt_no + 1,
+            started_at=None,
+            finished_at=None,
+            evidence={},
+            idempotency_key=idempotency_key or "",
+            created_at=now(),
+        )
+        session.add(attempt)
+        session.flush()
+        ttl = int(ttl_seconds or self.lease_ttl_seconds)
+        expires = datetime.now(timezone.utc) + timedelta(seconds=ttl)
+        lease = ExecutionLease(
+            lease_id=lease_id,
+            task_id=task_id,
+            revision_id=revision_id,
+            attempt_id=attempt_id,
+            worker_id=worker_id,
+            worker_instance_id=worker_instance_id,
+            epoch=epoch,
+            fencing_token=epoch,
+            status="active",
+            acquired_at=now(),
+            renewed_at=None,
+            expires_at=expires.isoformat(),
+            released_at=None,
+            revoked_at=None,
+            revoked_reason=None,
+            created_by=actor.actor_id,
+            version=1,
+        )
+        session.add(lease)
+        self._audit(
+            session,
+            actor_type=actor.actor_type,
+            actor_id=actor.actor_id,
+            action="lease.acquired",
+            object_type="lease",
+            object_id=lease_id,
+            project_id=task.project_id,
+            payload={"task_id": task_id, "epoch": epoch, "fencing_token": epoch, "instance_id": worker_instance_id},
+        )
+        session.flush()
+        self._record_handoff(session, task, actor, lease)
+        return {"attempt": _attempt(attempt), "lease": _lease(lease)}
 
     def renew_lease(
         self,
@@ -2285,6 +2326,560 @@ class LedgerService:
                 ),
                 "last_handoff_id": last_handoff.id if last_handoff is not None else None,
             }
+
+    @staticmethod
+    def _queue_entry(row: WorkerPoolQueue) -> dict:
+        return {
+            "entry_id": row.id,
+            "project_id": row.project_id,
+            "task_id": row.task_id,
+            "revision_id": row.revision_id,
+            "revision_no": row.revision_no,
+            "priority": row.priority,
+            "status": row.status,
+            "enqueued_at": row.enqueued_at,
+            "claimed_lease_id": row.claimed_lease_id,
+            "claimed_by_worker_id": row.claimed_by_worker_id,
+            "cancel_reason": row.cancel_reason,
+            "requeue_count": row.requeue_count,
+            "last_requeue_reason": row.last_requeue_reason,
+            "last_requeue_at": row.last_requeue_at,
+            "created_by": row.created_by,
+        }
+
+    def _instance_fresh(self, instance: WorkerInstance) -> bool:
+        parsed = self._parse_time(instance.last_heartbeat_at)
+        if parsed is None:
+            return False
+        elapsed = (datetime.now(timezone.utc) - parsed).total_seconds()
+        return elapsed <= getattr(self, "offline_seconds", 15.0)
+
+    def enqueue_task(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        expected_revision_no: int,
+        priority: str | None,
+        idempotency_key: str | None,
+    ) -> dict:
+        payload = {
+            "task_id": task_id,
+            "expected_revision_no": expected_revision_no,
+            "priority": priority,
+            "actor_id": actor.actor_id,
+        }
+        try:
+            with self.database.session() as session, session.begin():
+                task = self._require(session, Task, task_id, "task")
+                self._authorize(session, actor, "worker.queue.manage", task.project_id)
+
+                def action():
+                    refreshed = self._require(session, Task, task_id, "task")
+                    if expected_revision_no != refreshed.current_revision_no:
+                        raise DomainError("stale_revision", "expected revision is stale")
+                    if (
+                        refreshed.lifecycle_status != "ready"
+                        or refreshed.execution_status != "pending"
+                    ):
+                        raise DomainError("task_not_queueable", "task is not queueable")
+                    active = session.execute(
+                        select(ExecutionLease).where(
+                            ExecutionLease.task_id == task_id,
+                            ExecutionLease.status == "active",
+                        )
+                    ).scalar_one_or_none()
+                    if active is not None:
+                        raise DomainError("active_lease_exists", "task already has an active lease")
+                    admission = session.execute(
+                        select(AdmissionDecision).where(
+                            AdmissionDecision.task_id == task_id,
+                            AdmissionDecision.revision_id == refreshed.current_revision_id,
+                            AdmissionDecision.decision == "admitted",
+                        )
+                    ).scalars().first()
+                    subprd = session.execute(
+                        select(SubPrdAdmission).where(
+                            SubPrdAdmission.task_id == task_id,
+                            SubPrdAdmission.revision_id == refreshed.current_revision_id,
+                        )
+                    ).scalars().first()
+                    if admission is None or subprd is None:
+                        raise DomainError("dispatch_not_ready", "admission or sub-PRD is not ready")
+                    chosen = priority or refreshed.priority
+                    if chosen not in QUEUE_PRIORITIES:
+                        raise DomainError("invalid_queue_priority", "priority must be P0-P3", 422)
+                    duplicate = session.execute(
+                        select(WorkerPoolQueue).where(
+                            WorkerPoolQueue.task_id == task_id,
+                            WorkerPoolQueue.status == "queued",
+                        )
+                    ).scalar_one_or_none()
+                    if duplicate is not None:
+                        raise DomainError("duplicate_queue_entry", "task already has a queued entry")
+                    row = WorkerPoolQueue(
+                        id=new_id("WPQ"),
+                        project_id=refreshed.project_id,
+                        task_id=task_id,
+                        revision_id=refreshed.current_revision_id,
+                        revision_no=refreshed.current_revision_no,
+                        priority=chosen,
+                        status="queued",
+                        enqueued_at=now(),
+                        claimed_lease_id=None,
+                        claimed_by_worker_id=None,
+                        cancel_reason=None,
+                        requeue_count=0,
+                        last_requeue_reason=None,
+                        last_requeue_at=None,
+                        created_by=actor.actor_id,
+                        version=1,
+                    )
+                    session.add(row)
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="worker.pool.enqueued",
+                        object_type="worker_pool_queue",
+                        object_id=row.id,
+                        project_id=refreshed.project_id,
+                        payload={"task_id": task_id, "priority": chosen},
+                    )
+                    self._task_event(
+                        session,
+                        task_id=task_id,
+                        event_type="worker.pool.enqueued",
+                        actor_id=actor.actor_id,
+                        payload={"entry_id": row.id, "priority": chosen},
+                    )
+                    session.flush()
+                    return {"entry": self._queue_entry(row)}
+
+                return self._idempotent(
+                    session,
+                    f"worker.pool.enqueue:{task.project_id}:{actor.actor_id}:{task_id}",
+                    idempotency_key,
+                    payload,
+                    action,
+                )
+        except DomainError as exc:
+            self._record_rejection(actor, "worker.queue.manage", "task", task_id, exc.code)
+            raise
+
+    def cancel_queue_entry(
+        self, actor: ActorContext, entry_id: str, *, idempotency_key: str | None = None
+    ) -> dict:
+        with self.database.session() as session, session.begin():
+            row = session.get(WorkerPoolQueue, entry_id)
+            if row is None:
+                raise DomainError("not_found", "queue entry not found", 404)
+            if actor.actor_type != SUPREME:
+                membership = session.execute(
+                    select(ProjectMembership).where(
+                        ProjectMembership.project_id == row.project_id,
+                        ProjectMembership.actor_id == actor.actor_id,
+                    )
+                ).scalar_one_or_none()
+                if membership is None:
+                    raise DomainError("not_found", "queue entry not found", 404)
+            self._authorize(session, actor, "worker.queue.manage", row.project_id)
+            if row.status != "queued":
+                raise DomainError("entry_not_cancellable", "queue entry is not queued")
+            row.status = "cancelled"
+            row.cancel_reason = "manual_cancel"
+            row.version += 1
+            self._audit(
+                session,
+                actor_type=actor.actor_type,
+                actor_id=actor.actor_id,
+                action="worker.pool.cancelled",
+                object_type="worker_pool_queue",
+                object_id=row.id,
+                project_id=row.project_id,
+                payload={"task_id": row.task_id, "reason": "manual_cancel"},
+            )
+            self._task_event(
+                session,
+                task_id=row.task_id,
+                event_type="worker.pool.cancelled",
+                actor_id=actor.actor_id,
+                payload={"entry_id": row.id, "reason": "manual_cancel"},
+            )
+            session.flush()
+            return {"entry": self._queue_entry(row)}
+
+    def worker_pool_view(self, actor: ActorContext, project_id: str) -> dict:
+        with self.database.session() as session:
+            self._require(session, Project, project_id, "project")
+            self._authorize(session, actor, "worker.discover", project_id)
+            worker_ids = session.execute(
+                select(ExecutionLease.worker_id)
+                .join(Task, Task.id == ExecutionLease.task_id)
+                .where(Task.project_id == project_id)
+                .distinct()
+            ).scalars().all()
+            items = []
+            for worker_id in worker_ids:
+                worker = session.get(Worker, worker_id)
+                if worker is None:
+                    continue
+                occupied = session.execute(
+                    select(func.count()).select_from(ExecutionLease).where(
+                        ExecutionLease.worker_id == worker_id,
+                        ExecutionLease.status == "active",
+                    )
+                ).scalar_one()
+                instances = session.execute(
+                    select(WorkerInstance).where(WorkerInstance.worker_id == worker_id)
+                ).scalars().all()
+                payload_instances = []
+                online_slots = []
+                saw_paused = False
+                saw_exceeded = False
+                for instance in instances:
+                    fresh = self._instance_fresh(instance)
+                    if instance.status == "paused":
+                        saw_paused = True
+                    if instance.status == "resource_exceeded":
+                        saw_exceeded = True
+                    effective = None
+                    try:
+                        effective = self._effective_limits(
+                            worker.resource_limits, instance.resource_limits
+                        )
+                    except DomainError:
+                        effective = None
+                    payload_instances.append(
+                        {
+                            "instance_id": instance.instance_id,
+                            "status": instance.status,
+                            "online": instance.status == "online" and fresh,
+                            "paused": instance.status == "paused",
+                            "resource_exceeded": instance.status == "resource_exceeded",
+                            "last_heartbeat_at": instance.last_heartbeat_at,
+                            "effective_limits": effective,
+                        }
+                    )
+                    if (
+                        instance.status == "online"
+                        and fresh
+                        and effective is not None
+                        and set(RESOURCE_LIMIT_UNITS) <= set(effective)
+                        and not self._limit_violations(instance.last_metrics, effective)
+                    ):
+                        online_slots.append(effective)
+                slots_total = worker.resource_limits.get("slots", 0)
+                slots_remaining = max(0, slots_total - occupied)
+                eligible = False
+                unavailable_reason = None
+                if not online_slots:
+                    if saw_paused:
+                        unavailable_reason = "worker_paused"
+                    elif saw_exceeded:
+                        unavailable_reason = "worker_resource_limit_exceeded"
+                    else:
+                        unavailable_reason = "worker_offline"
+                elif slots_remaining <= 0:
+                    unavailable_reason = "slot_exhausted"
+                else:
+                    eligible = True
+                items.append(
+                    {
+                        "worker_id": worker.id,
+                        "name": worker.name,
+                        "status": worker.status,
+                        "owner_actor_id": worker.owner_actor_id,
+                        "capabilities": worker.capabilities,
+                        "resource_limits": worker.resource_limits,
+                        "active_leases": occupied,
+                        "slots_total": slots_total,
+                        "slots_remaining": slots_remaining,
+                        "instances": payload_instances,
+                        "eligible": eligible,
+                        "unavailable_reason": unavailable_reason,
+                    }
+                )
+            return {"items": items}
+
+    def worker_queue_view(self, actor: ActorContext, project_id: str) -> dict:
+        with self.database.session() as session:
+            self._require(session, Project, project_id, "project")
+            self._authorize(session, actor, "worker.discover", project_id)
+            rows = session.execute(
+                select(WorkerPoolQueue)
+                .where(
+                    WorkerPoolQueue.project_id == project_id,
+                    WorkerPoolQueue.status == "queued",
+                )
+                .order_by(
+                    WorkerPoolQueue.priority,
+                    WorkerPoolQueue.enqueued_at,
+                    WorkerPoolQueue.id,
+                )
+            ).scalars().all()
+            return {"items": [self._queue_entry(row) for row in rows]}
+
+    def _require_project_worker(self, session: Session, actor: ActorContext, project_id: str) -> None:
+        if actor.actor_type == SUPREME:
+            return
+        membership = session.execute(
+            select(ProjectMembership).where(
+                ProjectMembership.project_id == project_id,
+                ProjectMembership.actor_id == actor.actor_id,
+            )
+        ).scalar_one_or_none()
+        if membership is None or membership.project_role != "worker_service":
+            self._deny(
+                actor, "worker.pool.claim", project_id, "worker must be a project worker member"
+            )
+
+    def claim_next(
+        self,
+        actor: ActorContext,
+        instance_id: str,
+        *,
+        project_id: str,
+        ttl_seconds: int | None,
+        max_candidates: int | None,
+        idempotency_key: str | None,
+    ) -> dict:
+        payload = {
+            "instance_id": instance_id,
+            "project_id": project_id,
+            "ttl_seconds": ttl_seconds,
+            "max_candidates": max_candidates,
+            "actor_id": actor.actor_id,
+        }
+        self._sweep_committed()
+        try:
+            with self.database.session() as session, session.begin():
+                instance = self._require(session, WorkerInstance, instance_id, "worker instance")
+                self._require(session, Project, project_id, "project")
+                self._authorize(session, actor, "worker.pool.claim", project_id)
+                worker = self._require(session, Worker, instance.worker_id, "worker")
+                self._check_worker_owner(session, actor, worker)
+                self._require_project_worker(session, actor, project_id)
+                session.execute(
+                    update(Worker)
+                    .where(Worker.id == worker.id)
+                    .values(version=Worker.version)
+                )
+
+                def action():
+                    self._assert_not_superseded(session, instance)
+                    if instance.status == "paused":
+                        raise DomainError("worker_paused", "worker instance is paused")
+                    if instance.status == "resource_exceeded":
+                        raise DomainError(
+                            "worker_resource_limit_exceeded", "worker instance is over limits"
+                        )
+                    if instance.status != "online" or not self._instance_fresh(instance):
+                        raise DomainError("worker_unavailable", "worker instance is unavailable")
+                    limits = self._effective_limits(
+                        worker.resource_limits, instance.resource_limits
+                    )
+                    if not set(RESOURCE_LIMIT_UNITS) <= set(limits):
+                        raise DomainError(
+                            "worker_resource_limit_exceeded",
+                            "worker resource configuration is incomplete",
+                        )
+                    if self._limit_violations(instance.last_metrics, limits):
+                        raise DomainError(
+                            "worker_resource_limit_exceeded",
+                            "latest host metrics do not permit admission",
+                        )
+                    occupied = session.execute(
+                        select(func.count()).select_from(ExecutionLease).where(
+                            ExecutionLease.worker_id == worker.id,
+                            ExecutionLease.status == "active",
+                        )
+                    ).scalar_one()
+                    if limits["slots"] < 1 or occupied >= worker.resource_limits["slots"]:
+                        raise DomainError("resource_slot_exceeded", "no execution slot available")
+                    rows = session.execute(
+                        select(WorkerPoolQueue)
+                        .where(
+                            WorkerPoolQueue.project_id == project_id,
+                            WorkerPoolQueue.status == "queued",
+                        )
+                        .order_by(
+                            WorkerPoolQueue.priority,
+                            WorkerPoolQueue.enqueued_at,
+                            WorkerPoolQueue.id,
+                        )
+                        .limit(max_candidates or 5)
+                    ).scalars().all()
+                    for row in rows:
+                        task = session.get(Task, row.task_id)
+                        if task is None or task.lifecycle_status != "ready":
+                            continue
+                        if task.current_revision_id != row.revision_id:
+                            continue
+                        try:
+                            bundle = self._acquire_lease_locked(
+                                session,
+                                actor,
+                                row.task_id,
+                                worker_id=worker.id,
+                                worker_instance_id=instance_id,
+                                revision_id=row.revision_id,
+                                ttl_seconds=ttl_seconds,
+                                idempotency_key=f"{idempotency_key or 'queue'}:{row.id}",
+                            )
+                        except DomainError as exc:
+                            if exc.code in QUEUE_SKIP_CODES:
+                                continue
+                            raise
+                        row.status = "claimed"
+                        row.claimed_lease_id = bundle["lease"]["lease_id"]
+                        row.claimed_by_worker_id = worker.id
+                        row.version += 1
+                        self._audit(
+                            session,
+                            actor_type=actor.actor_type,
+                            actor_id=actor.actor_id,
+                            action="worker.pool.claimed",
+                            object_type="worker_pool_queue",
+                            object_id=row.id,
+                            project_id=project_id,
+                            payload={
+                                "task_id": row.task_id,
+                                "lease_id": row.claimed_lease_id,
+                                "fencing_token": bundle["lease"]["fencing_token"],
+                            },
+                        )
+                        self._task_event(
+                            session,
+                            task_id=row.task_id,
+                            event_type="worker.pool.claimed",
+                            actor_id=actor.actor_id,
+                            payload={
+                                "entry_id": row.id,
+                                "lease_id": row.claimed_lease_id,
+                            },
+                        )
+                        session.flush()
+                        return {
+                            "claimed": {
+                                "lease": bundle["lease"],
+                                "attempt": bundle["attempt"],
+                                "entry": self._queue_entry(row),
+                            },
+                            "reason": None,
+                        }
+                    return {"claimed": None, "reason": "empty"}
+
+                return self._idempotent(
+                    session,
+                    f"worker.pool.claim:{project_id}:{worker.id}:{instance_id}",
+                    idempotency_key,
+                    payload,
+                    action,
+                )
+        except IntegrityError as exc:
+            raise DomainError("lease_conflict", "concurrent queue claim") from exc
+        except OperationalError as exc:
+            if "database is locked" in str(exc).lower():
+                raise DomainError("lease_conflict", "concurrent queue claim") from exc
+            raise
+        except DomainError as exc:
+            self._record_rejection(actor, "worker.pool.claim", "worker_instance", instance_id, exc.code)
+            raise
+
+    def _cancel_queued_for_task(
+        self, session: Session, task: Task, *, reason: str, actor_id: str
+    ) -> None:
+        rows = session.execute(
+            select(WorkerPoolQueue).where(
+                WorkerPoolQueue.task_id == task.id,
+                WorkerPoolQueue.status == "queued",
+            )
+        ).scalars().all()
+        for row in rows:
+            row.status = "cancelled"
+            row.cancel_reason = reason
+            row.version += 1
+            self._audit(
+                session,
+                actor_type="system",
+                actor_id="system",
+                action="worker.pool.cancelled",
+                object_type="worker_pool_queue",
+                object_id=row.id,
+                project_id=task.project_id,
+                payload={"task_id": task.id, "reason": reason},
+            )
+            self._task_event(
+                session,
+                task_id=task.id,
+                event_type="worker.pool.cancelled",
+                actor_id=actor_id,
+                payload={"entry_id": row.id, "reason": reason},
+            )
+
+    def _requeue_after_reclaim(
+        self, session: Session, task: Task, lease: ExecutionLease, reason: str
+    ) -> None:
+        prior = session.execute(
+            select(WorkerPoolQueue)
+            .where(
+                WorkerPoolQueue.task_id == task.id,
+                WorkerPoolQueue.status == "claimed",
+                WorkerPoolQueue.claimed_lease_id == lease.lease_id,
+            )
+            .order_by(WorkerPoolQueue.version.desc())
+        ).scalars().first()
+        if prior is None:
+            return
+        existing = session.execute(
+            select(WorkerPoolQueue.id).where(
+                WorkerPoolQueue.task_id == task.id,
+                WorkerPoolQueue.status == "queued",
+            )
+        ).first()
+        if existing is not None:
+            return
+        row = WorkerPoolQueue(
+            id=new_id("WPQ"),
+            project_id=task.project_id,
+            task_id=task.id,
+            revision_id=task.current_revision_id,
+            revision_no=task.current_revision_no,
+            priority=prior.priority,
+            status="queued",
+            enqueued_at=prior.enqueued_at,
+            claimed_lease_id=None,
+            claimed_by_worker_id=None,
+            cancel_reason=None,
+            requeue_count=prior.requeue_count + 1,
+            last_requeue_reason=reason,
+            last_requeue_at=now(),
+            created_by=lease.created_by,
+            version=1,
+        )
+        session.add(row)
+        self._audit(
+            session,
+            actor_type="system",
+            actor_id="system",
+            action="worker.pool.requeued",
+            object_type="worker_pool_queue",
+            object_id=row.id,
+            project_id=task.project_id,
+            payload={
+                "task_id": task.id,
+                "reason": reason,
+                "requeue_count": row.requeue_count,
+            },
+        )
+        self._task_event(
+            session,
+            task_id=task.id,
+            event_type="worker.pool.requeued",
+            actor_id="system",
+            payload={"entry_id": row.id, "reason": reason},
+        )
 
     def _new_revision(
         self,
@@ -2831,6 +3426,13 @@ class LedgerService:
                 if result.rowcount != 1:
                     raise DomainError("version_conflict", "task state changed before this request")
                 session.refresh(task)
+                if task.lifecycle_status != "ready":
+                    self._cancel_queued_for_task(
+                        session,
+                        task,
+                        reason=f"task_transition:{transition}",
+                        actor_id=actor.actor_id,
+                    )
                 event = self._task_event(
                     session,
                     task_id=task_id,

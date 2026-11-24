@@ -32,6 +32,8 @@ from .schemas import (
     TransitionRequest,
     WorkerCreate,
     WorkerInstanceCreate,
+    WorkerQueueClaim,
+    WorkerQueueEnqueue,
 )
 from .schemas import (
     AdmissionCreate,
@@ -533,6 +535,69 @@ def acquire_lease(
         worker_instance_id=body.worker_instance_id,
         revision_id=body.revision_id,
         ttl_seconds=body.ttl_seconds,
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.post("/tasks/{task_id}/worker-queue")
+def enqueue_task_worker_queue(
+    task_id: str,
+    body: WorkerQueueEnqueue,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.enqueue_task(
+        actor,
+        task_id,
+        expected_revision_no=body.expected_revision_no,
+        priority=body.priority,
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.post("/task-worker-queue/{entry_id}/cancel")
+def cancel_task_worker_queue(
+    entry_id: str,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.cancel_queue_entry(actor, entry_id, idempotency_key=idempotency_key)
+
+
+@router.get("/projects/{project_id}/worker-pool")
+def worker_pool_view(
+    project_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.worker_pool_view(actor, project_id)
+
+
+@router.get("/projects/{project_id}/worker-queue")
+def worker_queue_view(
+    project_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.worker_queue_view(actor, project_id)
+
+
+@router.post("/worker-instances/{instance_id}/claim-next")
+def claim_next_queued_task(
+    instance_id: str,
+    body: WorkerQueueClaim,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.claim_next(
+        actor,
+        instance_id,
+        project_id=body.project_id,
+        ttl_seconds=body.ttl_seconds,
+        max_candidates=body.max_candidates,
         idempotency_key=idempotency_key,
     )
 

@@ -426,8 +426,8 @@ def test_lock01b_heartbeat_not_blocked_by_abort_callback(client):
 
 def test_daemon05_health_and_legacy_fake_client(client):
     health = client.get("/health").json()
-    assert health["migrations"] == 7
-    assert health["schema_version"] == "007_worker_fencing_handoff"
+    assert health["migrations"] == 8
+    assert health["schema_version"] == "008_worker_pool_queue"
 
     from control_plane.worker.resources import host_limits_exceeded
 

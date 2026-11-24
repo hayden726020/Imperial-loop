@@ -22,9 +22,10 @@ def test_mig01_seven_migrations_and_schema_version(client):
         "005_admission_dispatch",
         "006_git_merge_cabinet",
         "007_worker_fencing_handoff",
+        "008_worker_pool_queue",
     ]
-    assert health["migrations"] == 7
-    assert health["schema_version"] == "007_worker_fencing_handoff"
+    assert health["migrations"] == 8
+    assert health["schema_version"] == "008_worker_pool_queue"
 
 
 def test_fen01_token_is_monotonic_and_echoed(client, db_url):
