@@ -414,9 +414,10 @@ def test_mig01_six_migrations_and_schema_version(client):
         "004_xingbu_acceptance",
         "005_admission_dispatch",
         "006_git_merge_cabinet",
+        "007_worker_fencing_handoff",
     ]
-    assert health["migrations"] == 6
-    assert health["schema_version"] == "006_git_merge_cabinet"
+    assert health["migrations"] == 7
+    assert health["schema_version"] == "007_worker_fencing_handoff"
 
 
 def test_mvp_a_full_chain(client, db_url, git_repo):

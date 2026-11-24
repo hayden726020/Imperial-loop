@@ -17,6 +17,7 @@ from .models import (
     ExecutionAttempt,
     GitDelivery,
     IdempotencyKey,
+    LeaseHandoff,
     MergeRecord,
     ProjectMembership,
     Task,
@@ -378,6 +379,16 @@ def create_delivery(
                 raise DomainError("attempt_mismatch", "attempt revision is not current", 409)
             if attempt.status != "succeeded":
                 raise DomainError("attempt_not_ready", "attempt has not succeeded", 409)
+            handed_off = session.execute(
+                select(LeaseHandoff.id).where(LeaseHandoff.from_attempt_id == attempt.id)
+            ).scalars().first()
+            if handed_off is not None:
+                raise DomainError(
+                    "attempt_superseded", "attempt was superseded by a handoff", 409
+                )
+            requested_token = payload.get("fencing_token")
+            if requested_token is not None and requested_token != attempt.fencing_token:
+                raise DomainError("stale_fencing_token", "fencing token is stale", 409)
             base_sha = _sha(payload.get("base_sha"), "base_sha")
             head_sha = _sha(payload.get("head_sha"), "head_sha")
             if head_sha == base_sha:

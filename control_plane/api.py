@@ -546,6 +546,33 @@ def get_lease(
     return service.get_lease(actor, lease_id)
 
 
+@router.get("/tasks/{task_id}/lease-handoffs")
+def list_lease_handoffs(
+    task_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_lease_handoffs(actor, task_id)
+
+
+@router.get("/lease-handoffs/{handoff_id}")
+def get_lease_handoff(
+    handoff_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_lease_handoff(actor, handoff_id)
+
+
+@router.get("/tasks/{task_id}/execution-handoff-state")
+def execution_handoff_state(
+    task_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.execution_handoff_state(actor, task_id)
+
+
 @router.post("/leases/{lease_id}/renew")
 def renew_lease(
     lease_id: str,
@@ -558,6 +585,7 @@ def renew_lease(
         actor,
         lease_id,
         epoch=body.epoch,
+        fencing_token=body.fencing_token,
         ttl_seconds=body.ttl_seconds,
         idempotency_key=idempotency_key,
     )["lease"]
@@ -572,7 +600,8 @@ def release_lease(
     service: LedgerService = Depends(get_service),
 ):
     return service.release_lease(
-        actor, lease_id, epoch=body.epoch, idempotency_key=idempotency_key
+        actor, lease_id, epoch=body.epoch,
+        fencing_token=body.fencing_token, idempotency_key=idempotency_key
     )["lease"]
 
 

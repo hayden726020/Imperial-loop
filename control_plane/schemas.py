@@ -66,12 +66,14 @@ class LeaseCreate(BaseModel):
 class LeaseRenew(BaseModel):
     model_config = ConfigDict(extra="forbid")
     epoch: int = Field(ge=1)
+    fencing_token: int | None = Field(default=None, ge=1)
     ttl_seconds: int | None = Field(default=None, ge=2, le=3600)
 
 
 class LeaseRelease(BaseModel):
     model_config = ConfigDict(extra="forbid")
     epoch: int = Field(ge=1)
+    fencing_token: int | None = Field(default=None, ge=1)
 
 
 class LeaseRevoke(BaseModel):
@@ -237,6 +239,7 @@ class GitDeliveryCreate(BaseModel):
     worktree_ref: str = Field(min_length=1, max_length=500)
     changed_files: list[str] = Field(min_length=1, max_length=200)
     diff_summary: str = Field(min_length=1)
+    fencing_token: int | None = Field(default=None, ge=1)
     pr_number: int | None = Field(default=None, ge=1)
     pr_url: str | None = Field(default=None, max_length=500)
 

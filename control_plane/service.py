@@ -9,18 +9,21 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from .db import Database
 from .models import (
+    AdmissionDecision,
     AgentIdentity,
     AuditEvent,
     ExecutionAttempt,
     ExecutionLease,
     IdempotencyKey,
+    LeaseHandoff,
     Project,
     ProjectMembership,
+    SubPrdAdmission,
     Task,
     TaskEvent,
     TaskRevision,
@@ -79,6 +82,7 @@ ACTION_ROLES = {
     "lease.release": {SUPREME, WORKER},
     "lease.revoke": {SUPREME, DEVELOPER},
     "lease.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "lease.handoff.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "task.create": {SUPREME, DEVELOPER},
     "task.list": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "task.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
@@ -281,6 +285,30 @@ ATTEMPT_TRANSITIONS = {
     "cancelled": ({"pending", "running"}, "cancelled"),
 }
 
+RECLAIM_TASK_RESET_REASONS = frozenset(
+    {
+        "worker_offline",
+        "worker_paused",
+        "resource_exceeded",
+        "lease_expired",
+        "new_boot",
+        "manual_revoke",
+    }
+)
+
+HANDOFF_REASONS = frozenset(
+    {
+        "worker_offline",
+        "worker_paused",
+        "resource_exceeded",
+        "lease_expired",
+        "new_boot",
+        "task_transition",
+        "revision_superseded",
+        "manual_revoke",
+    }
+)
+
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -382,6 +410,7 @@ def _lease(row: ExecutionLease) -> dict:
         "worker_id": row.worker_id,
         "worker_instance_id": row.worker_instance_id,
         "epoch": row.epoch,
+        "fencing_token": row.fencing_token,
         "status": row.status,
         "acquired_at": row.acquired_at,
         "renewed_at": row.renewed_at,
@@ -453,12 +482,34 @@ def _attempt(row: ExecutionAttempt) -> dict:
         "worker_id": row.worker_id,
         "agent_id": row.agent_id,
         "lease_id": row.lease_id,
+        "lease_epoch": row.lease_epoch,
+        "fencing_token": row.fencing_token,
         "status": row.status,
         "attempt_no": row.attempt_no,
         "started_at": row.started_at,
         "finished_at": row.finished_at,
         "evidence": row.evidence,
         "created_at": row.created_at,
+    }
+
+
+def _handoff(row: LeaseHandoff) -> dict:
+    return {
+        "handoff_id": row.id,
+        "project_id": row.project_id,
+        "task_id": row.task_id,
+        "revision_id": row.revision_id,
+        "from_lease_id": row.from_lease_id,
+        "from_attempt_id": row.from_attempt_id,
+        "from_fencing_token": row.from_fencing_token,
+        "to_lease_id": row.to_lease_id,
+        "to_attempt_id": row.to_attempt_id,
+        "to_fencing_token": row.to_fencing_token,
+        "handoff_reason": row.handoff_reason,
+        "handoff_reason_detail": row.handoff_reason_detail,
+        "reclaimed_at": row.reclaimed_at,
+        "handed_off_at": row.handed_off_at,
+        "created_by": row.created_by,
     }
 
 
@@ -1085,6 +1136,169 @@ class LedgerService:
             return
         self._deny(actor, "worker.discover", None, "worker not visible to actor")
 
+    def _record_handoff(
+        self, session: Session, task: Task, actor: ActorContext, lease: ExecutionLease
+    ) -> None:
+        covered = select(LeaseHandoff.from_lease_id).where(
+            LeaseHandoff.from_lease_id.isnot(None)
+        )
+        prior = session.execute(
+            select(ExecutionLease)
+            .where(
+                ExecutionLease.task_id == task.id,
+                ExecutionLease.status.in_(["revoked", "expired"]),
+                ExecutionLease.lease_id.notin_(covered),
+            )
+            .order_by(ExecutionLease.epoch.desc())
+        ).scalars().first()
+        if prior is None:
+            return
+        raw = prior.revoked_reason or ""
+        if raw and raw != "manual_revoke" and raw in HANDOFF_REASONS:
+            handoff_reason, detail = raw, None
+        else:
+            handoff_reason, detail = "manual_revoke", (raw or None)
+        row = LeaseHandoff(
+            id=new_id("HOF"),
+            project_id=task.project_id,
+            task_id=task.id,
+            revision_id=lease.revision_id,
+            from_lease_id=prior.lease_id,
+            from_attempt_id=prior.attempt_id,
+            from_fencing_token=prior.fencing_token,
+            to_lease_id=lease.lease_id,
+            to_attempt_id=lease.attempt_id,
+            to_fencing_token=lease.fencing_token,
+            handoff_reason=handoff_reason,
+            handoff_reason_detail=detail,
+            reclaimed_at=prior.revoked_at,
+            handed_off_at=now(),
+            created_by=actor.actor_id,
+        )
+        session.add(row)
+        self._audit(
+            session,
+            actor_type=actor.actor_type,
+            actor_id=actor.actor_id,
+            action="lease.handoff",
+            object_type="lease_handoff",
+            object_id=row.id,
+            project_id=task.project_id,
+            payload={
+                "task_id": task.id,
+                "from_lease_id": prior.lease_id,
+                "from_fencing_token": prior.fencing_token,
+                "to_lease_id": lease.lease_id,
+                "to_fencing_token": lease.fencing_token,
+                "handoff_reason": handoff_reason,
+            },
+        )
+        self._task_event(
+            session,
+            task_id=task.id,
+            event_type="lease.handoff.recorded",
+            actor_id=actor.actor_id,
+            payload={
+                "handoff_id": row.id,
+                "from_lease_id": prior.lease_id,
+                "to_lease_id": lease.lease_id,
+                "to_fencing_token": lease.fencing_token,
+            },
+        )
+
+    def _reclaim_lease(
+        self,
+        session: Session,
+        lease: ExecutionLease,
+        *,
+        status: str = "revoked",
+        reason: str,
+        reset_reason: str | None = None,
+        audit_actor_type: str = "system",
+        audit_actor_id: str = "system",
+    ) -> None:
+        task = session.get(Task, lease.task_id)
+        attempt = session.get(ExecutionAttempt, lease.attempt_id)
+        timestamp = now()
+        reset_key = reason if reset_reason is None else reset_reason
+        reset_task = (
+            task is not None
+            and reset_key in RECLAIM_TASK_RESET_REASONS
+            and task.lifecycle_status == "running"
+        )
+        lease.status = status
+        lease.revoked_at = timestamp
+        lease.revoked_reason = reason
+        lease.version += 1
+        if attempt is not None and attempt.status in {"pending", "running"}:
+            evidence = dict(attempt.evidence or {})
+            evidence.update(
+                {
+                    "interrupted": True,
+                    "reclaim_reason": reason,
+                    "reclaimed_at": timestamp,
+                    "fencing_token": lease.fencing_token,
+                }
+            )
+            attempt.status = "failed"
+            attempt.finished_at = timestamp
+            attempt.evidence = evidence
+        if reset_task:
+            task.lifecycle_status = "ready"
+            task.execution_status = "pending"
+            task.updated_at = timestamp
+            task.version += 1
+            self._task_event(
+                session,
+                task_id=task.id,
+                event_type="lease.handoff_reclaimed",
+                actor_id="system",
+                payload={
+                    "lease_id": lease.lease_id,
+                    "attempt_id": lease.attempt_id,
+                    "fencing_token": lease.fencing_token,
+                    "reason": reason,
+                },
+            )
+        if status == "expired":
+            self._audit(
+                session,
+                actor_type=audit_actor_type,
+                actor_id=audit_actor_id,
+                action="lease.expired",
+                object_type="lease",
+                object_id=lease.lease_id,
+                project_id=task.project_id if task is not None else None,
+                payload={"reason": "ttl"},
+            )
+        else:
+            self._audit(
+                session,
+                actor_type=audit_actor_type,
+                actor_id=audit_actor_id,
+                action="lease.revoked",
+                object_type="lease",
+                object_id=lease.lease_id,
+                project_id=task.project_id if task is not None else None,
+                payload={"reason": reason},
+            )
+        self._audit(
+            session,
+            actor_type="system",
+            actor_id="system",
+            action="lease.handoff_reclaimed",
+            object_type="lease",
+            object_id=lease.lease_id,
+            project_id=task.project_id if task is not None else None,
+            payload={
+                "task_id": lease.task_id,
+                "attempt_id": lease.attempt_id,
+                "fencing_token": lease.fencing_token,
+                "reason": reason,
+                "task_reset": reset_task,
+            },
+        )
+
     def _revoke_active_leases(
         self, session: Session, *, task_id: str | None = None,
         instance_id: str | None = None, reason: str,
@@ -1095,22 +1309,8 @@ class LedgerService:
         if instance_id is not None:
             query = query.where(ExecutionLease.worker_instance_id == instance_id)
         leases = session.execute(query).scalars().all()
-        timestamp = now()
         for lease in leases:
-            lease.status = "revoked"
-            lease.revoked_at = timestamp
-            lease.revoked_reason = reason
-            lease.version += 1
-            self._audit(
-                session,
-                actor_type="system",
-                actor_id="system",
-                action="lease.revoked",
-                object_type="lease",
-                object_id=lease.lease_id,
-                project_id=None,
-                payload={"reason": reason},
-            )
+            self._reclaim_lease(session, lease, reason=reason)
 
     def sweep_state(self) -> None:
         with self.database.session() as session, session.begin():
@@ -1164,20 +1364,7 @@ class LedgerService:
         for lease in leases:
             expires = self._parse_time(lease.expires_at)
             if expires is not None and expires <= current:
-                lease.status = "expired"
-                lease.revoked_at = now()
-                lease.revoked_reason = "lease_expired"
-                lease.version += 1
-                self._audit(
-                    session,
-                    actor_type="system",
-                    actor_id="system",
-                    action="lease.expired",
-                    object_type="lease",
-                    object_id=lease.lease_id,
-                    project_id=None,
-                    payload={"reason": "ttl"},
-                )
+                self._reclaim_lease(session, lease, status="expired", reason="lease_expired")
 
     def _sweep_committed(self) -> None:
         with self.database.session() as session, session.begin():
@@ -1745,6 +1932,11 @@ class LedgerService:
             with self.database.session() as session, session.begin():
                 task_probe = self._require(session, Task, task_id, "task")
                 self._authorize(session, actor, "lease.acquire", task_probe.project_id)
+                session.execute(
+                    update(Task)
+                    .where(Task.id == task_id)
+                    .values(updated_at=Task.updated_at)
+                )
 
                 def action():
                     task = self._require(session, Task, task_id, "task")
@@ -1810,6 +2002,7 @@ class LedgerService:
                         lease_id=lease_id,
                         worker_instance_id=worker_instance_id,
                         lease_epoch=epoch,
+                        fencing_token=epoch,
                         status="pending",
                         attempt_no=attempt_no + 1,
                         started_at=None,
@@ -1830,6 +2023,7 @@ class LedgerService:
                         worker_id=worker_id,
                         worker_instance_id=worker_instance_id,
                         epoch=epoch,
+                        fencing_token=epoch,
                         status="active",
                         acquired_at=now(),
                         renewed_at=None,
@@ -1849,15 +2043,20 @@ class LedgerService:
                         object_type="lease",
                         object_id=lease_id,
                         project_id=task.project_id,
-                        payload={"task_id": task_id, "epoch": epoch, "instance_id": worker_instance_id},
+                        payload={"task_id": task_id, "epoch": epoch, "fencing_token": epoch, "instance_id": worker_instance_id},
                     )
                     session.flush()
+                    self._record_handoff(session, task, actor, lease)
                     return {"attempt": _attempt(attempt), "lease": _lease(lease)}
                 return self._idempotent(
                     session, f"lease.acquire:{task_id}", idempotency_key, payload, action
                 )
         except IntegrityError as exc:
             raise DomainError("lease_conflict", "concurrent lease acquisition") from exc
+        except OperationalError as exc:
+            if "database is locked" in str(exc).lower():
+                raise DomainError("lease_conflict", "concurrent lease acquisition") from exc
+            raise
         except DomainError as exc:
             self._record_rejection(actor, "lease.acquire", "task", task_id, exc.code)
             raise
@@ -1870,8 +2069,9 @@ class LedgerService:
         epoch: int,
         ttl_seconds: int | None,
         idempotency_key: str | None,
+        fencing_token: int | None = None,
     ) -> dict:
-        payload = {"lease_id": lease_id, "epoch": epoch, "ttl_seconds": ttl_seconds, "actor_id": actor.actor_id}
+        payload = {"lease_id": lease_id, "epoch": epoch, "fencing_token": fencing_token, "ttl_seconds": ttl_seconds, "actor_id": actor.actor_id}
         self._sweep_committed()
         try:
             with self.database.session() as session, session.begin():
@@ -1881,6 +2081,8 @@ class LedgerService:
                 self._check_worker_owner(session, actor, worker)
 
                 def action():
+                    if fencing_token is not None and fencing_token != epoch:
+                        raise DomainError("validation_error", "fencing_token must equal epoch", 422)
                     current = self._active_lease(session, lease_id, epoch)
                     instance = self._require(
                         session, WorkerInstance, current.worker_instance_id, "worker instance"
@@ -1905,9 +2107,10 @@ class LedgerService:
             raise
 
     def release_lease(
-        self, actor: ActorContext, lease_id: str, *, epoch: int, idempotency_key: str | None
+        self, actor: ActorContext, lease_id: str, *, epoch: int, idempotency_key: str | None,
+        fencing_token: int | None = None,
     ) -> dict:
-        payload = {"lease_id": lease_id, "epoch": epoch, "actor_id": actor.actor_id}
+        payload = {"lease_id": lease_id, "epoch": epoch, "fencing_token": fencing_token, "actor_id": actor.actor_id}
         self._sweep_committed()
         try:
             with self.database.session() as session, session.begin():
@@ -1917,6 +2120,8 @@ class LedgerService:
                 self._check_worker_owner(session, actor, worker)
 
                 def action():
+                    if fencing_token is not None and fencing_token != epoch:
+                        raise DomainError("validation_error", "fencing_token must equal epoch", 422)
                     current = self._active_lease(session, lease_id, epoch)
                     instance = self._require(
                         session, WorkerInstance, current.worker_instance_id, "worker instance"
@@ -1948,15 +2153,25 @@ class LedgerService:
             task = self._require(session, Task, lease.task_id, "task")
             self._authorize(session, actor, "lease.revoke", task.project_id)
             def action():
-                lease.status = "revoked"
-                lease.revoked_at = now()
-                lease.revoked_reason = reason
-                lease.version += 1
-                self._audit(
-                    session, actor_type=actor.actor_type, actor_id=actor.actor_id,
-                    action="lease.revoked", object_type="lease", object_id=lease_id,
-                    project_id=task.project_id, payload={"reason": reason},
-                )
+                if lease.status == "active":
+                    self._reclaim_lease(
+                        session,
+                        lease,
+                        reason=reason,
+                        reset_reason="manual_revoke",
+                        audit_actor_type=actor.actor_type,
+                        audit_actor_id=actor.actor_id,
+                    )
+                else:
+                    lease.status = "revoked"
+                    lease.revoked_at = now()
+                    lease.revoked_reason = reason
+                    lease.version += 1
+                    self._audit(
+                        session, actor_type=actor.actor_type, actor_id=actor.actor_id,
+                        action="lease.revoked", object_type="lease", object_id=lease_id,
+                        project_id=task.project_id, payload={"reason": reason},
+                    )
                 session.flush()
                 return {"lease": _lease(lease)}
             return self._idempotent(session, f"lease.revoke:{lease_id}", idempotency_key, payload, action)
@@ -1967,6 +2182,109 @@ class LedgerService:
             task = self._require(session, Task, lease.task_id, "task")
             self._authorize(session, actor, "lease.read", task.project_id)
             return _lease(lease)
+
+    def list_lease_handoffs(self, actor: ActorContext, task_id: str) -> dict:
+        with self.database.session() as session:
+            task = self._require(session, Task, task_id, "task")
+            self._authorize(session, actor, "lease.handoff.read", task.project_id)
+            rows = session.execute(
+                select(LeaseHandoff)
+                .where(LeaseHandoff.task_id == task_id)
+                .order_by(LeaseHandoff.handed_off_at, LeaseHandoff.id)
+            ).scalars().all()
+            return {"items": [_handoff(row) for row in rows]}
+
+    def get_lease_handoff(self, actor: ActorContext, handoff_id: str) -> dict:
+        with self.database.session() as session:
+            row = session.get(LeaseHandoff, handoff_id)
+            if row is None:
+                raise DomainError("not_found", "lease handoff not found", 404)
+            if actor.actor_type != SUPREME:
+                membership = session.execute(
+                    select(ProjectMembership).where(
+                        ProjectMembership.project_id == row.project_id,
+                        ProjectMembership.actor_id == actor.actor_id,
+                    )
+                ).scalar_one_or_none()
+                if membership is None:
+                    raise DomainError("not_found", "lease handoff not found", 404)
+            return _handoff(row)
+
+    def execution_handoff_state(self, actor: ActorContext, task_id: str) -> dict:
+        with self.database.session() as session:
+            task = self._require(session, Task, task_id, "task")
+            self._authorize(session, actor, "lease.handoff.read", task.project_id)
+            active = session.execute(
+                select(ExecutionLease).where(
+                    ExecutionLease.task_id == task_id,
+                    ExecutionLease.status == "active",
+                )
+            ).scalar_one_or_none()
+            latest = session.execute(
+                select(ExecutionLease)
+                .where(ExecutionLease.task_id == task_id)
+                .order_by(ExecutionLease.epoch.desc())
+            ).scalars().first()
+            last_reclaimed = session.execute(
+                select(ExecutionLease)
+                .where(
+                    ExecutionLease.task_id == task_id,
+                    ExecutionLease.status.in_(["revoked", "expired"]),
+                )
+                .order_by(ExecutionLease.revoked_at.desc(), ExecutionLease.epoch.desc())
+            ).scalars().first()
+            last_handoff = session.execute(
+                select(LeaseHandoff)
+                .where(LeaseHandoff.task_id == task_id)
+                .order_by(LeaseHandoff.handed_off_at.desc(), LeaseHandoff.id.desc())
+            ).scalars().first()
+            admission = session.execute(
+                select(AdmissionDecision)
+                .where(
+                    AdmissionDecision.task_id == task_id,
+                    AdmissionDecision.revision_id == task.current_revision_id,
+                    AdmissionDecision.decision == "admitted",
+                )
+                .order_by(AdmissionDecision.created_at.desc())
+            ).scalars().first()
+            subprd = session.execute(
+                select(SubPrdAdmission).where(
+                    SubPrdAdmission.task_id == task_id,
+                    SubPrdAdmission.revision_id == task.current_revision_id,
+                )
+            ).scalars().first()
+            relay_ready = (
+                active is None
+                and task.lifecycle_status in {"ready", "running"}
+                and admission is not None
+                and subprd is not None
+            )
+            if active is not None:
+                waiting_reason = "active_lease"
+            elif task.lifecycle_status == "blocked":
+                waiting_reason = "blocked"
+            elif task.lifecycle_status not in {"ready", "running"}:
+                waiting_reason = "lifecycle_not_ready"
+            elif not relay_ready:
+                waiting_reason = "admission_missing"
+            else:
+                waiting_reason = None
+            return {
+                "task_id": task.id,
+                "project_id": task.project_id,
+                "revision_id": task.current_revision_id,
+                "revision_no": task.current_revision_no,
+                "lifecycle_status": task.lifecycle_status,
+                "execution_status": task.execution_status,
+                "waiting_reason": waiting_reason,
+                "relay_ready": relay_ready,
+                "active_lease_id": active.lease_id if active is not None else None,
+                "latest_fencing_token": latest.fencing_token if latest is not None else None,
+                "last_recovered_lease_id": (
+                    last_reclaimed.lease_id if last_reclaimed is not None else None
+                ),
+                "last_handoff_id": last_handoff.id if last_handoff is not None else None,
+            }
 
     def _new_revision(
         self,
