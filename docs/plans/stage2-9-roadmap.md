@@ -4,12 +4,12 @@
 
 | 字段 | 内容 |
 |---|---|
-| 版本 | v0.5（阶段 3 S1–S2 检查点同步） |
+| 版本 | v0.6（阶段 3 S1–S3 检查点同步） |
 | 日期 | 2026-11-24 |
 | 依据 | Master PRD V1.0 §12/§13.5、V3.2、所有者《全项目自主研发授权与执行总指令 V1.0》、所有者 2026-11-24 方案 A 冷启动合并特批、[授权补充协议](../standards/autonomous-stage2-9-supplement.md) |
-| 基线 | 本地 `main` `799703b`（PR #11，叠加 PR #5 `d6a9187` / PR #6 `7a089e1` / PR #7 `44e7475` / PR #9 `6bf0053` / PR #10 `ebbdb8c`）；远端未复核 |
-| 当前状态 | 阶段 1 已关：最终冻结 run `45111553435` / PR #4 / 本地 `main 8111fec`；首绿 run `45044820832` 保留在既有历史台账。阶段 2 控制面 S1 `b9246d0` → S2 `bcd8030` → S3 `e2aaa07` → S4 `1d63cdf` → S5 `e156917` 已按所有者 2026-11-24 **方案 A（一次性冷启动合并特批）**经 PR #10 以 `--no-ff` 历史与 `001`–`006` 六份迁移合入 `main` `ebbdb8c`；合后主线回执 108/108（`[文档依据·未实测]`）。**阶段 2 真实端到端与产品刑部独立验收尚未完成，阶段 2 未宣布产品级关闭**；阶段 3 ST3-S1（`feat/stage3-s1-worker-fencing-handoff`，基线 `ebbdb8c`，提交 `a6782b5`）与 ST3-S2（`feat/stage3-s2-worker-daemon-fencing`，基线 `a6782b5`，提交 `3fd48ed`）均已通过 Grok 工程复核并在本地隔离分支提交，**均未合入 `main`**；ST3-S3 多 Worker 池排队与断线恢复处于 `[待准入]`；阶段 4–9 未完成；以上为本地引用 |
-| 可续接入口 | 本文件、[S1–S4 检查点台账](../reports/stage2-s1-s4-control-plane-checkpoint.md)、[S5 全链整合报告](../reports/stage2-s5-mvp-integration-report.md)、[阶段 3 S1–S2 检查点台账](../reports/stage3-s1-s2-worker-checkpoint.md)、[首切片子 PRD](stage2-mvp-first-slice-sub-prd.md)、[首切片任务计划](stage2-mvp-first-slice-task-plan.md)、[覆盖矩阵](../standards/master-prd-coverage-matrix.md) |
+| 基线 | 本地 `main` `8b49fb3`（PR #12，叠加 PR #5 `d6a9187` / PR #6 `7a089e1` / PR #7 `44e7475` / PR #9 `6bf0053` / PR #10 `ebbdb8c` / PR #11 `799703b`）；远端未复核 |
+| 当前状态 | 阶段 1 已关：最终冻结 run `45111553435` / PR #4 / 本地 `main 8111fec`；首绿 run `45044820832` 保留在既有历史台账。阶段 2 控制面 S1 `b9246d0` → S2 `bcd8030` → S3 `e2aaa07` → S4 `1d63cdf` → S5 `e156917` 已按所有者 2026-11-24 **方案 A（一次性冷启动合并特批）**经 PR #10 以 `--no-ff` 历史与 `001`–`006` 六份迁移合入 `main` `ebbdb8c`；合后主线回执 108/108（`[文档依据·未实测]`）。**阶段 2 真实端到端与产品刑部独立验收尚未完成，阶段 2 未宣布产品级关闭**；阶段 3 ST3-S1（`feat/stage3-s1-worker-fencing-handoff`，基线 `ebbdb8c`，提交 `a6782b5`）、ST3-S2（`feat/stage3-s2-worker-daemon-fencing`，基线 `a6782b5`，提交 `3fd48ed`）与 ST3-S3（`feat/stage3-s3-worker-pool-queue`，基线 `3fd48ed`，提交 `1560f2a`）均已通过 Grok 工程复核并在本地隔离分支提交，**均未合入 `main`**；阶段 4 第一切片 ST4-S1（多模块 Git/PR/CI、刑部多层审查与合并分级）处于 `[待准入]`；阶段 4–9 未完成；以上为本地引用 |
+| 可续接入口 | 本文件、[S1–S4 检查点台账](../reports/stage2-s1-s4-control-plane-checkpoint.md)、[S5 全链整合报告](../reports/stage2-s5-mvp-integration-report.md)、[阶段 3 S1–S2 检查点台账](../reports/stage3-s1-s2-worker-checkpoint.md)、[阶段 3 S3 队列检查点台账](../reports/stage3-s3-worker-pool-queue-checkpoint.md)、[首切片子 PRD](stage2-mvp-first-slice-sub-prd.md)、[首切片任务计划](stage2-mvp-first-slice-task-plan.md)、[覆盖矩阵](../standards/master-prd-coverage-matrix.md) |
 
 Master §12 的三个里程碑不可混淆：阶段 2 技术 MVP、阶段 5 首个集成产品版本、阶段 9 五人团队完整目标版本。阶段 2–8 的日常 QA 由团队承担；阶段 5/8 主观产品体验与阶段 9 所有者最终裁决单独保留。
 
@@ -18,8 +18,8 @@ Master §12 的三个里程碑不可混淆：阶段 2 技术 MVP、阶段 5 首�
 | 阶段 | 目标 | CORE 关联 | 主要依赖 | 验收与证据 | 放行责任 | 阻塞/续接 |
 |---|---|---|---|---|---|---|
 | 2 最小端到端 MVP | 皇帝下旨→内阁→户部准入→兵部调度→工部子 PRD/开发→刑部独立验收→受控合并→内阁回奏 | 001/002/003/004/005/006/007/008/012/015 | 阶段 1 账本/权限/Worker/GUI；真实 Git/Worker/执行器；产品刑部 | MVP-A/B/C 真实端到端 + NEG-01~12 适用项；Task→Revision→Attempt→Git→测试→合并→回奏 | 工程关口：规划师记录 + Grok 独立复核；正式记录权属 `[待裁决]`；产品刑部真实验收为阶段关闭前提 | S1–S5 已按所有者 2026-11-24 方案 A 冷启动特批经 PR #10 `ebbdb8c` 合入 `main`（合后 108/108 回执，`[文档依据·未实测]`）；S2 冷启动与 `004/005/006` 合流顺序已落地；**真实端到端与产品刑部独立验收未完成，阶段 2 未关闭**；真实模型/额度/Worker/远端 Git 未验；S1–S5 均只做控制面与账本 |
-| 3 多 Worker 协作 | 成员机资源分配、并发隔离、断电排队、租约与安全接力 | 003/005/007/015 | 阶段 2；多机/多 Worker 环境 | 多机并发不超售；旧租约不可覆盖；断线恢复或安全等待 | 工程关口 + Grok；M3 特别审批 | ST3-S1 `a6782b5` / ST3-S2 `3fd48ed` 已本地提交并通过 Grok 工程复核，未合入 `main`；ST3-S3 `[待准入]`；跨物理机/断电实验未验；资源硬限需真机 |
-| 4 工程质量完整化 | 多模块 Git/PR/CI、刑部多层审查、合并分级与回归 | 001/003/007/008/015 | 阶段 2/3；多模块测试项目 | 需求→代码→独立验收→合并证据全链稳定；返工回归 | 工程关口 + Grok；M3/R3 例外 | 多模块 CI 与合并分级未建；GitHub Free 自建门禁 |
+| 3 多 Worker 协作 | 成员机资源分配、并发隔离、断电排队、租约与安全接力 | 003/005/007/015 | 阶段 2；多机/多 Worker 环境 | 多机并发不超售；旧租约不可覆盖；断线恢复或安全等待 | 工程关口 + Grok；M3 特别审批 | ST3-S1 `a6782b5` / ST3-S2 `3fd48ed` / ST3-S3 `1560f2a` 已本地提交并通过 Grok 工程复核，均未合入 `main`；跨物理机/断电实验未验；资源硬限需真机 |
+| 4 工程质量完整化 | 多模块 Git/PR/CI、刑部多层审查、合并分级与回归 | 001/003/007/008/015 | 阶段 2/3；多模块测试项目 | 需求→代码→独立验收→合并证据全链稳定；返工回归 | 工程关口 + Grok；M3/R3 例外 | ST4-S1 处于 `[待准入]`；多模块 CI 与合并分级未建；GitHub Free 自建门禁 |
 | 5 Bug 与交付集成版 | Bug 自动派单、构建/发布、真实复测/回滚、三端兼容追踪 | 009/010/013/015 | 阶段 2–4；构建/发布环境 | 报告 Bug→目标环境复测→版本分发/结案不混淆 | 工程关口 + Grok；**阶段 5 主观体验所有者** | 构建/发布/回滚未开发；发布风险高；Android/真机未验 |
 | 6 组织/资源治理扩展 | 军机处、吏部、户部、兵部、理藩院规划/编制/认证/账号接入增强 | 004/006/014/003/005 | 阶段 2–5；组织与账号策略 | 各部门关键场景可验；授权/额度/资源策略有效 | 工程关口 + Grok；额度/组织所有者 | 组织设计/账号池/额度未批准；付费调用禁止 |
 | 7 知识成长与继承 | 礼部 S1–S3 Skill 候选/验证/发布/继承、项目知识、Agent 档案 | 011 | 阶段 2–6；知识/Skill 存储 | 正式与候选 Skill 区分；来源可追踪；失效可处理 | 工程关口 + Grok；S3 发布责任 | 知识/Skill 未开发；不得以文档冒充能力 |
@@ -77,18 +77,19 @@ S1–S4 四个控制面切片与 S5 全链整合均已通过 Grok 独立工程�
 
 - 合入 `main` 不等于产品验收通过或阶段 2 关闭；**真实端到端与产品刑部独立验收仍未完成**，Grok 复核不能替代刑部。
 - S5 端到端在临时本地 Git 仓库/Worktree（仅 `git config --local`）完成；真实远端 Git、真实消息与付费调用未执行，标 `[需开发]`/`[待验证]`。
-- 阶段 3 ST3-S1/ST3-S2 已通过 Grok 工程复核并本地提交，均未合入 `main`；ST3-S3 处于 `[待准入]`（详见 §3.2）。
+- 阶段 3 ST3-S1/ST3-S2/ST3-S3 已通过 Grok 工程复核并本地提交，均未合入 `main`；阶段 4 ST4-S1 处于 `[待准入]`（详见 §3.2）。
 
-### 3.2 阶段 3 S1–S2 检查点（2026-11-24）
+### 3.2 阶段 3 S1–S3 检查点（2026-11-24）
 
 | 切片 | 主要 CORE | 分支 | Commit | Grok 工程复核 | 状态 |
 |---|---|---|---|---|---|
 | ST3-S1 | CORE-005；支撑 003/007/015 | `feat/stage3-s1-worker-fencing-handoff`（基线 `ebbdb8c`） | `a6782b5ad640a7e1cb8012091b6a84584c71f46d` | `tests/stage3_worker_fencing` 20/20 passed，6.68s；哈基米全量 128/128（`[文档依据·未实测]`） | 本地提交；未合入 `main` |
 | ST3-S2 | CORE-005；支撑 003/007/015 | `feat/stage3-s2-worker-daemon-fencing`（基线 `a6782b5`） | `3fd48ed458a66aa1180cece0973216ef7ab765df` | `tests/stage3_worker_daemon` + `test_worker_daemon_unit.py` + `tests/stage3_worker_fencing` 46/46 passed，14.01s；哈基米全量 154/154（`[文档依据·未实测]`） | 本地提交；未合入 `main` |
+| ST3-S3 | CORE-005；支撑 003/007/015 | `feat/stage3-s3-worker-pool-queue`（基线 `3fd48ed`） | `1560f2aef88af019e2fd3a4a93565270d7561374` | `tests/stage3_worker_pool_queue` + `tests/stage3_worker_daemon` + `test_worker_daemon_unit.py` + `tests/stage3_worker_fencing` 61/61 passed，33.08s；哈基米全量 169/169（`[文档依据·未实测]`） | 本地提交；未合入 `main` |
 
-- ST3-S1 含 `migrations/007_worker_fencing_handoff.sql` 与不可变 `lease_handoffs` 台账；ST3-S2 零新增迁移，`001`–`007` 与非 `worker/` 控制面零改动。
-- 两份阶段 3 契约与其迁移位于对应工程分支，尚未合入 `main`，本文件不提供其相对链接；完整回执与口径备注见 [阶段 3 S1–S2 检查点台账](../reports/stage3-s1-s2-worker-checkpoint.md)。
-- 工程复核不等同产品刑部验收；阶段 2 与阶段 3 均未关闭；ST3-S3（多 Worker 池离线排队、安全等待与恢复排程）保持 `[待准入]`。
+- ST3-S1 含 `migrations/007_worker_fencing_handoff.sql` 与不可变 `lease_handoffs` 台账；ST3-S2 零新增迁移；ST3-S3 新增 `migrations/008_worker_pool_queue.sql`（容量视图、离线排队、`claim-next`、断线自动重入队），`001`–`007` 零改动，5 个既有测试文件共 14 行迁移断言同步。
+- 阶段 3 三份契约与其迁移位于对应工程分支，尚未合入 `main`，本文件不提供其相对链接；完整回执与口径备注见 [阶段 3 S1–S2 检查点台账](../reports/stage3-s1-s2-worker-checkpoint.md) 与 [阶段 3 S3 队列检查点台账](../reports/stage3-s3-worker-pool-queue-checkpoint.md)。
+- 工程复核不等同产品刑部验收；阶段 2 与阶段 3 均未关闭；阶段 4 第一切片 ST4-S1（多模块 Git/PR/CI、刑部多层审查与合并分级）保持 `[待准入]`。
 
 ## 4. 准入、证据与放行
 
@@ -114,7 +115,7 @@ S1–S4 四个控制面切片与 S5 全链整合均已通过 Grok 独立工程�
 - 现有 `.github/workflows/w12-full-regression.yml` 仅由 `pull_request: labeled` 触发，并且只适用于指定阶段 1 head 分支/三目录；**不是通用 CI**。
 - 阶段 2 PR 必须使用适用于该 PR 的 CI，且覆盖最新 head；不得用阶段 1 W12 结果或绿色标签冒充阶段 2 门禁。
 - GitHub Free 私有库原生分支保护未核实；只使用自建流程门禁（最新 SHA、CI、独立复核、冲突、合并后验证），不得宣称原生强制保护。
-- 阶段 2 工程代码分支 S1–S5 已按所有者方案 A 经 PR #10 `ebbdb8c` 合入 `main`；合入采用 `--no-ff` 保留各切片原始提交与 `001`–`006` 六份迁移。阶段 3 ST3-S1（`a6782b5`）与 ST3-S2（`3fd48ed`）已在本地隔离分支提交，均不推送、不开工程 PR、不触发 CI；ST3-S3 在契约 `[待准入]` 前不编码。纯文档/规划 PR 另按 M1 门禁执行；远端 main 查询被沙箱拒绝，未复核远端新提交。
+- 阶段 2 工程代码分支 S1–S5 已按所有者方案 A 经 PR #10 `ebbdb8c` 合入 `main`；合入采用 `--no-ff` 保留各切片原始提交与 `001`–`006` 六份迁移。阶段 3 ST3-S1（`a6782b5`）、ST3-S2（`3fd48ed`）与 ST3-S3（`1560f2a`）已在本地隔离分支提交，均不推送、不开工程 PR、不触发 CI；阶段 4 ST4-S1 在契约 `[待准入]` 前不编码。纯文档/规划 PR 另按 M1 门禁执行；远端 main 查询被沙箱拒绝，未复核远端新提交。
 
 ## 6. 阶段 5/8/9 保留事项
 
@@ -132,4 +133,4 @@ S1–S4 四个控制面切片与 S5 全链整合均已通过 Grok 独立工程�
 | 真实 Git/Worker/跨物理机 | MVP 场景无法全真 | 团队/环境 | 先接口切片；环境不足标受阻 |
 | GitHub Free 分支保护 | 原生保护未核实，合并存在操作风险 | 千巡/规划师 | 未核实前按自建验收门禁执行：最新 SHA、适用 CI、独立复核、冲突检查、千巡串行合并与合并后验证；不得宣称原生保护。 |
 | Android 真机/主观体验 | 阶段 5/8 人类体验未闭环 | 所有者 | 延期保留，不要求手验手机 |
-| 阶段 2 全 MVP/阶段 3–9 未完成 | 路线图不等于实现；S1 `b9246d0`、S2 `bcd8030`、S3 `e2aaa07`、S4 `1d63cdf`、S5 `e156917` 已随 PR #10 `ebbdb8c` 合入 `main`，但真实端到端与产品刑部验收未完成，阶段 2 未关闭；阶段 3 ST3-S1 `a6782b5`、ST3-S2 `3fd48ed` 已完成工程复核但未合入 `main` | 全体 | `tests/stage1_worker` 27 项 `[待验证]`；`tests/stage1_gui_v02` 浏览器、真实远端 Git/消息/付费调用 `[待验证]`/`[需开发]`；ST3-S3 仅 `[待准入]`；每阶段重新准入/取证，不预填通过 |
+| 阶段 2 全 MVP/阶段 3–9 未完成 | 路线图不等于实现；S1 `b9246d0`、S2 `bcd8030`、S3 `e2aaa07`、S4 `1d63cdf`、S5 `e156917` 已随 PR #10 `ebbdb8c` 合入 `main`，但真实端到端与产品刑部验收未完成，阶段 2 未关闭；阶段 3 ST3-S1 `a6782b5`、ST3-S2 `3fd48ed`、ST3-S3 `1560f2a` 已完成工程复核但均未合入 `main` | 全体 | `tests/stage1_worker` 27 项 `[待验证]`；`tests/stage1_gui_v02` 浏览器、真实远端 Git/消息/付费调用 `[待验证]`/`[需开发]`；ST4-S1 仅 `[待准入]`；每阶段重新准入/取证，不预填通过 |
