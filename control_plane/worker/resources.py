@@ -19,6 +19,27 @@ def _static_slots() -> int | None:
         return None
 
 
+def host_limits_exceeded(metrics: dict | None, limits: dict | None = None) -> bool:
+    """Return True only when a declared host limit is exceeded.
+
+    Missing metrics or missing limits are not treated as violations; the
+    control plane remains the authoritative conservative gatekeeper.
+    """
+    metrics = metrics or {}
+    limits = limits or {}
+    for key in ("cpu_percent", "memory_mb", "disk_mb"):
+        limit = limits.get(key)
+        value = metrics.get(key)
+        if limit is None or value is None:
+            continue
+        try:
+            if float(value) > float(limit):
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
 def collect_metrics(limits: dict | None = None) -> dict:
     """Collect host capacity/usage and daemon process metrics separately.
 
