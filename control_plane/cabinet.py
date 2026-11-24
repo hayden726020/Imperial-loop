@@ -18,8 +18,10 @@ from .models import (
     GitDelivery,
     IdempotencyKey,
     LeaseHandoff,
+    MergeApproval,
     MergeRecord,
     ProjectMembership,
+    ProjectModuleRule,
     Task,
     TaskRevision,
 )
@@ -28,6 +30,10 @@ from .service import (
     ActorContext,
     DomainError,
     SUPREME,
+    _tier_max,
+    evaluate_multimodule_requirements,
+    freeze_delivery_snapshot,
+    module_gate_reasons,
     new_id,
     now,
     payload_hash,
@@ -460,6 +466,12 @@ def create_delivery(
                 )
                 session.add(row)
                 session.flush()
+                rules = session.execute(
+                    select(ProjectModuleRule).where(
+                        ProjectModuleRule.project_id == project_id
+                    )
+                ).scalars().all()
+                freeze_delivery_snapshot(session, row, rules)
                 service._task_event(
                     session,
                     task_id=task_id,
@@ -664,13 +676,76 @@ def create_merge(
                     review_ref,
                     reasons,
                 )
+            requirements = evaluate_multimodule_requirements(session, delivery)
+            effective_level = _tier_max([level, requirements["min_merge_tier"]])
+            module_reasons = module_gate_reasons(
+                session,
+                delivery,
+                _latest_review.id if _latest_review is not None else review_ref,
+            )
+            if module_reasons:
+                raise DomainError(
+                    module_reasons[0],
+                    REASON_MESSAGES[module_reasons[0]],
+                    409,
+                    {
+                        "reasons": [
+                            {"code": code, "message": REASON_MESSAGES[code]}
+                            for code in module_reasons
+                        ]
+                    },
+                )
+            snapshot_non_empty = bool(
+                requirements["matched_modules"]
+                or requirements["required_ci_checks"]
+                or requirements["min_merge_tier"] != "M1"
+            )
+            if effective_level == "M3" and snapshot_non_empty:
+                if actor.actor_type != SUPREME:
+                    _audit_and_raise(
+                        service,
+                        actor,
+                        project_id,
+                        "task",
+                        task_id,
+                        "merge.m3_rejected",
+                        "m3_requires_governor",
+                        "M3 merge requires supreme governor",
+                        403,
+                        {
+                            "requested_merge_level": level,
+                            "effective_merge_level": effective_level,
+                        },
+                    )
+                approval = session.execute(
+                    select(MergeApproval).where(
+                        MergeApproval.task_id == task_id,
+                        MergeApproval.delivery_id == delivery.id,
+                        MergeApproval.head_sha == head_sha,
+                        MergeApproval.revision_no == revision.revision_no,
+                    )
+                ).scalar_one_or_none()
+                if approval is None:
+                    stale = session.execute(
+                        select(MergeApproval.id)
+                        .where(
+                            MergeApproval.task_id == task_id,
+                            MergeApproval.revision_no == revision.revision_no,
+                        )
+                        .limit(1)
+                    ).scalars().first()
+                    code = (
+                        "m3_approval_stale" if stale else "m3_approval_missing"
+                    )
+                    raise DomainError(code, REASON_MESSAGES[code], 409)
+                approval_ref = approval.approval_ref
             business = {
                 "project_id": project_id,
                 "task_id": task_id,
                 "revision_id": revision.id,
                 "revision_no": revision.revision_no,
                 "delivery_id": delivery.id,
-                "merge_level": level,
+                "merge_level": effective_level,
                 "target_branch": target_branch,
                 "expected_base_sha": expected_base,
                 "head_sha": head_sha,
@@ -692,7 +767,7 @@ def create_merge(
                     revision_id=revision.id,
                     revision_no=revision.revision_no,
                     delivery_id=delivery.id,
-                    merge_level=level,
+                    merge_level=effective_level,
                     target_branch=target_branch,
                     expected_base_sha=expected_base,
                     head_sha=head_sha,
@@ -713,7 +788,13 @@ def create_merge(
                     task_id=task_id,
                     event_type="merge.recorded",
                     actor_id=actor.actor_id,
-                    payload={"merge_id": row.id, "merge_level": row.merge_level, "merge_sha": row.merge_sha},
+                    payload={
+                        "merge_id": row.id,
+                        "merge_level": row.merge_level,
+                        "merge_sha": row.merge_sha,
+                        "requested_merge_level": level,
+                        "effective_merge_level": effective_level,
+                    },
                     idempotency_key=idempotency_key,
                 )
                 service._audit(
@@ -724,9 +805,19 @@ def create_merge(
                     object_type="merge_record",
                     object_id=row.id,
                     project_id=project_id,
-                    payload={"merge_level": row.merge_level, "merge_sha": row.merge_sha},
+                    payload={
+                        "merge_level": row.merge_level,
+                        "merge_sha": row.merge_sha,
+                        "requested_merge_level": level,
+                        "effective_merge_level": effective_level,
+                    },
                 )
-                return {"merge": _merge_view(row), "dispatch": False}
+                return {
+                    "merge": _merge_view(row),
+                    "requested_merge_level": level,
+                    "effective_merge_level": effective_level,
+                    "dispatch": False,
+                }
 
             return service._idempotent(
                 session, scope, idempotency_key, request_payload, action
