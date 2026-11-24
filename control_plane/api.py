@@ -16,6 +16,11 @@ from .schemas import (
     AttemptCreate,
     AttemptTransition,
     BootstrapRequest,
+    BugCloseCreate,
+    BugFixTaskCreate,
+    BugReopenCreate,
+    BugReportCreate,
+    BugRetestCreate,
     HeartbeatCreate,
     InstanceHeartbeatCreate,
     IntentRequest,
@@ -1143,6 +1148,139 @@ def list_m3_approvals(
     service: LedgerService = Depends(get_service),
 ):
     return service.list_m3_approvals(actor, task_id)
+
+
+@router.post("/projects/{project_id}/bug-reports")
+def create_bug_report(
+    project_id: str,
+    body: BugReportCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_bug_report(
+        actor, project_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/projects/{project_id}/bug-reports")
+def list_bug_reports(
+    project_id: str,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_bug_reports(actor, project_id, limit=limit, offset=offset)
+
+
+@router.get("/bug-reports/{report_id}")
+def get_bug_report(
+    report_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_bug_report(actor, report_id)
+
+
+@router.get("/projects/{project_id}/bug-cases")
+def list_bug_cases(
+    project_id: str,
+    status: str | None = Query(default=None),
+    module_key: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_bug_cases(
+        actor,
+        project_id,
+        status=status,
+        module_key=module_key,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/bug-cases/{case_id}")
+def get_bug_case(
+    case_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_bug_case(actor, case_id)
+
+
+@router.post("/bug-cases/{case_id}/fix-tasks")
+def dispatch_bug_fix_task(
+    case_id: str,
+    body: BugFixTaskCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.dispatch_fix_task(
+        actor, case_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/bug-cases/{case_id}/fix-tasks")
+def list_bug_fix_tasks(
+    case_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_fix_tasks(actor, case_id)
+
+
+@router.post("/bug-cases/{case_id}/retests")
+def submit_bug_retest(
+    case_id: str,
+    body: BugRetestCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.submit_bug_retest(
+        actor, case_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/bug-cases/{case_id}/retests")
+def list_bug_retests(
+    case_id: str,
+    retest_round: int | None = Query(default=None, ge=1),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_bug_retests(actor, case_id, retest_round=retest_round)
+
+
+@router.post("/bug-cases/{case_id}/close")
+def close_bug_case(
+    case_id: str,
+    body: BugCloseCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.close_bug_case(
+        actor, case_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.post("/bug-cases/{case_id}/reopen")
+def reopen_bug_case(
+    case_id: str,
+    body: BugReopenCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.reopen_bug_case(
+        actor, case_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
 
 
 def create_app(db_url: str | None = None) -> FastAPI:

@@ -20,9 +20,10 @@ def test_mig01_eight_migrations_and_schema_version(client):
         "007_worker_fencing_handoff",
         "008_worker_pool_queue",
         "009_multimodule_ci_merge_tier",
+        "010_bug_lifecycle_ledger",
     ]
-    assert health["migrations"] == 9
-    assert health["schema_version"] == "009_multimodule_ci_merge_tier"
+    assert health["migrations"] == 10
+    assert health["schema_version"] == "010_bug_lifecycle_ledger"
 
 
 def test_queue01_pool_view_visibility_and_capacity(client, db_url):
@@ -307,4 +308,4 @@ def test_reg_existing_acquire_contract_still_works(client, db_url):
     assert daemon.execute(lambda abort: None)["ok"]
     assert daemon.finish_success({})["ok"]
     health = client.get("/health").json()
-    assert health["migrations"] == 9
+    assert health["migrations"] == 10

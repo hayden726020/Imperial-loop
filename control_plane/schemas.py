@@ -333,3 +333,49 @@ class M3ApprovalCreate(BaseModel):
     delivery_id: str = Field(min_length=1)
     head_sha: str = Field(min_length=40, max_length=40)
     approval_ref: str = Field(min_length=1, max_length=500)
+
+
+class BugReportCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    module_key: str = Field(min_length=2, max_length=64)
+    symptom: str = Field(min_length=8, max_length=4000)
+    error_signature: str = Field(default="", max_length=4000)
+    target_env: str = Field(min_length=1, max_length=200)
+    task_id: str | None = None
+    dedup_key: str = Field(default="", max_length=200)
+
+
+class BugFixTaskCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1)
+    priority: str | None = None
+    difficulty: str | None = None
+    target_env: str | None = Field(default=None, min_length=1, max_length=200)
+    acceptance_criteria: list[str] = Field(default_factory=list)
+    constraints: list[str] = Field(default_factory=list)
+
+
+class BugRetestCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    fix_task_id: str = Field(min_length=1)
+    delivery_id: str | None = None
+    verified_head_sha: str = Field(min_length=40, max_length=40)
+    target_env: str = Field(min_length=1, max_length=200)
+    verdict: Literal["passed", "failed"]
+    evidence_ref: str = Field(min_length=1, max_length=500)
+    evidence_sha256: str = Field(min_length=64, max_length=64)
+    failure_reason: str = Field(default="", max_length=4000)
+
+
+class BugCloseCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1)
+    fix_task_id: str = Field(min_length=1)
+    retest_id: str = Field(min_length=1)
+    target_env: str = Field(min_length=1, max_length=200)
+
+
+class BugReopenCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1)
+    reason: str = Field(min_length=8, max_length=2000)

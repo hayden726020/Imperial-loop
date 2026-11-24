@@ -842,6 +842,7 @@ def test_cross_project_roles_idempotency_and_dynamic_migration(client):
         "007_worker_fencing_handoff",
         "008_worker_pool_queue",
         "009_multimodule_ci_merge_tier",
+        "010_bug_lifecycle_ledger",
     ]
-    assert health["migrations"] == 9
-    assert health["schema_version"] == "009_multimodule_ci_merge_tier"
+    assert health["migrations"] == 10
+    assert health["schema_version"] == "010_bug_lifecycle_ledger"

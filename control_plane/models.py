@@ -563,3 +563,95 @@ class MergeApproval(Base):
     approved_by: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
     approval_ref: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class BugCase(Base):
+    __tablename__ = "bug_cases"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    fingerprint_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    module_key: Mapped[str] = mapped_column(String, nullable=False)
+    dedup_key: Mapped[str] = mapped_column(String, default="", nullable=False)
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, default="open", nullable=False)
+    report_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    fix_round: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    retest_fail_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    current_fix_task_id: Mapped[str | None] = mapped_column(
+        ForeignKey("tasks.id"), nullable=True
+    )
+    reopened_from_case_id: Mapped[str | None] = mapped_column(
+        ForeignKey("bug_cases.id"), nullable=True
+    )
+    closed_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class BugReport(Base):
+    __tablename__ = "bug_reports"
+    __table_args__ = (
+        UniqueConstraint("project_id", "reporter_actor_id", "idempotency_key"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str | None] = mapped_column(ForeignKey("tasks.id"), nullable=True)
+    module_key: Mapped[str] = mapped_column(String, nullable=False)
+    symptom: Mapped[str] = mapped_column(String, nullable=False)
+    error_signature: Mapped[str] = mapped_column(String, default="", nullable=False)
+    dedup_key: Mapped[str] = mapped_column(String, default="", nullable=False)
+    target_env: Mapped[str] = mapped_column(String, nullable=False)
+    fingerprint_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    case_id: Mapped[str] = mapped_column(ForeignKey("bug_cases.id"), nullable=False)
+    reporter_actor_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class BugCaseFixTask(Base):
+    __tablename__ = "bug_case_fix_tasks"
+    __table_args__ = (
+        UniqueConstraint("bug_case_id", "fix_round"),
+        UniqueConstraint("fix_task_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    bug_case_id: Mapped[str] = mapped_column(ForeignKey("bug_cases.id"), nullable=False)
+    fix_task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    fix_round: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_by: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class BugRetestRecord(Base):
+    __tablename__ = "bug_retest_records"
+    __table_args__ = (
+        UniqueConstraint("project_id", "tester_actor_id", "bug_case_id", "idempotency_key"),
+        UniqueConstraint("bug_case_id", "retest_round", "tester_actor_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    bug_case_id: Mapped[str] = mapped_column(ForeignKey("bug_cases.id"), nullable=False)
+    fix_task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    retest_round: Mapped[int] = mapped_column(Integer, nullable=False)
+    delivery_id: Mapped[str | None] = mapped_column(
+        ForeignKey("git_deliveries.id"), nullable=True
+    )
+    verified_head_sha: Mapped[str] = mapped_column(String, nullable=False)
+    target_env: Mapped[str] = mapped_column(String, nullable=False)
+    verdict: Mapped[str] = mapped_column(String, nullable=False)
+    evidence_ref: Mapped[str] = mapped_column(String, nullable=False)
+    evidence_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    tester_actor_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    failure_reason: Mapped[str] = mapped_column(String, default="", nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)

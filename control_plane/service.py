@@ -106,6 +106,12 @@ ACTION_ROLES = {
     "acceptance.create": {SUPREME, TESTER},
     "acceptance.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "merge.gate.check": {SUPREME, DEVELOPER, TESTER},
+    "bug.report.create": {SUPREME, DEVELOPER, TESTER, AGENT},
+    "bug.report.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "bug.fix.dispatch": {SUPREME, AGENT},
+    "bug.retest.create": {SUPREME, TESTER},
+    "bug.close": {SUPREME, TESTER},
+    "bug.reopen": {SUPREME, TESTER},
     "acceptance.layer.review": {SUPREME, TESTER},
     "merge.approval.m3": {SUPREME},
     "module.rule.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
@@ -4942,6 +4948,131 @@ class LedgerService:
                 .order_by(MergeApproval.created_at)
             ).scalars().all()
             return {"items": [_m3_view(row) for row in rows]}
+
+    def create_bug_report(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import bugs
+
+        return bugs.create_report(
+            self, actor, project_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_bug_reports(
+        self, actor: ActorContext, project_id: str, *, limit: int = 20, offset: int = 0
+    ) -> dict:
+        from . import bugs
+
+        return bugs.list_reports(
+            self, actor, project_id, limit=limit, offset=offset
+        )
+
+    def get_bug_report(self, actor: ActorContext, report_id: str) -> dict:
+        from . import bugs
+
+        return bugs.get_report(self, actor, report_id)
+
+    def list_bug_cases(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        status: str | None = None,
+        module_key: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict:
+        from . import bugs
+
+        return bugs.list_cases(
+            self,
+            actor,
+            project_id,
+            status=status,
+            module_key=module_key,
+            limit=limit,
+            offset=offset,
+        )
+
+    def get_bug_case(self, actor: ActorContext, case_id: str) -> dict:
+        from . import bugs
+
+        return bugs.get_case(self, actor, case_id)
+
+    def dispatch_fix_task(
+        self,
+        actor: ActorContext,
+        case_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import bugs
+
+        return bugs.dispatch_fix_task(
+            self, actor, case_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_fix_tasks(self, actor: ActorContext, case_id: str) -> dict:
+        from . import bugs
+
+        return bugs.list_fix_tasks(self, actor, case_id)
+
+    def submit_bug_retest(
+        self,
+        actor: ActorContext,
+        case_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import bugs
+
+        return bugs.submit_retest(
+            self, actor, case_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_bug_retests(
+        self, actor: ActorContext, case_id: str, *, retest_round: int | None = None
+    ) -> dict:
+        from . import bugs
+
+        return bugs.list_retests(
+            self, actor, case_id, retest_round=retest_round
+        )
+
+    def close_bug_case(
+        self,
+        actor: ActorContext,
+        case_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import bugs
+
+        return bugs.close_case(
+            self, actor, case_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def reopen_bug_case(
+        self,
+        actor: ActorContext,
+        case_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import bugs
+
+        return bugs.reopen_case(
+            self, actor, case_id, payload=payload, idempotency_key=idempotency_key
+        )
 
     def health(self) -> dict:
         state = self.database.schema_state()
