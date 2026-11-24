@@ -10,10 +10,10 @@
 
 ## 1. 阶段边界
 
-- 阶段 0、1 已完成；阶段 1 最终冻结 run `45111553435` / PR #4 / 本地 `main 8111fec`，首绿 run `45044820832` 保留在既有历史台账；当前主线合并引用为 PR #5 `d6a9187` / PR #6 `7a089e1`（远端本轮未复核）。当前为**阶段 2 控制面 S1–S4 均已通过 Grok 工程复核并在隔离分支本地提交**：S1 `feat/stage2-s1-intent-ledger` `b9246d0`、S2 `feat/stage2-s2-xingbu-acceptance` `bcd8030`、S3 `feat/stage2-s3-admission-dispatch` `e2aaa07`、S4 `feat/stage2-s4-git-merge-cabinet` `1d63cdf`；**均未合入 `main`**，S2 冷启动合并 `[待裁决]`，S1–S4 与 `004/005/006` 合并顺序 `[待裁决]`；阶段 2 全链整合联调 S5 与阶段 3–9 未完成；以上为本地引用。
+- 阶段 0、1 已完成；阶段 1 最终冻结 run `45111553435` / PR #4 / 本地 `main 8111fec`，首绿 run `45044820832` 保留在既有历史台账；当前主线合并引用为 PR #5 `d6a9187` / PR #6 `7a089e1` / PR #7 `44e7475`（远端本轮未复核）。当前为**阶段 2 控制面 S1–S4 与 S5 全链整合均已通过 Grok 工程复核并在隔离分支本地提交**：S1 `feat/stage2-s1-intent-ledger` `b9246d0`、S2 `feat/stage2-s2-xingbu-acceptance` `bcd8030`、S3 `feat/stage2-s3-admission-dispatch` `e2aaa07`、S4 `feat/stage2-s4-git-merge-cabinet` `1d63cdf`、S5 `feat/stage2-s5-mvp-integration` `e156917`（已完成 S1–S4 顺序整合、`S4×S2` 真实强绑定与本地 MVP-A/B/C 端到端测试，108/108 回执）；**均未合入 `main`**，S2 冷启动合并 `[待裁决]`，S1–S5 与 `004/005/006` 合并顺序 `[待裁决]`；阶段 2 全链产品验收与阶段 3–9 未完成；以上为本地引用。
 - 阶段 2–9 的授权、关口、M1/M2/M3 边界以 [补充协议](docs/standards/autonomous-stage2-9-supplement.md) 与 [总路线图](docs/plans/stage2-9-roadmap.md) 为准；阶段 5/8 主观体验与阶段 9 最终裁决仍由所有者保留。
 - 阶段 2 工程代码 PR 在产品刑部独立验收具备并通过前保持不合并；阶段 1 W12 标签工作流只适用于指定阶段 1 head 分支，不是通用 CI；Grok 与绿色 CI 都不能替代刑部。
-- 阶段 2 全 MVP 与阶段 3–9 未完成，不得跳过 `[待准入]`，也不得把任一控制面切片（S1–S4）本地提交表述为已合入 `main` 或产品验收通过；S5 端到端整合联调尚未执行。
+- 阶段 2 全 MVP 与阶段 3–9 未完成，不得跳过 `[待准入]`，也不得把任一控制面切片（S1–S5）本地提交表述为已合入 `main` 或产品验收通过；S5 本地 E2E 已完成不等于真实端到端与产品刑部验收完成。
 - 需要新增产品能力时，先对照 Master PRD 的 CORE 编号与阶段路线，提交正式变更或任务修订，不得由 Agent 自行扩围。
 - 所有技术结论区分实测、文档依据、需开发、暂不可行、待验证；不得把“文档已写”表述为“能力已实现”。
 
