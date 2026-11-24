@@ -139,6 +139,19 @@ ACTION_ROLES = {
     "merge.record.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "cabinet.report.create": {SUPREME, AGENT},
     "cabinet.report.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "org.department.manage": {SUPREME},
+    "org.department.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "org.roster.register": {SUPREME, AGENT},
+    "org.roster.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "org.certification.manage": {SUPREME},
+    "account.pool.create": {SUPREME, AGENT},
+    "account.pool.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "account.pool.approve": {SUPREME},
+    "quota.policy.manage": {SUPREME},
+    "quota.policy.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "governance.evaluate": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "governance.usage.record": {SUPREME, AGENT},
+    "governance.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "audit.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
 }
 
@@ -5235,6 +5248,260 @@ class LedgerService:
             actor,
             project_id,
             target_env=target_env,
+            limit=limit,
+            offset=offset,
+        )
+
+    def create_org_department(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import org_governance
+
+        return org_governance.create_department(
+            self, actor, project_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_org_departments(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        status: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict:
+        from . import org_governance
+
+        return org_governance.list_departments(
+            self, actor, project_id, status=status, limit=limit, offset=offset
+        )
+
+    def update_org_department(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        department_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import org_governance
+
+        return org_governance.update_department(
+            self,
+            actor,
+            project_id,
+            department_id,
+            payload=payload,
+            idempotency_key=idempotency_key,
+        )
+
+    def register_org_roster(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import org_governance
+
+        return org_governance.register_roster(
+            self, actor, project_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_org_rosters(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        department_key: str | None = None,
+        status: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict:
+        from . import org_governance
+
+        return org_governance.list_rosters(
+            self,
+            actor,
+            project_id,
+            department_key=department_key,
+            status=status,
+            limit=limit,
+            offset=offset,
+        )
+
+    def certify_org_roster(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        roster_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import org_governance
+
+        return org_governance.certify_roster(
+            self,
+            actor,
+            project_id,
+            roster_id,
+            payload=payload,
+            idempotency_key=idempotency_key,
+        )
+
+    def list_org_certification_events(
+        self, actor: ActorContext, project_id: str, roster_id: str
+    ) -> dict:
+        from . import org_governance
+
+        return org_governance.list_certification_events(
+            self, actor, project_id, roster_id
+        )
+
+    def create_account_pool_entry(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import org_governance
+
+        return org_governance.create_account_entry(
+            self, actor, project_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_account_pool_entries(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        status: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict:
+        from . import org_governance
+
+        return org_governance.list_account_entries(
+            self, actor, project_id, status=status, limit=limit, offset=offset
+        )
+
+    def decide_account_pool_entry(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        entry_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import org_governance
+
+        return org_governance.decide_account_entry(
+            self,
+            actor,
+            project_id,
+            entry_id,
+            payload=payload,
+            idempotency_key=idempotency_key,
+        )
+
+    def create_quota_policy(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import org_governance
+
+        return org_governance.create_quota_policy(
+            self, actor, project_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_quota_policies(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict:
+        from . import org_governance
+
+        return org_governance.list_quota_policies(
+            self, actor, project_id, limit=limit, offset=offset
+        )
+
+    def update_quota_policy(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        policy_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import org_governance
+
+        return org_governance.update_quota_policy(
+            self,
+            actor,
+            project_id,
+            policy_id,
+            payload=payload,
+            idempotency_key=idempotency_key,
+        )
+
+    def evaluate_governance_dispatch(
+        self, actor: ActorContext, project_id: str, *, payload: dict
+    ) -> dict:
+        from . import org_governance
+
+        return org_governance.evaluate_dispatch(
+            self, actor, project_id, payload=payload
+        )
+
+    def record_quota_usage(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import org_governance
+
+        return org_governance.record_quota_usage(
+            self, actor, project_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_quota_usage(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        department_key: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict:
+        from . import org_governance
+
+        return org_governance.list_quota_usage(
+            self,
+            actor,
+            project_id,
+            department_key=department_key,
             limit=limit,
             offset=offset,
         )
