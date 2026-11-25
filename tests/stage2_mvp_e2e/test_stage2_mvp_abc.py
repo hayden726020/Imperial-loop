@@ -419,9 +419,10 @@ def test_mig01_six_migrations_and_schema_version(client):
         "009_multimodule_ci_merge_tier",
         "010_bug_lifecycle_ledger",
         "011_release_rollback_ledger",
+        "012_org_governance_ledger",
     ]
-    assert health["migrations"] == 11
-    assert health["schema_version"] == "011_release_rollback_ledger"
+    assert health["migrations"] == 12
+    assert health["schema_version"] == "012_org_governance_ledger"
 
 
 def test_mvp_a_full_chain(client, db_url, git_repo):

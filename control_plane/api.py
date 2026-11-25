@@ -54,14 +54,24 @@ from .schemas import (
     SubPrdCreate,
 )
 from .schemas import (
+    AccountPoolCreate,
+    AccountPoolDecide,
     CabinetReportCreate,
     CiCheckRecord,
     GitDeliveryCreate,
+    GovernanceEvaluateRequest,
     LayerReviewCreate,
     M3ApprovalCreate,
     MergeRecordCreate,
     ModuleRuleCreate,
     ModuleRuleUpdate,
+    OrgCertifyRequest,
+    OrgDepartmentCreate,
+    OrgDepartmentUpdate,
+    OrgRosterCreate,
+    QuotaPolicyCreate,
+    QuotaPolicyUpdate,
+    QuotaUsageCreate,
 )
 from .service import ActorContext, DomainError, LedgerService
 from .intent import submit_intent as submit_intent_service
@@ -1434,6 +1444,240 @@ def list_release_rollbacks(
 ):
     return service.list_release_rollbacks(
         actor, project_id, target_env=target_env, limit=limit, offset=offset
+    )
+
+
+@router.post("/projects/{project_id}/org/departments")
+def create_org_department(
+    project_id: str,
+    body: OrgDepartmentCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_org_department(
+        actor, project_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/projects/{project_id}/org/departments")
+def list_org_departments(
+    project_id: str,
+    status: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_org_departments(
+        actor, project_id, status=status, limit=limit, offset=offset
+    )
+
+
+@router.patch("/projects/{project_id}/org/departments/{department_id}")
+def update_org_department(
+    project_id: str,
+    department_id: str,
+    body: OrgDepartmentUpdate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.update_org_department(
+        actor,
+        project_id,
+        department_id,
+        payload=body.model_dump(),
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.post("/projects/{project_id}/org/rosters")
+def register_org_roster(
+    project_id: str,
+    body: OrgRosterCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.register_org_roster(
+        actor, project_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/projects/{project_id}/org/rosters")
+def list_org_rosters(
+    project_id: str,
+    department_key: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_org_rosters(
+        actor,
+        project_id,
+        department_key=department_key,
+        status=status,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post("/projects/{project_id}/org/rosters/{roster_id}/certify")
+def certify_org_roster(
+    project_id: str,
+    roster_id: str,
+    body: OrgCertifyRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.certify_org_roster(
+        actor,
+        project_id,
+        roster_id,
+        payload=body.model_dump(),
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.get("/projects/{project_id}/org/rosters/{roster_id}/certification-events")
+def list_org_certification_events(
+    project_id: str,
+    roster_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_org_certification_events(actor, project_id, roster_id)
+
+
+@router.post("/projects/{project_id}/accounts")
+def create_account_pool_entry(
+    project_id: str,
+    body: AccountPoolCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_account_pool_entry(
+        actor, project_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/projects/{project_id}/accounts")
+def list_account_pool_entries(
+    project_id: str,
+    status: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_account_pool_entries(
+        actor, project_id, status=status, limit=limit, offset=offset
+    )
+
+
+@router.post("/projects/{project_id}/accounts/{entry_id}/decide")
+def decide_account_pool_entry(
+    project_id: str,
+    entry_id: str,
+    body: AccountPoolDecide,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.decide_account_pool_entry(
+        actor,
+        project_id,
+        entry_id,
+        payload=body.model_dump(),
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.post("/projects/{project_id}/quotas")
+def create_quota_policy(
+    project_id: str,
+    body: QuotaPolicyCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_quota_policy(
+        actor, project_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/projects/{project_id}/quotas")
+def list_quota_policies(
+    project_id: str,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_quota_policies(
+        actor, project_id, limit=limit, offset=offset
+    )
+
+
+@router.patch("/projects/{project_id}/quotas/{policy_id}")
+def update_quota_policy(
+    project_id: str,
+    policy_id: str,
+    body: QuotaPolicyUpdate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.update_quota_policy(
+        actor,
+        project_id,
+        policy_id,
+        payload=body.model_dump(),
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.post("/projects/{project_id}/governance/evaluate-dispatch")
+def evaluate_governance_dispatch(
+    project_id: str,
+    body: GovernanceEvaluateRequest,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.evaluate_governance_dispatch(
+        actor, project_id, payload=body.model_dump()
+    )
+
+
+@router.post("/projects/{project_id}/governance/quota-usage")
+def record_quota_usage(
+    project_id: str,
+    body: QuotaUsageCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.record_quota_usage(
+        actor, project_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/projects/{project_id}/governance/quota-usage")
+def list_quota_usage(
+    project_id: str,
+    department_key: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_quota_usage(
+        actor, project_id, department_key=department_key, limit=limit, offset=offset
     )
 
 
