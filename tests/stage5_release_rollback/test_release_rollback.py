@@ -1,4 +1,5 @@
 import contextlib
+import json
 import sqlite3
 
 from tests.stage5_bug_lifecycle import helpers as bug
@@ -48,6 +49,69 @@ def test_rel02_verify_fail_and_revoke_is_terminal(client):
     deploy = r.deploy(client, team, build_id, "rel2")
     assert deploy.status_code == 409
     assert deploy.json()["error"]["code"] == "release_build_revoked"
+
+
+def test_rel02b_verify_persists_signature_ref(client):
+    team = r.team(client)
+    created = r.create_build(client, team, "rel2b", version_tag="v2.0.1")
+    build_id = created.json()["build"]["build_id"]
+    signature_ref = "sig/verified-v2.0.1"
+    verified = r.s4.post(
+        client,
+        team["agent_token"],
+        f"/api/v1/release-builds/{build_id}/verify",
+        {"outcome": "verified", "signature_ref": signature_ref},
+        "rel2b-verify",
+    )
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["build"]["signature_ref"] == signature_ref
+    fetched = r.get_build(client, team, build_id)
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["build"]["signature_ref"] == signature_ref
+
+
+def test_rel02c_revoke_clears_active_pointers_and_audits_reason(client, db_url):
+    team = r.team(client)
+    first = r.verified_build(client, team, "rel2c-a", version_tag="v2.1.0")
+    second = r.verified_build(client, team, "rel2c-b", version_tag="v2.1.1")
+    dev = r.deploy(client, team, first, "rel2c-dev", level="R0", target_env="dev")
+    staging = r.deploy(client, team, first, "rel2c-staging", level="R1")
+    assert dev.status_code == 200, dev.text
+    assert staging.status_code == 200, staging.text
+
+    revoked = r.revoke_build(client, team, first, "rel2c-revoke")
+    assert revoked.status_code == 200, revoked.text
+    dev_active = r.active(client, team, target_env="dev")
+    staging_active = r.active(client, team, target_env="staging")
+    assert dev_active.status_code == 200, dev_active.text
+    assert staging_active.status_code == 200, staging_active.text
+    assert dev_active.json()["active_release"] is None
+    assert dev_active.json()["deployment"] is None
+    assert staging_active.json()["active_release"] is None
+    assert staging_active.json()["deployment"] is None
+
+    with contextlib.closing(sqlite3.connect(r.s4.db_path(db_url))) as connection:
+        payload = json.loads(
+            connection.execute(
+                "SELECT payload_json FROM audit_events "
+                "WHERE action = 'release.build.revoked' "
+                "ORDER BY created_at DESC LIMIT 1"
+            ).fetchone()[0]
+        )
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM environment_active_releases "
+                "WHERE project_id = ? AND active_build_id = ?",
+                (team["project"]["id"], first),
+            ).fetchone()[0]
+            == 0
+        )
+    assert payload["reason"] == "revoked by governance review"
+    assert payload["cleared_active_environments"] == ["dev", "staging"]
+
+    redeployed = r.deploy(client, team, second, "rel2c-redeploy", level="R1")
+    assert redeployed.status_code == 200, redeployed.text
+    assert redeployed.json()["deployment"]["previous_build_id"] is None
 
 
 def test_rel03_r0_dev_activation(client):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 from .models import (
     EnvironmentActiveRelease,
@@ -141,7 +141,15 @@ def _member_or_404(service, session, actor: ActorContext, project_id: str) -> No
 
 
 def _event(
-    service, session, actor: ActorContext, build: ReleaseBuild, event_type: str, frm: str, to: str
+    service,
+    session,
+    actor: ActorContext,
+    build: ReleaseBuild,
+    event_type: str,
+    frm: str,
+    to: str,
+    *,
+    details: dict | None = None,
 ) -> None:
     session.add(
         ReleaseBuildEvent(
@@ -163,7 +171,7 @@ def _event(
         object_type="release_build",
         object_id=build.id,
         project_id=build.project_id,
-        payload={"from_status": frm, "to_status": to},
+        payload={"from_status": frm, "to_status": to, **(details or {})},
     )
 
 
@@ -338,15 +346,33 @@ def verify_build(
                 raise DomainError(
                     "signature_not_verified", "signature is not verified", 409
                 )
+            signature_ref = (payload.get("signature_ref") or "").strip()
+            values = {
+                "status": outcome,
+                "updated_at": now(),
+                "version": ReleaseBuild.version + 1,
+            }
+            if signature_ref:
+                values["signature_ref"] = signature_ref
             result = session.execute(
                 update(ReleaseBuild)
                 .where(ReleaseBuild.id == build.id, ReleaseBuild.version == build.version)
-                .values(status=outcome, updated_at=now(), version=ReleaseBuild.version + 1)
+                .values(**values)
             )
             if result.rowcount != 1:
                 raise DomainError("stale_version", "build changed before request", 409)
             session.refresh(build)
-            _event(service, session, actor, build, outcome, "created", outcome)
+            details = {"signature_ref": signature_ref} if signature_ref else None
+            _event(
+                service,
+                session,
+                actor,
+                build,
+                outcome,
+                "created",
+                outcome,
+                details=details,
+            )
             return {"build": _build_view(build)}
 
         return service._idempotent(
@@ -384,8 +410,34 @@ def revoke_build(
             )
             if result.rowcount != 1:
                 raise DomainError("stale_version", "build changed before request", 409)
+            active_rows = session.execute(
+                select(EnvironmentActiveRelease).where(
+                    EnvironmentActiveRelease.project_id == build.project_id,
+                    EnvironmentActiveRelease.active_build_id == build.id,
+                )
+            ).scalars().all()
+            cleared_environments = sorted(row.target_env for row in active_rows)
+            if active_rows:
+                session.execute(
+                    delete(EnvironmentActiveRelease).where(
+                        EnvironmentActiveRelease.project_id == build.project_id,
+                        EnvironmentActiveRelease.active_build_id == build.id,
+                    )
+                )
             session.refresh(build)
-            _event(service, session, actor, build, "revoked", previous, "revoked")
+            _event(
+                service,
+                session,
+                actor,
+                build,
+                "revoked",
+                previous,
+                "revoked",
+                details={
+                    "reason": payload["reason"],
+                    "cleared_active_environments": cleared_environments,
+                },
+            )
             return {"build": _build_view(build)}
 
         return service._idempotent(
