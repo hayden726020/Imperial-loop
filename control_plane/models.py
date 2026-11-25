@@ -163,6 +163,7 @@ class ExecutionAttempt(Base):
     lease_id: Mapped[str | None] = mapped_column(String, nullable=True)
     worker_instance_id: Mapped[str | None] = mapped_column(String, nullable=True)
     lease_epoch: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    fencing_token: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String, default="pending", nullable=False)
     attempt_no: Mapped[int] = mapped_column(Integer, nullable=False)
     started_at: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -185,6 +186,7 @@ class ExecutionLease(Base):
         ForeignKey("worker_instances.instance_id"), nullable=False
     )
     epoch: Mapped[int] = mapped_column(Integer, nullable=False)
+    fencing_token: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String, nullable=False)
     acquired_at: Mapped[str] = mapped_column(String, nullable=False)
     renewed_at: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -194,6 +196,31 @@ class ExecutionLease(Base):
     revoked_reason: Mapped[str | None] = mapped_column(String, nullable=True)
     created_by: Mapped[str] = mapped_column(String, nullable=False)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class LeaseHandoff(Base):
+    __tablename__ = "lease_handoffs"
+    __table_args__ = (
+        UniqueConstraint("task_id", "to_fencing_token"),
+        UniqueConstraint("to_lease_id"),
+        UniqueConstraint("to_attempt_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    revision_id: Mapped[str] = mapped_column(ForeignKey("task_revisions.id"), nullable=False)
+    from_lease_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    from_attempt_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    from_fencing_token: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    to_lease_id: Mapped[str] = mapped_column(String, nullable=False)
+    to_attempt_id: Mapped[str] = mapped_column(String, nullable=False)
+    to_fencing_token: Mapped[int] = mapped_column(Integer, nullable=False)
+    handoff_reason: Mapped[str] = mapped_column(String, nullable=False)
+    handoff_reason_detail: Mapped[str | None] = mapped_column(String, nullable=True)
+    reclaimed_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    handed_off_at: Mapped[str] = mapped_column(String, nullable=False)
+    created_by: Mapped[str] = mapped_column(String, nullable=False)
 
 
 class AuditEvent(Base):
@@ -413,3 +440,24 @@ class CabinetReport(Base):
     report_sha256: Mapped[str] = mapped_column(String, nullable=False)
     idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class WorkerPoolQueue(Base):
+    __tablename__ = "worker_pool_queue"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    revision_id: Mapped[str] = mapped_column(ForeignKey("task_revisions.id"), nullable=False)
+    revision_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    priority: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    enqueued_at: Mapped[str] = mapped_column(String, nullable=False)
+    claimed_lease_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    claimed_by_worker_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    cancel_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    requeue_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_requeue_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    last_requeue_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_by: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)

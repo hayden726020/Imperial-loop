@@ -1,3 +1,4 @@
+import sqlite3
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
@@ -592,7 +593,9 @@ def _unique_idempotency_conflict():
     return IntegrityError(
         "INSERT INTO idempotency_keys",
         {},
-        Exception("UNIQUE constraint failed: idempotency_keys.scope, idempotency_keys.key"),
+        sqlite3.IntegrityError(
+            "UNIQUE constraint failed: idempotency_keys.scope, idempotency_keys.key"
+        ),
     )
 
 

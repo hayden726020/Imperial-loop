@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 import unicodedata
 from dataclasses import dataclass
 
@@ -498,8 +499,9 @@ def _command_result(service: LedgerService, actor: ActorContext, project_id: str
     try:
         return _command_create(service, actor, project_id, decision, idempotency_key, normalized)
     except IntegrityError as exc:
-        native = str(getattr(exc, "orig", ""))
-        if "UNIQUE constraint failed: idempotency_keys.scope, idempotency_keys.key" not in native:
+        if not isinstance(exc.orig, sqlite3.IntegrityError):
+            raise
+        if str(exc.orig) != "UNIQUE constraint failed: idempotency_keys.scope, idempotency_keys.key":
             raise
         with service.database.session() as session:
             service._require(session, Project, project_id, "project")
