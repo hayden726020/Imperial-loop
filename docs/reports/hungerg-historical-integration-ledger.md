@@ -18,7 +18,7 @@
 | 批次 | 范围 | 来源尾提交 | 迁移 | 集成分支 | 当前状态 |
 |---|---|---|---|---|---|
 | Batch-2 | ST3-S1 → S2 → S3 | `1560f2aef88af019e2fd3a4a93565270d7561374` | 007、008 | `feat/hungerg-batch2-stage3-integration` | PR #21 已合并；Merge `b444da8`；合并后回归通过 |
-| Batch-3 | ST4-S1 → S2 | `013dc60d7d1875814633405d2eacaf1e50ffe38f` | 009 | `feat/hungerg-batch3-stage4-integration` | 本地集成与 245 项回归通过；PR/CI/合并待执行 |
+| Batch-3 | ST4-S1 → S2 | `013dc60d7d1875814633405d2eacaf1e50ffe38f` | 009 | `feat/hungerg-batch3-stage4-integration` | PR #22；CI `45653495684` 三 Job 全绿；标准合并待执行 |
 | Batch-4 | ST5-S1 → S2 | `c808b46622d48f5677aec5033b98d715838fd4bf` | 010、011 | 待创建 | 未开始 |
 | Batch-5 | ST6-S1 | `b03bc7066ca9f89e50913aa603f70af0e37ce837` | 012 | 待创建 | 未开始 |
 | Batch-6 | ST7-S1 | `0a1b1995921059ebee57a9852abde9045f680f16` | 013 | 待创建 | 未开始 |
@@ -72,8 +72,8 @@
 | ST4-S1 | `3ac7f178ea6747745a13d9332b27081cca722cae` |
 | ST4-S2 | `013dc60d7d1875814633405d2eacaf1e50ffe38f` |
 | 历史整批合并 | `147cca5`（父主线 `5698084`，父来源 `013dc60`） |
-| PR | 待创建 |
-| CI Run | 待创建 |
+| PR | [#22](https://github.com/hayden726020/Imperial-loop/pull/22)；head `ddc81ac`；`pending_independent_review` |
+| CI Run | [`45653495684`](https://github.com/hayden726020/Imperial-loop/actions/runs/45653495684)，head `ddc81ac`；`static-gate`、`control-plane-tests`、`gui-regression` 全绿 `[实测]` |
 | 主线 Merge Commit | 未合并 |
 
 ### 3.2 本地验证 `[实测]`
@@ -122,6 +122,8 @@
 | 共享迁移 | 009–013 连续且为新增 DDL，未见 DROP/TRUNCATE；既有 `db.py` 使用 `executescript`，SQLite 中途失败可能部分建表 | `[待验证]` 保留既有迁移执行原子性风险；逐批核对数量、顺序、`schema_version` 和全新库升级 |
 
 历史文档中的 Grok 工程复核只作为来源记录，不替代本轮合并结果与兼容性修复的独立复审，更不替代产品刑部验收。
+
+`[实测]` 来源工作树基线回归：ST5 `33 passed in 29.65s`、ST6 `32 passed in 33.62s`、ST7 `31 passed in 34.50s`；该结果仅覆盖各来源切片自身测试，不代表合入最新主线后的回归。
 
 ## 5. 恢复入口
 
