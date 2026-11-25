@@ -461,3 +461,105 @@ class WorkerPoolQueue(Base):
     last_requeue_at: Mapped[str | None] = mapped_column(String, nullable=True)
     created_by: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class ProjectModuleRule(Base):
+    __tablename__ = "project_module_rules"
+    __table_args__ = (UniqueConstraint("project_id", "module_key"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    module_key: Mapped[str] = mapped_column(String, nullable=False)
+    path_prefixes: Mapped[list] = mapped_column(
+        "path_prefixes_json", JSON, default=list, nullable=False
+    )
+    required_ci_checks: Mapped[list] = mapped_column(
+        "required_ci_checks_json", JSON, default=list, nullable=False
+    )
+    required_review_layers: Mapped[list] = mapped_column(
+        "required_review_layers_json", JSON, default=list, nullable=False
+    )
+    min_merge_tier: Mapped[str] = mapped_column(String, nullable=False)
+    created_by: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class DeliveryModuleSnapshot(Base):
+    __tablename__ = "delivery_module_snapshots"
+    __table_args__ = (UniqueConstraint("delivery_id"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    delivery_id: Mapped[str] = mapped_column(ForeignKey("git_deliveries.id"), nullable=False)
+    head_sha: Mapped[str] = mapped_column(String, nullable=False)
+    matched_modules: Mapped[list] = mapped_column(
+        "matched_modules_json", JSON, default=list, nullable=False
+    )
+    required_ci_checks: Mapped[list] = mapped_column(
+        "required_ci_checks_json", JSON, default=list, nullable=False
+    )
+    required_review_layers: Mapped[list] = mapped_column(
+        "required_review_layers_json", JSON, default=list, nullable=False
+    )
+    min_merge_tier: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class CiCheckResult(Base):
+    __tablename__ = "ci_check_results"
+    __table_args__ = (UniqueConstraint("delivery_id", "check_name", "head_sha"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    delivery_id: Mapped[str] = mapped_column(ForeignKey("git_deliveries.id"), nullable=False)
+    head_sha: Mapped[str] = mapped_column(String, nullable=False)
+    check_name: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    exit_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    evidence_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    run_ref: Mapped[str] = mapped_column(String, nullable=False)
+    recorded_by: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class ReviewLayerResult(Base):
+    __tablename__ = "review_layer_results"
+    __table_args__ = (UniqueConstraint("review_id", "layer", "reviewer_actor_id"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    revision_id: Mapped[str] = mapped_column(ForeignKey("task_revisions.id"), nullable=False)
+    revision_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    review_id: Mapped[str] = mapped_column(ForeignKey("acceptance_reviews.id"), nullable=False)
+    layer: Mapped[str] = mapped_column(String, nullable=False)
+    verdict: Mapped[str] = mapped_column(String, nullable=False)
+    head_sha: Mapped[str] = mapped_column(String, nullable=False)
+    reviewer_actor_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    evidence_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    failure_reason: Mapped[str] = mapped_column(String, default="", nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class MergeApproval(Base):
+    __tablename__ = "merge_approvals"
+    __table_args__ = (
+        UniqueConstraint("task_id", "delivery_id", "head_sha", "revision_no"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    delivery_id: Mapped[str] = mapped_column(ForeignKey("git_deliveries.id"), nullable=False)
+    head_sha: Mapped[str] = mapped_column(String, nullable=False)
+    revision_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    approved_by: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
+    approval_ref: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)

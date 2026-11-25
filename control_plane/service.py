@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import secrets
 import uuid
 from dataclasses import dataclass
@@ -14,15 +15,22 @@ from sqlalchemy.orm import Session
 
 from .db import Database
 from .models import (
+    AcceptanceReview,
     AdmissionDecision,
     AgentIdentity,
     AuditEvent,
+    CiCheckResult,
+    DeliveryModuleSnapshot,
     ExecutionAttempt,
     ExecutionLease,
+    GitDelivery,
     IdempotencyKey,
     LeaseHandoff,
+    MergeApproval,
     Project,
     ProjectMembership,
+    ProjectModuleRule,
+    ReviewLayerResult,
     SubPrdAdmission,
     Task,
     TaskEvent,
@@ -98,6 +106,12 @@ ACTION_ROLES = {
     "acceptance.create": {SUPREME, TESTER},
     "acceptance.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "merge.gate.check": {SUPREME, DEVELOPER, TESTER},
+    "acceptance.layer.review": {SUPREME, TESTER},
+    "merge.approval.m3": {SUPREME},
+    "module.rule.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "module.rule.manage": {SUPREME, DEVELOPER},
+    "ci.check.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "ci.check.record": {SUPREME, DEVELOPER, AGENT},
     "channel.create": {SUPREME, DEVELOPER},
     "channel.update": {SUPREME, DEVELOPER},
     "channel.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
@@ -542,6 +556,380 @@ def _audit(row: AuditEvent) -> dict:
         "object_id": row.object_id,
         "project_id": row.project_id,
         "payload": row.payload,
+        "created_at": row.created_at,
+    }
+
+
+MODULE_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,63}$")
+CHECK_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+RUN_REF_RE = re.compile(r"^[A-Za-z0-9._:/#-]{1,200}$")
+REVIEW_LAYERS = ("security", "architecture", "regression")
+ALL_REVIEW_LAYERS = ("functional",) + REVIEW_LAYERS
+TIER_ORDER = {"M1": 1, "M2": 2, "M3": 3}
+
+
+def _tier_max(values) -> str:
+    highest = "M1"
+    for value in values:
+        if TIER_ORDER[value] > TIER_ORDER[highest]:
+            highest = value
+    return highest
+
+
+def _validate_module_path(value) -> str:
+    if not isinstance(value, str):
+        raise DomainError("validation_error", "path_prefix is invalid", 422)
+    normalized = value.strip()
+    parts = normalized.rstrip("/").split("/")
+    if (
+        not 1 <= len(normalized) <= 200
+        or normalized.startswith(("/", "\\"))
+        or "\\" in normalized
+        or re.match(r"^[A-Za-z]:", normalized)
+        or ".." in parts
+        or any(part in {"", "."} for part in parts)
+    ):
+        raise DomainError("validation_error", "path_prefix is invalid", 422)
+    return normalized
+
+
+def _validate_check_name(value) -> str:
+    if not isinstance(value, str) or not CHECK_NAME_RE.match(value):
+        raise DomainError("validation_error", "check_name is invalid", 422)
+    return value
+
+
+def _validate_run_ref(value) -> str:
+    if not isinstance(value, str) or not RUN_REF_RE.match(value):
+        raise DomainError("validation_error", "run_ref is invalid", 422)
+    return value
+
+
+def _sha40(value, field: str) -> str:
+    if not isinstance(value, str) or not re.match(r"^[0-9a-f]{40}$", value):
+        raise DomainError("validation_error", f"{field} must be 40 lowercase hex", 422)
+    return value
+
+
+def _sha256_value(value, field: str) -> str:
+    if not isinstance(value, str) or not re.match(r"^[0-9a-f]{64}$", value):
+        raise DomainError("validation_error", f"{field} must be 64 lowercase hex", 422)
+    return value
+
+
+def _path_matches(prefix: str, path: str) -> bool:
+    if prefix.endswith("/"):
+        return path.startswith(prefix)
+    return path == prefix
+
+
+def _delivery_snapshot(session: Session, delivery: GitDelivery | None):
+    if delivery is None:
+        return None
+    return session.execute(
+        select(DeliveryModuleSnapshot).where(
+            DeliveryModuleSnapshot.delivery_id == delivery.id
+        )
+    ).scalar_one_or_none()
+
+
+def evaluate_multimodule_requirements(session: Session, delivery: GitDelivery | None) -> dict:
+    snapshot = _delivery_snapshot(session, delivery)
+    if snapshot is None:
+        return {
+            "matched_modules": [],
+            "required_ci_checks": [],
+            "required_review_layers": ["functional"],
+            "min_merge_tier": "M1",
+            "frozen": False,
+        }
+    layers = [
+        layer
+        for layer in ALL_REVIEW_LAYERS
+        if layer in set(snapshot.required_review_layers)
+    ]
+    return {
+        "matched_modules": list(snapshot.matched_modules),
+        "required_ci_checks": list(snapshot.required_ci_checks),
+        "required_review_layers": layers,
+        "min_merge_tier": snapshot.min_merge_tier,
+        "frozen": True,
+    }
+
+
+def freeze_delivery_snapshot(
+    session: Session, delivery: GitDelivery, rules: list[ProjectModuleRule]
+) -> DeliveryModuleSnapshot:
+    matched: list[str] = []
+    checks: list[str] = []
+    layers: list[str] = []
+    tiers: list[str] = []
+    for rule in rules:
+        hit = any(
+            _path_matches(prefix, path)
+            for prefix in rule.path_prefixes
+            for path in delivery.changed_files
+        )
+        if not hit:
+            continue
+        matched.append(rule.module_key)
+        checks.extend(rule.required_ci_checks)
+        layers.extend(rule.required_review_layers)
+        tiers.append(rule.min_merge_tier)
+    row = DeliveryModuleSnapshot(
+        id=new_id("DMS"),
+        project_id=delivery.project_id,
+        task_id=delivery.task_id,
+        delivery_id=delivery.id,
+        head_sha=delivery.head_sha,
+        matched_modules=sorted(set(matched)),
+        required_ci_checks=sorted(set(checks)),
+        required_review_layers=[
+            layer for layer in REVIEW_LAYERS if layer in set(layers)
+        ],
+        min_merge_tier=_tier_max(tiers),
+        created_at=now(),
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
+def module_gate_reasons(
+    session: Session, delivery: GitDelivery | None, review_id: str | None
+) -> list[str]:
+    requirements = evaluate_multimodule_requirements(session, delivery)
+    if (
+        not requirements["matched_modules"]
+        and not requirements["required_ci_checks"]
+        and requirements["min_merge_tier"] == "M1"
+    ):
+        return []
+    reasons: list[str] = []
+    checks = {
+        row.check_name: row
+        for row in session.execute(
+            select(CiCheckResult).where(CiCheckResult.delivery_id == delivery.id)
+        ).scalars().all()
+    }
+    for name in requirements["required_ci_checks"]:
+        row = checks.get(name)
+        if row is not None and row.status == "failed":
+            reasons.append("module_ci_failed")
+        elif row is None or row.status != "passed":
+            reasons.append("module_ci_missing")
+    layer_rows = []
+    if review_id:
+        layer_rows = session.execute(
+            select(ReviewLayerResult).where(ReviewLayerResult.review_id == review_id)
+        ).scalars().all()
+    for layer in requirements["required_review_layers"]:
+        rows = [row for row in layer_rows if row.layer == layer]
+        if any(row.verdict == "failed" for row in rows):
+            reasons.append("review_layer_failed")
+        elif not any(row.verdict == "passed" for row in rows):
+            reasons.append("review_layer_missing")
+    return list(dict.fromkeys(reasons))
+
+
+def m3_approval_reasons(
+    session: Session, delivery: GitDelivery, revision_no: int
+) -> list[str]:
+    approval = session.execute(
+        select(MergeApproval).where(
+            MergeApproval.task_id == delivery.task_id,
+            MergeApproval.delivery_id == delivery.id,
+            MergeApproval.head_sha == delivery.head_sha,
+            MergeApproval.revision_no == revision_no,
+        )
+    ).scalar_one_or_none()
+    if approval is not None:
+        return []
+    stale = session.execute(
+        select(MergeApproval.id)
+        .where(
+            MergeApproval.task_id == delivery.task_id,
+            MergeApproval.revision_no == revision_no,
+        )
+        .limit(1)
+    ).scalars().first()
+    return ["m3_approval_stale" if stale else "m3_approval_missing"]
+
+
+def delivery_submitter_for_review(
+    session: Session, task_id: str, revision_id: str, head_sha
+) -> str | None:
+    if not isinstance(head_sha, str) or not head_sha:
+        return None
+    delivery = latest_delivery_for_revision(session, task_id, revision_id, head_sha=head_sha)
+    if delivery is None:
+        return None
+    snapshot = _delivery_snapshot(session, delivery)
+    if snapshot is None:
+        return None
+    non_empty = bool(
+        snapshot.matched_modules
+        or snapshot.required_ci_checks
+        or snapshot.required_review_layers
+        or snapshot.min_merge_tier != "M1"
+    )
+    return delivery.submitted_by if non_empty else None
+
+
+def latest_delivery_for_revision(
+    session: Session, task_id: str, revision_id: str, *, head_sha: str | None = None
+) -> GitDelivery | None:
+    statement = select(GitDelivery).where(
+        GitDelivery.task_id == task_id,
+        GitDelivery.revision_id == revision_id,
+    )
+    if head_sha is not None:
+        statement = statement.where(GitDelivery.head_sha == head_sha)
+    return session.execute(
+        statement.order_by(
+            GitDelivery.created_at.desc(), GitDelivery.id.desc()
+        ).limit(1)
+    ).scalar_one_or_none()
+
+
+def record_functional_layer(
+    session: Session, review, *, reviewer_actor_id: str | None = None
+) -> ReviewLayerResult:
+    row = ReviewLayerResult(
+        id=new_id("LYR"),
+        project_id=review.project_id,
+        task_id=review.task_id,
+        revision_id=review.revision_id,
+        revision_no=review.revision_no,
+        review_id=review.id,
+        layer="functional",
+        verdict=review.verdict,
+        head_sha=review.head_sha,
+        reviewer_actor_id=reviewer_actor_id or review.reviewer_actor_id,
+        evidence_sha256=review.evidence_sha256,
+        failure_reason=review.failure_reason,
+        created_at=now(),
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
+def _module_rule_view(row: ProjectModuleRule) -> dict:
+    return {
+        "rule_id": row.id,
+        "project_id": row.project_id,
+        "module_key": row.module_key,
+        "path_prefixes": row.path_prefixes,
+        "required_ci_checks": row.required_ci_checks,
+        "required_review_layers": row.required_review_layers,
+        "min_merge_tier": row.min_merge_tier,
+        "created_by": row.created_by,
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
+        "version": row.version,
+    }
+
+
+def _validate_rule_fields(payload: dict, *, creating: bool) -> dict:
+    fields: dict = {}
+    if creating or "module_key" in payload:
+        module_key = payload.get("module_key")
+        if not isinstance(module_key, str) or not MODULE_KEY_RE.match(module_key):
+            raise DomainError("validation_error", "module_key is invalid", 422)
+        fields["module_key"] = module_key
+    if creating or "path_prefixes" in payload:
+        prefixes = payload.get("path_prefixes")
+        if not isinstance(prefixes, list) or not 1 <= len(prefixes) <= 64:
+            raise DomainError("validation_error", "path_prefixes is invalid", 422)
+        fields["path_prefixes"] = [_validate_module_path(item) for item in prefixes]
+    if creating or "required_ci_checks" in payload:
+        checks = payload.get("required_ci_checks")
+        if not isinstance(checks, list) or not 1 <= len(checks) <= 64:
+            raise DomainError(
+                "validation_error", "required_ci_checks is invalid", 422
+            )
+        normalized = [_validate_check_name(item) for item in checks]
+        if len(set(normalized)) != len(normalized):
+            raise DomainError(
+                "validation_error", "required_ci_checks must be unique", 422
+            )
+        fields["required_ci_checks"] = sorted(normalized)
+    if creating or "required_review_layers" in payload:
+        layers = payload.get("required_review_layers", [])
+        if (
+            not isinstance(layers, list)
+            or len(layers) > len(REVIEW_LAYERS)
+            or any(layer not in REVIEW_LAYERS for layer in layers)
+        ):
+            raise DomainError(
+                "validation_error", "required_review_layers is invalid", 422
+            )
+        if len(set(layers)) != len(layers):
+            raise DomainError(
+                "validation_error", "required_review_layers must be unique", 422
+            )
+        fields["required_review_layers"] = [
+            layer for layer in REVIEW_LAYERS if layer in set(layers)
+        ]
+    if creating or "min_merge_tier" in payload:
+        tier = payload.get("min_merge_tier", "M1")
+        if tier not in TIER_ORDER:
+            raise DomainError("validation_error", "min_merge_tier is invalid", 422)
+        fields["min_merge_tier"] = tier
+    return fields
+
+
+class _LayerSelfAcceptance(Exception):
+    pass
+
+
+def _ci_check_view(row: CiCheckResult) -> dict:
+    return {
+        "ci_check_id": row.id,
+        "project_id": row.project_id,
+        "task_id": row.task_id,
+        "delivery_id": row.delivery_id,
+        "head_sha": row.head_sha,
+        "check_name": row.check_name,
+        "status": row.status,
+        "exit_code": row.exit_code,
+        "evidence_sha256": row.evidence_sha256,
+        "run_ref": row.run_ref,
+        "recorded_by": row.recorded_by,
+        "version": row.version,
+        "created_at": row.created_at,
+    }
+
+
+def _layer_view(row: ReviewLayerResult) -> dict:
+    return {
+        "layer_result_id": row.id,
+        "project_id": row.project_id,
+        "task_id": row.task_id,
+        "revision_id": row.revision_id,
+        "revision_no": row.revision_no,
+        "review_id": row.review_id,
+        "layer": row.layer,
+        "verdict": row.verdict,
+        "head_sha": row.head_sha,
+        "reviewer_actor_id": row.reviewer_actor_id,
+        "evidence_sha256": row.evidence_sha256,
+        "failure_reason": row.failure_reason,
+        "created_at": row.created_at,
+    }
+
+
+def _m3_view(row: MergeApproval) -> dict:
+    return {
+        "approval_id": row.id,
+        "project_id": row.project_id,
+        "task_id": row.task_id,
+        "delivery_id": row.delivery_id,
+        "head_sha": row.head_sha,
+        "revision_no": row.revision_no,
+        "approved_by": row.approved_by,
+        "approval_ref": row.approval_ref,
         "created_at": row.created_at,
     }
 
@@ -3878,6 +4266,687 @@ class LedgerService:
         from . import cabinet
 
         return cabinet.get_report(self, actor, report_id)
+
+    def list_module_rules(self, actor: ActorContext, project_id: str) -> dict:
+        with self.database.session() as session:
+            self._require(session, Project, project_id, "project")
+            self._authorize(session, actor, "module.rule.read", project_id)
+            rows = session.execute(
+                select(ProjectModuleRule)
+                .where(ProjectModuleRule.project_id == project_id)
+                .order_by(ProjectModuleRule.module_key)
+            ).scalars().all()
+            return {"items": [_module_rule_view(row) for row in rows]}
+
+    def create_module_rule(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        with self.database.session() as session, session.begin():
+            self._require(session, Project, project_id, "project")
+            self._authorize(session, actor, "module.rule.manage", project_id)
+            request_payload = {
+                "project_id": project_id,
+                "actor_id": actor.actor_id,
+                "payload": payload,
+            }
+
+            def action():
+                fields = _validate_rule_fields(payload, creating=True)
+                existing = session.execute(
+                    select(ProjectModuleRule).where(
+                        ProjectModuleRule.project_id == project_id,
+                        ProjectModuleRule.module_key == fields["module_key"],
+                    )
+                ).scalar_one_or_none()
+                if existing is not None:
+                    raise DomainError(
+                        "module_rule_exists", "module rule already exists", 409
+                    )
+                row = ProjectModuleRule(
+                    id=new_id("MOD"),
+                    project_id=project_id,
+                    module_key=fields["module_key"],
+                    path_prefixes=fields["path_prefixes"],
+                    required_ci_checks=fields["required_ci_checks"],
+                    required_review_layers=fields["required_review_layers"],
+                    min_merge_tier=fields["min_merge_tier"],
+                    created_by=actor.actor_id,
+                    created_at=now(),
+                    updated_at=now(),
+                    version=1,
+                )
+                session.add(row)
+                session.flush()
+                self._audit(
+                    session,
+                    actor_type=actor.actor_type,
+                    actor_id=actor.actor_id,
+                    action="module.rule.created",
+                    object_type="module_rule",
+                    object_id=row.id,
+                    project_id=project_id,
+                    payload={
+                        "module_key": row.module_key,
+                        "min_merge_tier": row.min_merge_tier,
+                    },
+                )
+                return {"rule": _module_rule_view(row)}
+
+            return self._idempotent(
+                session,
+                f"module.rule.create:{project_id}:{actor.actor_id}",
+                idempotency_key,
+                request_payload,
+                action,
+            )
+
+    def update_module_rule(
+        self, actor: ActorContext, rule_id: str, *, payload: dict, idempotency_key: str | None
+    ) -> dict:
+        with self.database.session() as session, session.begin():
+            row = session.get(ProjectModuleRule, rule_id)
+            if row is None:
+                raise DomainError("not_found", "module rule not found", 404)
+            self._authorize(session, actor, "module.rule.manage", row.project_id)
+            request_payload = {
+                "rule_id": rule_id,
+                "actor_id": actor.actor_id,
+                "payload": payload,
+            }
+
+            def action():
+                expected = payload.get("expected_version")
+                if (
+                    isinstance(expected, bool)
+                    or not isinstance(expected, int)
+                    or expected < 1
+                ):
+                    raise DomainError(
+                        "validation_error", "expected_version is invalid", 422
+                    )
+                fields = _validate_rule_fields(payload, creating=False)
+                if not fields:
+                    raise DomainError(
+                        "validation_error", "no updatable fields", 422
+                    )
+                values = dict(fields)
+                values["updated_at"] = now()
+                values["version"] = ProjectModuleRule.version + 1
+                result = session.execute(
+                    update(ProjectModuleRule)
+                    .where(
+                        ProjectModuleRule.id == rule_id,
+                        ProjectModuleRule.version == expected,
+                    )
+                    .values(**values)
+                )
+                if result.rowcount != 1:
+                    raise DomainError(
+                        "version_conflict", "module rule changed before this request", 409
+                    )
+                session.refresh(row)
+                self._audit(
+                    session,
+                    actor_type=actor.actor_type,
+                    actor_id=actor.actor_id,
+                    action="module.rule.updated",
+                    object_type="module_rule",
+                    object_id=row.id,
+                    project_id=row.project_id,
+                    payload={
+                        "module_key": row.module_key,
+                        "min_merge_tier": row.min_merge_tier,
+                        "version": row.version,
+                    },
+                )
+                return {"rule": _module_rule_view(row)}
+
+            try:
+                return self._idempotent(
+                    session,
+                    f"module.rule.update:{rule_id}:{actor.actor_id}",
+                    idempotency_key,
+                    request_payload,
+                    action,
+                )
+            except IntegrityError as exc:
+                raise DomainError(
+                    "module_rule_exists", "module rule already exists", 409
+                ) from exc
+
+    def delete_module_rule(
+        self, actor: ActorContext, rule_id: str, *, idempotency_key: str | None
+    ) -> dict:
+        with self.database.session() as session, session.begin():
+            row = session.get(ProjectModuleRule, rule_id)
+            if row is None:
+                raise DomainError("not_found", "module rule not found", 404)
+            self._authorize(session, actor, "module.rule.manage", row.project_id)
+            project_id = row.project_id
+            module_key = row.module_key
+            request_payload = {"rule_id": rule_id, "actor_id": actor.actor_id}
+
+            def action():
+                session.delete(row)
+                session.flush()
+                self._audit(
+                    session,
+                    actor_type=actor.actor_type,
+                    actor_id=actor.actor_id,
+                    action="module.rule.deleted",
+                    object_type="module_rule",
+                    object_id=rule_id,
+                    project_id=project_id,
+                    payload={"module_key": module_key},
+                )
+                return {"deleted": True, "rule_id": rule_id}
+
+            return self._idempotent(
+                session,
+                f"module.rule.delete:{rule_id}:{actor.actor_id}",
+                idempotency_key,
+                request_payload,
+                action,
+            )
+
+    def record_ci_check(
+        self,
+        actor: ActorContext,
+        delivery_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        with self.database.session() as session, session.begin():
+            delivery = session.get(GitDelivery, delivery_id)
+            if delivery is None:
+                raise DomainError("not_found", "delivery not found", 404)
+            task = session.get(Task, delivery.task_id)
+            if task is None:
+                raise DomainError("not_found", "task not found", 404)
+            self._authorize(session, actor, "ci.check.record", delivery.project_id)
+            request_payload = {
+                "delivery_id": delivery_id,
+                "actor_id": actor.actor_id,
+                "payload": payload,
+            }
+            scope = f"ci.check:{delivery.project_id}:{actor.actor_id}:{delivery_id}"
+
+            def action():
+                head_sha = _sha40(payload.get("head_sha"), "head_sha")
+                if head_sha != delivery.head_sha:
+                    raise DomainError(
+                        "head_sha_mismatch", "head_sha does not match delivery", 409
+                    )
+                check_name = _validate_check_name(payload.get("check_name"))
+                status = payload.get("status")
+                if status not in {"pending", "passed", "failed"}:
+                    raise DomainError("validation_error", "status is invalid", 422)
+                exit_code = payload.get("exit_code")
+                if exit_code is not None and (
+                    isinstance(exit_code, bool)
+                    or not isinstance(exit_code, int)
+                    or not 0 <= exit_code <= 255
+                ):
+                    raise DomainError("validation_error", "exit_code is invalid", 422)
+                if status == "passed" and exit_code != 0:
+                    raise DomainError(
+                        "validation_error", "passed requires exit_code 0", 422
+                    )
+                if status == "failed" and (exit_code is None or exit_code == 0):
+                    raise DomainError(
+                        "validation_error", "failed requires a non-zero exit_code", 422
+                    )
+                evidence = _sha256_value(
+                    payload.get("evidence_sha256"), "evidence_sha256"
+                )
+                run_ref = _validate_run_ref(payload.get("run_ref"))
+                existing = session.execute(
+                    select(CiCheckResult).where(
+                        CiCheckResult.delivery_id == delivery.id,
+                        CiCheckResult.check_name == check_name,
+                        CiCheckResult.head_sha == head_sha,
+                    )
+                ).scalar_one_or_none()
+                if existing is not None:
+                    if (
+                        existing.status == status
+                        and existing.exit_code == exit_code
+                    ):
+                        return {"ci_check": _ci_check_view(existing)}
+                    if existing.status != "pending":
+                        raise DomainError(
+                            "ci_check_final",
+                            "terminal CI check cannot be changed",
+                            409,
+                        )
+                    result = session.execute(
+                        update(CiCheckResult)
+                        .where(
+                            CiCheckResult.id == existing.id,
+                            CiCheckResult.version == existing.version,
+                            CiCheckResult.status == "pending",
+                        )
+                        .values(
+                            status=status,
+                            exit_code=exit_code,
+                            evidence_sha256=evidence,
+                            run_ref=run_ref,
+                            recorded_by=actor.actor_id,
+                            version=CiCheckResult.version + 1,
+                        )
+                    )
+                    if result.rowcount != 1:
+                        raise DomainError(
+                            "ci_check_conflict",
+                            "CI check changed before this request",
+                            409,
+                        )
+                    session.refresh(existing)
+                    row = existing
+                else:
+                    row = CiCheckResult(
+                        id=new_id("CIC"),
+                        project_id=delivery.project_id,
+                        task_id=delivery.task_id,
+                        delivery_id=delivery.id,
+                        head_sha=head_sha,
+                        check_name=check_name,
+                        status=status,
+                        exit_code=exit_code,
+                        evidence_sha256=evidence,
+                        run_ref=run_ref,
+                        recorded_by=actor.actor_id,
+                        version=1,
+                        created_at=now(),
+                    )
+                    session.add(row)
+                    session.flush()
+                self._audit(
+                    session,
+                    actor_type=actor.actor_type,
+                    actor_id=actor.actor_id,
+                    action="ci.check.recorded",
+                    object_type="ci_check",
+                    object_id=row.id,
+                    project_id=delivery.project_id,
+                    payload={
+                        "delivery_id": delivery.id,
+                        "check_name": row.check_name,
+                        "status": row.status,
+                        "head_sha": row.head_sha,
+                    },
+                )
+                return {"ci_check": _ci_check_view(row)}
+
+            return self._idempotent(
+                session, scope, idempotency_key, request_payload, action
+            )
+
+    def list_ci_checks(self, actor: ActorContext, delivery_id: str) -> dict:
+        with self.database.session() as session:
+            delivery = session.get(GitDelivery, delivery_id)
+            if delivery is None:
+                raise DomainError("not_found", "delivery not found", 404)
+            task = session.get(Task, delivery.task_id)
+            if task is None:
+                raise DomainError("not_found", "task not found", 404)
+            self._authorize(session, actor, "ci.check.read", delivery.project_id)
+            rows = session.execute(
+                select(CiCheckResult)
+                .where(CiCheckResult.delivery_id == delivery.id)
+                .order_by(CiCheckResult.check_name, CiCheckResult.created_at)
+            ).scalars().all()
+            return {
+                "delivery_id": delivery.id,
+                "items": [_ci_check_view(row) for row in rows],
+            }
+
+    def submit_layer_review(
+        self,
+        actor: ActorContext,
+        review_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        project_id = ""
+        task_id = ""
+        attempt_id = ""
+        try:
+            with self.database.session() as session, session.begin():
+                review = session.get(AcceptanceReview, review_id)
+                if review is None:
+                    raise DomainError(
+                        "not_found", "acceptance review not found", 404
+                    )
+                task = session.get(Task, review.task_id)
+                if task is None:
+                    raise DomainError("not_found", "task not found", 404)
+                project_id = task.project_id
+                task_id = task.id
+                attempt_id = review.attempt_id
+                self._authorize(session, actor, "acceptance.layer.review", project_id)
+                request_payload = {
+                    "review_id": review_id,
+                    "actor_id": actor.actor_id,
+                    "payload": payload,
+                }
+                scope = f"acceptance.layer:{project_id}:{actor.actor_id}:{review_id}"
+
+                def action():
+                    layer = payload.get("layer")
+                    if layer == "functional":
+                        raise DomainError(
+                            "layer_reserved",
+                            "functional layer is derived from acceptance reviews",
+                            409,
+                        )
+                    if layer not in REVIEW_LAYERS:
+                        raise DomainError("validation_error", "layer is invalid", 422)
+                    if review.verdict != "passed":
+                        raise DomainError(
+                            "functional_not_passed",
+                            "functional review is not passed",
+                            409,
+                        )
+                    revision = session.get(TaskRevision, review.revision_id)
+                    if (
+                        revision is None
+                        or review.revision_no != task.current_revision_no
+                        or revision.id != task.current_revision_id
+                    ):
+                        raise DomainError(
+                            "stale_layer_review",
+                            "review revision is not current",
+                            409,
+                        )
+                    delivery = latest_delivery_for_revision(
+                        session, task.id, revision.id
+                    )
+                    if delivery is None or delivery.head_sha != review.head_sha:
+                        raise DomainError(
+                            "stale_layer_review",
+                            "review head is not the latest delivery",
+                            409,
+                        )
+                    head_sha = _sha40(payload.get("head_sha"), "head_sha")
+                    if head_sha != review.head_sha:
+                        raise DomainError(
+                            "head_sha_mismatch",
+                            "head_sha does not match the current delivery",
+                            409,
+                        )
+                    evidence = _sha256_value(
+                        payload.get("evidence_sha256"), "evidence_sha256"
+                    )
+                    verdict = payload.get("verdict")
+                    if verdict not in {"passed", "failed"}:
+                        raise DomainError(
+                            "validation_error", "verdict is invalid", 422
+                        )
+                    failure_reason = payload.get("failure_reason", "")
+                    if verdict == "passed" and failure_reason:
+                        raise DomainError(
+                            "validation_error",
+                            "passed requires an empty failure_reason",
+                            422,
+                        )
+                    if verdict == "failed" and (
+                        not isinstance(failure_reason, str)
+                        or not failure_reason.strip()
+                    ):
+                        raise DomainError(
+                            "validation_error",
+                            "failed requires failure_reason",
+                            422,
+                        )
+                    attempt = session.get(ExecutionAttempt, review.attempt_id)
+                    if attempt is None:
+                        raise DomainError(
+                            "invalid_state", "review attempt is missing", 409
+                        )
+                    submitted_by = delivery_submitter_for_review(
+                        session, task.id, revision.id, review.head_sha
+                    )
+                    from . import xingbu
+
+                    try:
+                        xingbu._assert_isolation(
+                            self,
+                            session,
+                            actor,
+                            task,
+                            revision,
+                            attempt,
+                            delivery_submitter=submitted_by,
+                        )
+                    except xingbu._SelfAcceptance as exc:
+                        raise _LayerSelfAcceptance(exc.matched_field) from exc
+                    existing_rows = session.execute(
+                        select(ReviewLayerResult).where(
+                            ReviewLayerResult.review_id == review.id
+                        )
+                    ).scalars().all()
+                    if any(
+                        row.reviewer_actor_id == actor.actor_id
+                        and row.layer != layer
+                        for row in existing_rows
+                    ):
+                        raise DomainError(
+                            "layer_reviewer_conflict",
+                            "different layers require different reviewers",
+                            403,
+                        )
+                    current = next(
+                        (
+                            row
+                            for row in existing_rows
+                            if row.layer == layer
+                            and row.reviewer_actor_id == actor.actor_id
+                        ),
+                        None,
+                    )
+                    if current is not None:
+                        if current.verdict == verdict and current.head_sha == head_sha:
+                            return {"layer_result": _layer_view(current)}
+                        raise DomainError(
+                            "duplicate_layer_review",
+                            "layer review already exists",
+                            409,
+                        )
+                    row = ReviewLayerResult(
+                        id=new_id("LYR"),
+                        project_id=project_id,
+                        task_id=task_id,
+                        revision_id=review.revision_id,
+                        revision_no=review.revision_no,
+                        review_id=review.id,
+                        layer=layer,
+                        verdict=verdict,
+                        head_sha=head_sha,
+                        reviewer_actor_id=actor.actor_id,
+                        evidence_sha256=evidence,
+                        failure_reason=failure_reason,
+                        created_at=now(),
+                    )
+                    session.add(row)
+                    session.flush()
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="acceptance.layer.reviewed",
+                        object_type="review_layer_result",
+                        object_id=row.id,
+                        project_id=project_id,
+                        payload={
+                            "review_id": review.id,
+                            "layer": row.layer,
+                            "verdict": row.verdict,
+                            "head_sha": row.head_sha,
+                        },
+                    )
+                    return {"layer_result": _layer_view(row)}
+
+                return self._idempotent(
+                    session, scope, idempotency_key, request_payload, action
+                )
+        except _LayerSelfAcceptance as exc:
+            with self.database.session() as session, session.begin():
+                self._audit(
+                    session,
+                    actor_type=actor.actor_type,
+                    actor_id=actor.actor_id,
+                    action="acceptance.self_review_rejected",
+                    object_type="acceptance_review",
+                    object_id=review_id,
+                    project_id=project_id or None,
+                    payload={
+                        "review_id": review_id,
+                        "attempt_id": attempt_id,
+                        "matched_field": exc.args[0] if exc.args else "",
+                    },
+                )
+            raise DomainError(
+                "self_acceptance_forbidden", "reviewer must be independent", 403
+            )
+
+    def list_layer_reviews(self, actor: ActorContext, review_id: str) -> dict:
+        with self.database.session() as session:
+            review = session.get(AcceptanceReview, review_id)
+            if review is None:
+                raise DomainError("not_found", "acceptance review not found", 404)
+            task = session.get(Task, review.task_id)
+            if task is None:
+                raise DomainError("not_found", "task not found", 404)
+            self._authorize(session, actor, "acceptance.read", task.project_id)
+            rows = session.execute(
+                select(ReviewLayerResult)
+                .where(ReviewLayerResult.review_id == review.id)
+                .order_by(ReviewLayerResult.created_at)
+            ).scalars().all()
+            return {
+                "review_id": review.id,
+                "items": [_layer_view(row) for row in rows],
+            }
+
+    def create_m3_approval(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        with self.database.session() as session, session.begin():
+            task = self._require(session, Task, task_id, "task")
+            self._authorize(session, actor, "merge.approval.m3", task.project_id)
+            project_id = task.project_id
+            request_payload = {
+                "task_id": task_id,
+                "actor_id": actor.actor_id,
+                "payload": payload,
+            }
+            scope = f"merge.approval:{project_id}:{actor.actor_id}:{task_id}"
+
+            def action():
+                expected = payload.get("expected_revision_no")
+                if (
+                    expected != task.current_revision_no
+                    or not task.current_revision_id
+                ):
+                    raise DomainError(
+                        "stale_m3_approval", "revision is not current", 409
+                    )
+                delivery = session.get(GitDelivery, payload.get("delivery_id"))
+                if delivery is None or delivery.task_id != task_id:
+                    raise DomainError("not_found", "delivery not found", 404)
+                if delivery.revision_id != task.current_revision_id:
+                    raise DomainError(
+                        "stale_m3_approval",
+                        "delivery revision is not current",
+                        409,
+                    )
+                head_sha = _sha40(payload.get("head_sha"), "head_sha")
+                if head_sha != delivery.head_sha:
+                    raise DomainError(
+                        "stale_m3_approval",
+                        "head_sha does not match the delivery",
+                        409,
+                    )
+                approval_ref = payload.get("approval_ref")
+                if not isinstance(approval_ref, str) or not approval_ref.strip():
+                    raise DomainError(
+                        "validation_error", "approval_ref is required", 422
+                    )
+                approval_ref = approval_ref.strip()
+                if len(approval_ref) > 500:
+                    raise DomainError(
+                        "validation_error", "approval_ref is too long", 422
+                    )
+                existing = session.execute(
+                    select(MergeApproval).where(
+                        MergeApproval.task_id == task_id,
+                        MergeApproval.delivery_id == delivery.id,
+                        MergeApproval.head_sha == head_sha,
+                        MergeApproval.revision_no == task.current_revision_no,
+                    )
+                ).scalar_one_or_none()
+                if existing is not None:
+                    raise DomainError(
+                        "duplicate_m3_approval",
+                        "M3 approval already exists",
+                        409,
+                    )
+                row = MergeApproval(
+                    id=new_id("M3A"),
+                    project_id=project_id,
+                    task_id=task_id,
+                    delivery_id=delivery.id,
+                    head_sha=head_sha,
+                    revision_no=task.current_revision_no,
+                    approved_by=actor.actor_id,
+                    approval_ref=approval_ref,
+                    created_at=now(),
+                )
+                session.add(row)
+                session.flush()
+                self._audit(
+                    session,
+                    actor_type=actor.actor_type,
+                    actor_id=actor.actor_id,
+                    action="merge.approval.recorded",
+                    object_type="merge_approval",
+                    object_id=row.id,
+                    project_id=project_id,
+                    payload={
+                        "delivery_id": row.delivery_id,
+                        "head_sha": row.head_sha,
+                        "revision_no": row.revision_no,
+                    },
+                )
+                return {"approval": _m3_view(row)}
+
+            return self._idempotent(
+                session, scope, idempotency_key, request_payload, action
+            )
+
+    def list_m3_approvals(self, actor: ActorContext, task_id: str) -> dict:
+        with self.database.session() as session:
+            task = self._require(session, Task, task_id, "task")
+            self._authorize(session, actor, "merge.gate.check", task.project_id)
+            rows = session.execute(
+                select(MergeApproval)
+                .where(MergeApproval.task_id == task_id)
+                .order_by(MergeApproval.created_at)
+            ).scalars().all()
+            return {"items": [_m3_view(row) for row in rows]}
 
     def health(self) -> dict:
         state = self.database.schema_state()

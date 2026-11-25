@@ -44,8 +44,13 @@ from .schemas import (
 )
 from .schemas import (
     CabinetReportCreate,
+    CiCheckRecord,
     GitDeliveryCreate,
+    LayerReviewCreate,
+    M3ApprovalCreate,
     MergeRecordCreate,
+    ModuleRuleCreate,
+    ModuleRuleUpdate,
 )
 from .service import ActorContext, DomainError, LedgerService
 from .intent import submit_intent as submit_intent_service
@@ -1022,6 +1027,122 @@ def get_cabinet_report(
     service: LedgerService = Depends(get_service),
 ):
     return service.get_report(actor, report_id)
+
+
+@router.post("/projects/{project_id}/module-rules")
+def create_module_rule(
+    project_id: str,
+    body: ModuleRuleCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_module_rule(
+        actor, project_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/projects/{project_id}/module-rules")
+def list_module_rules(
+    project_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_module_rules(actor, project_id)
+
+
+@router.patch("/module-rules/{rule_id}")
+def update_module_rule(
+    rule_id: str,
+    body: ModuleRuleUpdate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.update_module_rule(
+        actor,
+        rule_id,
+        payload=body.model_dump(exclude_unset=True),
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.delete("/module-rules/{rule_id}")
+def delete_module_rule(
+    rule_id: str,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.delete_module_rule(
+        actor, rule_id, idempotency_key=idempotency_key
+    )
+
+
+@router.post("/git-deliveries/{delivery_id}/ci-checks")
+def record_ci_check(
+    delivery_id: str,
+    body: CiCheckRecord,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.record_ci_check(
+        actor, delivery_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/git-deliveries/{delivery_id}/ci-checks")
+def list_ci_checks(
+    delivery_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_ci_checks(actor, delivery_id)
+
+
+@router.post("/acceptance-reviews/{review_id}/layers")
+def submit_layer_review(
+    review_id: str,
+    body: LayerReviewCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.submit_layer_review(
+        actor, review_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/acceptance-reviews/{review_id}/layers")
+def list_layer_reviews(
+    review_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_layer_reviews(actor, review_id)
+
+
+@router.post("/tasks/{task_id}/m3-approvals")
+def create_m3_approval(
+    task_id: str,
+    body: M3ApprovalCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_m3_approval(
+        actor, task_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/tasks/{task_id}/m3-approvals")
+def list_m3_approvals(
+    task_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_m3_approvals(actor, task_id)
 
 
 def create_app(db_url: str | None = None) -> FastAPI:

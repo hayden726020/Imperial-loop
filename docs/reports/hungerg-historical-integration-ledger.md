@@ -7,7 +7,7 @@
 | 日期 | 2026-11-25 |
 | 授权 | 所有者《Hungerg 独立工程集成与合并专项指令 V2.0》 |
 | 范围 | 仅集成已批准的 ST3-S1 至 ST7-S1 历史工程；不含 ST8 新功能 |
-| 主线基线 | `91b69e3d30ca5d8df83494fc8b1e9ebe8f8528c5` |
+| 主线基线 | `b444da828d35044b4defb58f93d21980729f557a`（Batch-2 合并后） |
 | 审查状态 | 本轮所有合并均为 `pending_independent_review` |
 | 证据规则 | 未实际执行标 `[待验证]`；本地执行标 `[实测]`；历史记录标 `[文档依据·未实测]` |
 
@@ -17,8 +17,8 @@
 
 | 批次 | 范围 | 来源尾提交 | 迁移 | 集成分支 | 当前状态 |
 |---|---|---|---|---|---|
-| Batch-2 | ST3-S1 → S2 → S3 | `1560f2aef88af019e2fd3a4a93565270d7561374` | 007、008 | `feat/hungerg-batch2-stage3-integration` | PR #21；CI Run `45643349002` 全绿；待合并 |
-| Batch-3 | ST4-S1 → S2 | `013dc60d7d1875814633405d2eacaf1e50ffe38f` | 009 | 待创建 | 未开始 |
+| Batch-2 | ST3-S1 → S2 → S3 | `1560f2aef88af019e2fd3a4a93565270d7561374` | 007、008 | `feat/hungerg-batch2-stage3-integration` | PR #21 已合并；Merge `b444da8`；合并后回归通过 |
+| Batch-3 | ST4-S1 → S2 | `013dc60d7d1875814633405d2eacaf1e50ffe38f` | 009 | `feat/hungerg-batch3-stage4-integration` | PR #22；CI `45653495684` 三 Job 全绿；标准合并待执行 |
 | Batch-4 | ST5-S1 → S2 | `c808b46622d48f5677aec5033b98d715838fd4bf` | 010、011 | 待创建 | 未开始 |
 | Batch-5 | ST6-S1 | `b03bc7066ca9f89e50913aa603f70af0e37ce837` | 012 | 待创建 | 未开始 |
 | Batch-6 | ST7-S1 | `0a1b1995921059ebee57a9852abde9045f680f16` | 013 | 待创建 | 未开始 |
@@ -35,10 +35,12 @@
 | ST3-S2 | `3fd48ed458a66aa1180cece0973216ef7ab765df` |
 | ST3-S3 | `1560f2aef88af019e2fd3a4a93565270d7561374` |
 | 历史整批合并 | `b0ec99b`（本地，父主线 `91b69e3`，父来源 `1560f2a`） |
-| 兼容性修复 | `dcb5c6e`（本地，ready 领取后掉线自动重入队） |
-| PR | [#21](https://github.com/hayden726020/Imperial-loop/pull/21) |
-| CI Run | [`45643349002`](https://github.com/hayden726020/Imperial-loop/actions/runs/45643349002)，head `8936853`，三 Job 全绿 `[实测]` |
-| 主线 Merge Commit | 未合并 |
+| 兼容性修复 | `dcb5c6e`（ready 领取后掉线自动重入队） |
+| 台账提交 | `8936853`、`04a4309` |
+| PR | [#21](https://github.com/hayden726020/Imperial-loop/pull/21)，已合并 |
+| PR CI Run | [`45643349002`](https://github.com/hayden726020/Imperial-loop/actions/runs/45643349002)（head `8936853`）与 [`45643908411`](https://github.com/hayden726020/Imperial-loop/actions/runs/45643908411)（最终 head `04a4309`），均三 Job 全绿 `[实测]` |
+| 主线 Merge Commit | `b444da828d35044b4defb58f93d21980729f557a` |
+| 合并后主线 CI | [`45646397381`](https://github.com/hayden726020/Imperial-loop/actions/runs/45646397381)，head `b444da8`，成功 `[实测]` |
 
 ### 2.2 本地验证 `[实测]`
 
@@ -50,7 +52,7 @@
 | `python -B -m unittest discover -s tests -q` | 25 tests，OK |
 | CI 等价 Ruff 命令 | All checks passed |
 | `python -B -m pytest -p no:cacheprovider tests/stage3_worker_fencing tests/stage3_worker_daemon tests/stage3_worker_pool_queue tests/stage1_worker/test_worker_daemon_unit.py -q --tb=short` | 62 passed |
-| `NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost python -B -m pytest -p no:cacheprovider tests/stage1 tests/stage1_worker tests/stage2 tests/stage2_admission tests/stage2_cabinet tests/stage2_mvp_e2e tests/stage2_xingbu tests/stage3_worker_fencing tests/stage3_worker_daemon tests/stage3_worker_pool_queue -q --tb=short` | 208 passed，129.01s |
+| `NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost python -B -m pytest -p no:cacheprovider tests/stage1 tests/stage1_worker tests/stage2 tests/stage2_admission tests/stage2_cabinet tests/stage2_mvp_e2e tests/stage2_xingbu tests/stage3_worker_fencing tests/stage3_worker_daemon tests/stage3_worker_pool_queue -q --tb=short` | 合并前 208 passed，129.01s；合并后主线 208 passed，266.34s |
 
 本机默认 `NO_PROXY` 含 httpx 无法解析的 IPv6 通配 Pattern，曾导致 27 项 Worker HTTP fixture 在建客户端时失败。仅在测试进程中设置回环直连后，真实 HTTP 测试通过；未修改仓库代码或扩大跳过条件。
 
@@ -61,7 +63,40 @@
 - `[待验证]` 主动 `release_lease`/`abandon` 与已领取队列项的自动恢复关系未纳入本轮回归；需独立复审确认契约。
 - `[待验证]` SQLite 迁移执行原子性与跨物理机断电恢复仍属既有基础设施风险，不能由本机测试推定通过。
 
-## 3. 集中独立复审队列
+## 3. Batch-3 阶段 4 收口记录
+
+### 3.1 来源与提交
+
+| 项目 | SHA / 结果 |
+|---|---|
+| ST4-S1 | `3ac7f178ea6747745a13d9332b27081cca722cae` |
+| ST4-S2 | `013dc60d7d1875814633405d2eacaf1e50ffe38f` |
+| 历史整批合并 | `147cca5`（父主线 `5698084`，父来源 `013dc60`） |
+| PR | [#22](https://github.com/hayden726020/Imperial-loop/pull/22)；head `ddc81ac`；`pending_independent_review` |
+| CI Run | [`45653495684`](https://github.com/hayden726020/Imperial-loop/actions/runs/45653495684)，head `ddc81ac`；`static-gate`、`control-plane-tests`、`gui-regression` 全绿 `[实测]` |
+| 主线 Merge Commit | 未合并 |
+
+### 3.2 本地验证 `[实测]`
+
+| 命令 | 结果 |
+|---|---|
+| `git merge-tree --write-tree origin/main 013dc60` | 无冲突，tree `8bbb9dc6e65cdc3216d5ec1a1d4ebcc30cd0d9ab` |
+| `git diff --cached --check` | exit 0 |
+| `python -B scripts/verify_stage0.py` | PASS；扫描 143 份文本 |
+| `python -B scripts/stage1_checks.py` | TEST-01～09 全部 PASS |
+| `python -B -m unittest discover -s tests -q` | 25 tests，OK |
+| CI 等价 Ruff 命令 | All checks passed |
+| `NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost python -B -m pytest -p no:cacheprovider tests/stage1 tests/stage1_worker tests/stage2 tests/stage2_admission tests/stage2_cabinet tests/stage2_mvp_e2e tests/stage2_xingbu tests/stage3_worker_fencing tests/stage3_worker_daemon tests/stage3_worker_pool_queue tests/stage4_multimodule_ci tests/stage4_multimodule_e2e -q --tb=short` | 245 passed，421.55s |
+
+### 3.3 当前风险
+
+- `[待验证]` 本地 Git/Worktree 适配器与 M1–M3 门禁的独立复审尚未进行；本机 E2E 不等于真实 GitHub 分支保护或跨物理机验收。
+- `[待验证]` 既有 `task_transition` 路径与受控合并门禁的优先级需独立复审确认，不能由绿色测试推定不存在绕过路径。
+- `[实测]` 只读静态审计确认 `evaluate_multimodule_requirements` 对无快照历史交付按空快照放行；ST4-S1 子 PRD 明确这是零破坏兼容策略，因此本轮不改变其业务语义，但保留给集中独立复审。
+- `[实测]` `record_ci_check` 接受具备权限的请求方上报结果，未内置外部 CI 平台签名验证；`module.rule.manage` 包含 DEVELOPER。两项均为来源实现现状，不等于真实 GitHub 保护已验证，须在集中复审中确认威胁模型。
+- `[需开发]` 009 前已有交付在新增匹配规则后不会被追溯冻结；需补充“缺 CI/层/审批不得静默放行，或明确接受 legacy fail-open”的契约回归。
+
+## 4. 集中独立复审队列
 
 | 队列项 | 必审重点 | 状态 |
 |---|---|---|
@@ -74,9 +109,23 @@
 | Batch-5 | 组织权限、账号池审批、额度软硬熔断、审计隔离 | `pending_independent_review` |
 | Batch-6 | 知识/Skill 状态机、引用与版本、凭据过滤、激活/吊销 | `pending_independent_review` |
 
+### 4.1 只读风险审计与批次处置
+
+`[实测]` 2026-11-25 对指定历史提交完成只读扫描：未编辑、提交或推送，未检查 ST8 工作树，未读取或输出凭据。新增行秘密模式扫描 0 命中，但不等同完整凭据审计；未发现 `shell=True`、提权、关闭审计、删除测试或新增 skip/xfail。
+
+| 批次 | 已核对发现 | 本轮处置 |
+|---|---|---|
+| Batch-3 | 历史交付无快照时 fail-open；CI 结果由请求方上报；DEVELOPER 可管理模块规则；009 未回填历史快照 | 前两项与子 PRD/接口现状一致，记录为待独立复审，不擅自改变权限或兼容语义 |
+| Batch-4 | `verify_build` 未持久化 `signature_ref`；`revoke_build` 忽略撤销原因；当前 active build 被撤销后 active 指针未迁移 | `[需开发]` 在 Batch-4 集成时补最小回归并修复 active 指针/撤销证据一致性，不扩大发布策略 |
+| Batch-5 | `evaluate_dispatch` 只读、不预留额度；并发评估可同时 `allowed=true`；usage 的 policy/roster/部门/日期校验较弱 | 评估契约本身不是派单硬门禁，暂不改变额度语义；补充并发与 usage 校验回归，并列入集中复审 |
+| Batch-6 | Skill 引用只校验头表 active 与历史版本存在，未校验被引用版本自身曾 approved/active | `[需开发]` 在 Batch-6 集成时补版本级候选隔离回归并修复 |
+| 共享迁移 | 009–013 连续且为新增 DDL，未见 DROP/TRUNCATE；既有 `db.py` 使用 `executescript`，SQLite 中途失败可能部分建表 | `[待验证]` 保留既有迁移执行原子性风险；逐批核对数量、顺序、`schema_version` 和全新库升级 |
+
 历史文档中的 Grok 工程复核只作为来源记录，不替代本轮合并结果与兼容性修复的独立复审，更不替代产品刑部验收。
 
-## 4. 恢复入口
+`[实测]` 来源工作树基线回归：ST5 `33 passed in 29.65s`、ST6 `32 passed in 33.62s`、ST7 `31 passed in 34.50s`；该结果仅覆盖各来源切片自身测试，不代表合入最新主线后的回归。
+
+## 5. 恢复入口
 
 1. 从最新 `origin/main` 对账；若主线已变化，先停止并重新判断冲突。
 2. 按批次总览创建新的隔离工作树，保留 ST8 工作树与主工作区未跟踪文件。

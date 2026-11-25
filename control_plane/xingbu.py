@@ -25,9 +25,15 @@ from .service import (
     DomainError,
     SUPREME,
     _task,
+    delivery_submitter_for_review,
+    evaluate_multimodule_requirements,
+    latest_delivery_for_revision,
+    m3_approval_reasons,
+    module_gate_reasons,
     new_id,
     now,
     payload_hash,
+    record_functional_layer,
 )
 
 MAX_REWORK_ROUNDS = 3
@@ -74,6 +80,12 @@ REASON_MESSAGES = {
     "latest_review_not_passed": "latest xingbu acceptance review is not passed",
     "sha_mismatch": "base_sha or head_sha does not match latest passed review",
     "self_acceptance_violation": "reviewer identity conflicts with developer-side identity",
+    "module_ci_missing": "required module CI check has no passing record for this delivery",
+    "module_ci_failed": "required module CI check failed for this delivery",
+    "review_layer_missing": "required review layer has not passed for the current review",
+    "review_layer_failed": "required review layer failed for the current review",
+    "m3_approval_missing": "effective M3 merge requires a supreme governor approval",
+    "m3_approval_stale": "M3 approval is bound to a stale delivery or head",
 }
 
 
@@ -305,6 +317,8 @@ def _assert_isolation(
     task: Task,
     revision: TaskRevision,
     attempt: ExecutionAttempt,
+    *,
+    delivery_submitter: str | None = None,
 ) -> None:
     if not attempt.agent_id or not revision.created_by:
         raise DomainError("invalid_state", "attempt or revision has no developer identity", 409)
@@ -323,6 +337,7 @@ def _assert_isolation(
         ("task.owner_actor_id", task.owner_actor_id),
         ("task.created_by", task.created_by),
         ("worker.owner_actor_id", worker.owner_actor_id),
+        ("delivery.submitted_by", delivery_submitter),
     ]
     for field, value in candidates:
         if value and value == actor.actor_id:
@@ -582,7 +597,18 @@ def _write_review_in_session(
 
     prior_failures = _count_failures(session, task_id)
 
-    _assert_isolation(service, session, actor, task, revision, attempt)
+    submitted_by = delivery_submitter_for_review(
+        session, task_id, revision.id, payload.get("head_sha")
+    )
+    _assert_isolation(
+        service,
+        session,
+        actor,
+        task,
+        revision,
+        attempt,
+        delivery_submitter=submitted_by,
+    )
 
     if prior_failures >= MAX_REWORK_ROUNDS:
         raise _BudgetExhausted()
@@ -637,6 +663,7 @@ def _write_review_in_session(
     )
     session.add(review)
     session.flush()
+    record_functional_layer(session, review)
 
     result = session.execute(
         update(Task)
@@ -871,6 +898,23 @@ def check_merge_gate(
             base_sha=base_sha,
             head_sha=head_sha,
         )
+        if task.current_revision_id:
+            delivery = latest_delivery_for_revision(
+                session, task.id, task.current_revision_id, head_sha=head_sha
+            )
+            if delivery is not None and latest is not None:
+                requirements = evaluate_multimodule_requirements(session, delivery)
+                reasons.extend(module_gate_reasons(session, delivery, latest.id))
+                if (
+                    requirements["min_merge_tier"] == "M3"
+                    and requirements["matched_modules"]
+                ):
+                    reasons.extend(
+                        m3_approval_reasons(
+                            session, delivery, task.current_revision_no
+                        )
+                    )
+        reasons = list(dict.fromkeys(reasons))
         allowed = not reasons
         checked_at = now()
         service._audit(
