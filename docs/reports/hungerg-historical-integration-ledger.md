@@ -7,7 +7,7 @@
 | 日期 | 2026-11-25 |
 | 授权 | 所有者《Hungerg 独立工程集成与合并专项指令 V2.0》 |
 | 范围 | 仅集成已批准的 ST3-S1 至 ST7-S1 历史工程；不含 ST8 新功能 |
-| 主线基线 | `fad00abb1c55ab8820e8b8227cc251476c102ce4`（Batch-3 合并后，Batch-4 起点） |
+| 主线基线 | `96bf19421b07dc343b53eb8d35dee32d45fc2921`（Batch-4 合并后，Batch-5 起点） |
 | 审查状态 | 本轮所有合并均为 `pending_independent_review` |
 | 证据规则 | 未实际执行标 `[待验证]`；本地执行标 `[实测]`；历史记录标 `[文档依据·未实测]` |
 
@@ -19,8 +19,8 @@
 |---|---|---|---|---|---|
 | Batch-2 | ST3-S1 → S2 → S3 | `1560f2aef88af019e2fd3a4a93565270d7561374` | 007、008 | `feat/hungerg-batch2-stage3-integration` | PR #21 已合并；Merge `b444da8`；合并后回归通过 |
 | Batch-3 | ST4-S1 → S2 | `013dc60d7d1875814633405d2eacaf1e50ffe38f` | 009 | `feat/hungerg-batch3-stage4-integration` | PR #22 已合并；Merge `fad00ab`；合并后回归通过 |
-| Batch-4 | ST5-S1 → S2 | `c808b46622d48f5677aec5033b98d715838fd4bf` | 010、011 | `feat/hungerg-batch4-stage5-integration` | 历史链已集成；发布撤销最小修复与 35 项阶段测试通过；PR/CI/合并待执行 |
-| Batch-5 | ST6-S1 | `b03bc7066ca9f89e50913aa603f70af0e37ce837` | 012 | 待创建 | 未开始 |
+| Batch-4 | ST5-S1 → S2 | `c808b46622d48f5677aec5033b98d715838fd4bf` | 010、011 | `feat/hungerg-batch4-stage5-integration` | PR #23 已合并；Merge `96bf194`；合并后回归通过 |
+| Batch-5 | ST6-S1 | `b03bc7066ca9f89e50913aa603f70af0e37ce837` | 012 | `feat/hungerg-batch5-stage6-integration` | 工作树已创建；历史链待集成 |
 | Batch-6 | ST7-S1 | `0a1b1995921059ebee57a9852abde9045f680f16` | 013 | 待创建 | 未开始 |
 
 各来源尾提交均线性包含本批次此前切片；后续批次必须从当时最新 `origin/main` 新建独立工作树，按整批 `--no-ff` 合并，不改写来源历史。
@@ -108,7 +108,11 @@
 | ST5-S2 | `c808b46622d48f5677aec5033b98d715838fd4bf` |
 | 历史整批合并 | `9ac420f`（父主线 `fad00ab`，父来源 `c808b46`） |
 | 集成修复 | `c946dd4`（签名引用、撤销原因审计、active 指针清理） |
-| PR / CI / 主线 Merge Commit | 待执行；`pending_independent_review` |
+| 台账提交 | `48d1b1b`、`b044545` |
+| PR | [#23](https://github.com/hayden726020/Imperial-loop/pull/23)，已合并；最终 head `b044545`；`pending_independent_review` |
+| PR CI Run | [`45662266033`](https://github.com/hayden726020/Imperial-loop/actions/runs/45662266033)，head `b044545`，三 Job 全绿 `[实测]` |
+| 主线 Merge Commit | `96bf19421b07dc343b53eb8d35dee32d45fc2921`（2026-11-25T17:16:28Z） |
+| 合并后主线 CI | [`45663002185`](https://github.com/hayden726020/Imperial-loop/actions/runs/45663002185)，head `96bf194`，三 Job 全绿 `[实测]` |
 
 ### 4.2 本地验证 `[实测]`
 
@@ -123,7 +127,12 @@
 | `python -B -m unittest discover -s tests -q` | 25 tests，OK |
 | `python -B -m ruff check --no-cache control_plane/release.py tests/stage5_release_rollback/test_release_rollback.py` | All checks passed |
 | CI 等价 Ruff 命令 | All checks passed |
-| `NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost python -B -m pytest -p no:cacheprovider tests/stage1 tests/stage1_worker tests/stage2 tests/stage2_admission tests/stage2_cabinet tests/stage2_mvp_e2e tests/stage2_xingbu tests/stage3_worker_fencing tests/stage3_worker_daemon tests/stage3_worker_pool_queue tests/stage4_multimodule_ci tests/stage4_multimodule_e2e tests/stage5_bug_lifecycle tests/stage5_release_rollback -q --tb=short` | 280 passed，489.22s |
+| `NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost python -B -m pytest -p no:cacheprovider tests/stage1 tests/stage1_worker tests/stage2 tests/stage2_admission tests/stage2_cabinet tests/stage2_mvp_e2e tests/stage2_xingbu tests/stage3_worker_fencing tests/stage3_worker_daemon tests/stage3_worker_pool_queue tests/stage4_multimodule_ci tests/stage4_multimodule_e2e tests/stage5_bug_lifecycle tests/stage5_release_rollback -q --tb=short` | 合并前 280 passed，489.22s；合并后主线 280 passed，492.18s |
+| `python -B scripts/verify_stage0.py` | 合并后主线 PASS；扫描 157 份文本，批准 DOCX 哈希未变 |
+| `python -B scripts/stage1_checks.py` | 合并后主线 TEST-01～09 全部 PASS |
+| `python -B -m unittest discover -s tests -q` | 合并后主线 25 tests，OK，17.340s |
+| CI 等价 Ruff 命令 | 合并后主线 All checks passed |
+| 全新临时 SQLite 连续迁移检查 | 001–011 升级后 `{'migrations': 11, 'schema_version': '011_release_rollback_ledger'}`；重复执行结果一致，幂等通过 |
 
 ### 4.3 集成修复与残留风险
 
