@@ -1,4 +1,7 @@
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
+from threading import Barrier
 
 import pytest
 from sqlalchemy import update
@@ -388,6 +391,118 @@ def test_org14_evaluate_is_read_only(client, db_url):
         "SELECT COUNT(*) FROM audit_events WHERE action = 'governance.evaluated'",
     )[0][0]
     assert audited >= 1
+
+
+def test_org14b_concurrent_evaluations_do_not_reserve_quota(client, db_url):
+    team, _department, roster_id, entry_id, _policy_id = g.setup_governed(
+        client, "org14b", daily_limit_units=1, monthly_limit_units=1
+    )
+    barrier = Barrier(2)
+    before_usage = g.query(db_url, "SELECT COUNT(*) FROM quota_usage_ledger")[0][0]
+    before_audit = g.query(
+        db_url, "SELECT COUNT(*) FROM audit_events WHERE action = 'governance.evaluated'"
+    )[0][0]
+
+    def evaluate_once():
+        barrier.wait(timeout=10)
+        return g.evaluate(
+            client,
+            team,
+            {
+                "department_key": "personnel",
+                "agent_roster_id": roster_id,
+                "account_entry_id": entry_id,
+                "model_tier": "D1",
+                "estimated_units": 1,
+            },
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = [pool.submit(evaluate_once) for _ in range(2)]
+        results = [future.result(timeout=30) for future in responses]
+
+    for result in results:
+        assert result.status_code == 200, result.text
+        assert result.json()["allowed"] is True
+        assert result.json()["daily_used_units"] == 0
+        assert result.json()["daily_remaining_units"] == 1
+        assert result.json()["monthly_used_units"] == 0
+        assert result.json()["monthly_remaining_units"] == 1
+    assert g.query(db_url, "SELECT COUNT(*) FROM quota_usage_ledger")[0][0] == before_usage
+    after_audit = g.query(
+        db_url, "SELECT COUNT(*) FROM audit_events WHERE action = 'governance.evaluated'"
+    )[0][0]
+    assert after_audit == before_audit + 2
+
+
+def test_org14c_usage_rejects_invalid_calendar_and_future_dates(client, db_url):
+    team, _department, _roster_id, _entry_id, policy_id = g.setup_governed(
+        client, "org14c"
+    )
+    before = g.query(db_url, "SELECT COUNT(*) FROM quota_usage_ledger")[0][0]
+    future = (date.fromisoformat(g.today()) + timedelta(days=1)).isoformat()
+    for index, usage_date in enumerate(("2026-02-30", future)):
+        result = g.record_usage(
+            client,
+            team,
+            f"org14c-invalid-{index}",
+            policy_id=policy_id,
+            units=1,
+            department_key="personnel",
+            usage_date=usage_date,
+        )
+        assert result.status_code == 422, result.text
+        assert result.json()["error"]["code"] == "validation_error"
+    assert g.query(db_url, "SELECT COUNT(*) FROM quota_usage_ledger")[0][0] == before
+
+
+def test_org14d_usage_rejects_cross_project_roster_and_account(client, db_url):
+    team, _department, _roster_id, _entry_id, policy_id = g.setup_governed(
+        client, "org14d"
+    )
+    other_team = dict(team)
+    other_team["project"] = team["other_project"]
+    other_department = g.create_department(
+        client, other_team, "org14d-other-dept", department_key="revenue"
+    ).json()["department"]
+    other_roster = g.register_roster(
+        client,
+        other_team,
+        "org14d-other-roster",
+        department_id=other_department["department_id"],
+    ).json()["roster"]
+    other_account = g.create_account(
+        client,
+        other_team,
+        "org14d-other-account",
+        account_key="acct-org14d-other",
+        token=team["governor_token"],
+    ).json()["account"]
+    before = g.query(db_url, "SELECT COUNT(*) FROM quota_usage_ledger")[0][0]
+
+    roster_result = g.record_usage(
+        client,
+        team,
+        "org14d-cross-roster",
+        policy_id=policy_id,
+        units=1,
+        department_key="personnel",
+        agent_roster_id=other_roster["roster_id"],
+    )
+    assert roster_result.status_code == 404, roster_result.text
+    assert roster_result.json()["error"]["code"] == "not_found"
+    account_result = g.record_usage(
+        client,
+        team,
+        "org14d-cross-account",
+        policy_id=policy_id,
+        units=1,
+        department_key="personnel",
+        account_entry_id=other_account["entry_id"],
+    )
+    assert account_result.status_code == 404, account_result.text
+    assert account_result.json()["error"]["code"] == "not_found"
+    assert g.query(db_url, "SELECT COUNT(*) FROM quota_usage_ledger")[0][0] == before
 
 
 def test_org15_lowered_cap_is_warning_only(client):

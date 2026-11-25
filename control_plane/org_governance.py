@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 
 from sqlalchemy import func, select, update
 
@@ -1236,6 +1237,20 @@ def record_quota_usage(
         request = {"project_id": project_id, "actor_id": actor.actor_id, "payload": payload}
 
         def action():
+            try:
+                usage_date = date.fromisoformat(payload["usage_date"])
+            except ValueError as exc:
+                raise DomainError(
+                    "validation_error",
+                    "usage_date must be a valid calendar date",
+                    422,
+                ) from exc
+            if usage_date > date.fromisoformat(now()[:10]):
+                raise DomainError(
+                    "validation_error",
+                    "usage_date cannot be in the future",
+                    422,
+                )
             policy = session.get(QuotaPolicy, payload["policy_id"])
             if policy is None or policy.project_id != project_id:
                 raise DomainError("not_found", "quota policy not found", 404)
@@ -1260,7 +1275,7 @@ def record_quota_usage(
                 account_entry_id=account_id,
                 model_tier=payload["model_tier"],
                 units=payload["units"],
-                usage_date=payload["usage_date"],
+                usage_date=usage_date.isoformat(),
                 idempotency_key=idempotency_key or "",
                 recorded_by=actor.actor_id,
                 created_at=now(),
