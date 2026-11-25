@@ -1278,6 +1278,11 @@ class LedgerService:
                     "reason": reason,
                 },
             )
+        if (
+            task is not None
+            and task.lifecycle_status == "ready"
+            and reset_key in RECLAIM_TASK_RESET_REASONS
+        ):
             self._requeue_after_reclaim(session, task, lease, reason)
         if status == "expired":
             self._audit(

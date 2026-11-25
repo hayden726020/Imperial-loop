@@ -135,6 +135,36 @@ def test_queue04_reclaim_requeues_and_handoff(client, db_url):
     assert handoffs[0]["to_fencing_token"] == 2
 
 
+def test_queue04_ready_claim_reclaim_requeues_without_execution(client, db_url):
+    team = s3.team(client)
+    task = s3.make_queueable(client, team, "q4-ready")
+    queued = s3.enqueue(client, team, task, "q4-ready")
+    assert queued.status_code == 200
+    original_entry = queued.json()["entry"]
+
+    daemon_a = s3.make_daemon(client, team, "q4-ready-a")
+    first = daemon_a.poll_once(project_id=team["project"]["id"], ttl_seconds=300)
+    assert first["ok"], first
+    current = s3.get_task(client, team["developer_token"], task["id"])
+    assert current["lifecycle_status"] == "ready"
+
+    s3.make_stale(db_url, daemon_a.instance_id)
+    s3.service_of(client).sweep_state()
+    requeued = client.get(
+        f"/api/v1/projects/{team['project']['id']}/worker-queue",
+        headers=h.auth(team["tester_token"]),
+    ).json()["items"]
+    assert len(requeued) == 1
+    assert requeued[0]["requeue_count"] == 1
+    assert requeued[0]["last_requeue_reason"] == "worker_offline"
+    assert requeued[0]["enqueued_at"] == original_entry["enqueued_at"]
+
+    daemon_b = s3.make_daemon(client, team, "q4-ready-b")
+    second = daemon_b.poll_once(project_id=team["project"]["id"], ttl_seconds=300)
+    assert second["ok"], second
+    assert second["lease"]["fencing_token"] == 2
+
+
 def test_queue05_two_daemons_concurrent_claim(client, db_url):
     team = s3.team(client)
     first_task = s3.make_queueable(client, team, "q5-a")
