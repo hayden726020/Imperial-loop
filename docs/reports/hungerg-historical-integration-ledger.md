@@ -7,7 +7,7 @@
 | 日期 | 2026-11-25 |
 | 授权 | 所有者《Hungerg 独立工程集成与合并专项指令 V2.0》 |
 | 范围 | 仅集成已批准的 ST3-S1 至 ST7-S1 历史工程；不含 ST8 新功能 |
-| 主线基线 | `91b69e3d30ca5d8df83494fc8b1e9ebe8f8528c5` |
+| 主线基线 | `b444da828d35044b4defb58f93d21980729f557a`（Batch-2 合并后） |
 | 审查状态 | 本轮所有合并均为 `pending_independent_review` |
 | 证据规则 | 未实际执行标 `[待验证]`；本地执行标 `[实测]`；历史记录标 `[文档依据·未实测]` |
 
@@ -17,8 +17,8 @@
 
 | 批次 | 范围 | 来源尾提交 | 迁移 | 集成分支 | 当前状态 |
 |---|---|---|---|---|---|
-| Batch-2 | ST3-S1 → S2 → S3 | `1560f2aef88af019e2fd3a4a93565270d7561374` | 007、008 | `feat/hungerg-batch2-stage3-integration` | PR #21；CI Run `45643349002` 全绿；待合并 |
-| Batch-3 | ST4-S1 → S2 | `013dc60d7d1875814633405d2eacaf1e50ffe38f` | 009 | 待创建 | 未开始 |
+| Batch-2 | ST3-S1 → S2 → S3 | `1560f2aef88af019e2fd3a4a93565270d7561374` | 007、008 | `feat/hungerg-batch2-stage3-integration` | PR #21 已合并；Merge `b444da8`；合并后回归通过 |
+| Batch-3 | ST4-S1 → S2 | `013dc60d7d1875814633405d2eacaf1e50ffe38f` | 009 | `feat/hungerg-batch3-stage4-integration` | 工作树已建；待集成 |
 | Batch-4 | ST5-S1 → S2 | `c808b46622d48f5677aec5033b98d715838fd4bf` | 010、011 | 待创建 | 未开始 |
 | Batch-5 | ST6-S1 | `b03bc7066ca9f89e50913aa603f70af0e37ce837` | 012 | 待创建 | 未开始 |
 | Batch-6 | ST7-S1 | `0a1b1995921059ebee57a9852abde9045f680f16` | 013 | 待创建 | 未开始 |
@@ -35,10 +35,12 @@
 | ST3-S2 | `3fd48ed458a66aa1180cece0973216ef7ab765df` |
 | ST3-S3 | `1560f2aef88af019e2fd3a4a93565270d7561374` |
 | 历史整批合并 | `b0ec99b`（本地，父主线 `91b69e3`，父来源 `1560f2a`） |
-| 兼容性修复 | `dcb5c6e`（本地，ready 领取后掉线自动重入队） |
-| PR | [#21](https://github.com/hayden726020/Imperial-loop/pull/21) |
-| CI Run | [`45643349002`](https://github.com/hayden726020/Imperial-loop/actions/runs/45643349002)，head `8936853`，三 Job 全绿 `[实测]` |
-| 主线 Merge Commit | 未合并 |
+| 兼容性修复 | `dcb5c6e`（ready 领取后掉线自动重入队） |
+| 台账提交 | `8936853`、`04a4309` |
+| PR | [#21](https://github.com/hayden726020/Imperial-loop/pull/21)，已合并 |
+| PR CI Run | [`45643349002`](https://github.com/hayden726020/Imperial-loop/actions/runs/45643349002)（head `8936853`）与 [`45643908411`](https://github.com/hayden726020/Imperial-loop/actions/runs/45643908411)（最终 head `04a4309`），均三 Job 全绿 `[实测]` |
+| 主线 Merge Commit | `b444da828d35044b4defb58f93d21980729f557a` |
+| 合并后主线 CI | [`45646397381`](https://github.com/hayden726020/Imperial-loop/actions/runs/45646397381)，head `b444da8`，成功 `[实测]` |
 
 ### 2.2 本地验证 `[实测]`
 
@@ -50,7 +52,7 @@
 | `python -B -m unittest discover -s tests -q` | 25 tests，OK |
 | CI 等价 Ruff 命令 | All checks passed |
 | `python -B -m pytest -p no:cacheprovider tests/stage3_worker_fencing tests/stage3_worker_daemon tests/stage3_worker_pool_queue tests/stage1_worker/test_worker_daemon_unit.py -q --tb=short` | 62 passed |
-| `NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost python -B -m pytest -p no:cacheprovider tests/stage1 tests/stage1_worker tests/stage2 tests/stage2_admission tests/stage2_cabinet tests/stage2_mvp_e2e tests/stage2_xingbu tests/stage3_worker_fencing tests/stage3_worker_daemon tests/stage3_worker_pool_queue -q --tb=short` | 208 passed，129.01s |
+| `NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost python -B -m pytest -p no:cacheprovider tests/stage1 tests/stage1_worker tests/stage2 tests/stage2_admission tests/stage2_cabinet tests/stage2_mvp_e2e tests/stage2_xingbu tests/stage3_worker_fencing tests/stage3_worker_daemon tests/stage3_worker_pool_queue -q --tb=short` | 合并前 208 passed，129.01s；合并后主线 208 passed，266.34s |
 
 本机默认 `NO_PROXY` 含 httpx 无法解析的 IPv6 通配 Pattern，曾导致 27 项 Worker HTTP fixture 在建客户端时失败。仅在测试进程中设置回环直连后，真实 HTTP 测试通过；未修改仓库代码或扩大跳过条件。
 
