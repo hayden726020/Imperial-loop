@@ -92,6 +92,9 @@
 
 - `[待验证]` 本地 Git/Worktree 适配器与 M1–M3 门禁的独立复审尚未进行；本机 E2E 不等于真实 GitHub 分支保护或跨物理机验收。
 - `[待验证]` 既有 `task_transition` 路径与受控合并门禁的优先级需独立复审确认，不能由绿色测试推定不存在绕过路径。
+- `[实测]` 只读静态审计确认 `evaluate_multimodule_requirements` 对无快照历史交付按空快照放行；ST4-S1 子 PRD 明确这是零破坏兼容策略，因此本轮不改变其业务语义，但保留给集中独立复审。
+- `[实测]` `record_ci_check` 接受具备权限的请求方上报结果，未内置外部 CI 平台签名验证；`module.rule.manage` 包含 DEVELOPER。两项均为来源实现现状，不等于真实 GitHub 保护已验证，须在集中复审中确认威胁模型。
+- `[需开发]` 009 前已有交付在新增匹配规则后不会被追溯冻结；需补充“缺 CI/层/审批不得静默放行，或明确接受 legacy fail-open”的契约回归。
 
 ## 4. 集中独立复审队列
 
@@ -105,6 +108,18 @@
 | Batch-4 | Bug 去重/复测隔离、发布双指针 CAS、R3 审批、回滚门禁 | `pending_independent_review` |
 | Batch-5 | 组织权限、账号池审批、额度软硬熔断、审计隔离 | `pending_independent_review` |
 | Batch-6 | 知识/Skill 状态机、引用与版本、凭据过滤、激活/吊销 | `pending_independent_review` |
+
+### 4.1 只读风险审计与批次处置
+
+`[实测]` 2026-11-25 对指定历史提交完成只读扫描：未编辑、提交或推送，未检查 ST8 工作树，未读取或输出凭据。新增行秘密模式扫描 0 命中，但不等同完整凭据审计；未发现 `shell=True`、提权、关闭审计、删除测试或新增 skip/xfail。
+
+| 批次 | 已核对发现 | 本轮处置 |
+|---|---|---|
+| Batch-3 | 历史交付无快照时 fail-open；CI 结果由请求方上报；DEVELOPER 可管理模块规则；009 未回填历史快照 | 前两项与子 PRD/接口现状一致，记录为待独立复审，不擅自改变权限或兼容语义 |
+| Batch-4 | `verify_build` 未持久化 `signature_ref`；`revoke_build` 忽略撤销原因；当前 active build 被撤销后 active 指针未迁移 | `[需开发]` 在 Batch-4 集成时补最小回归并修复 active 指针/撤销证据一致性，不扩大发布策略 |
+| Batch-5 | `evaluate_dispatch` 只读、不预留额度；并发评估可同时 `allowed=true`；usage 的 policy/roster/部门/日期校验较弱 | 评估契约本身不是派单硬门禁，暂不改变额度语义；补充并发与 usage 校验回归，并列入集中复审 |
+| Batch-6 | Skill 引用只校验头表 active 与历史版本存在，未校验被引用版本自身曾 approved/active | `[需开发]` 在 Batch-6 集成时补版本级候选隔离回归并修复 |
+| 共享迁移 | 009–013 连续且为新增 DDL，未见 DROP/TRUNCATE；既有 `db.py` 使用 `executescript`，SQLite 中途失败可能部分建表 | `[待验证]` 保留既有迁移执行原子性风险；逐批核对数量、顺序、`schema_version` 和全新库升级 |
 
 历史文档中的 Grok 工程复核只作为来源记录，不替代本轮合并结果与兼容性修复的独立复审，更不替代产品刑部验收。
 
