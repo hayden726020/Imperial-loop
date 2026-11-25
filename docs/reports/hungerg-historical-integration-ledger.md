@@ -118,7 +118,12 @@
 | `git diff --cached --check` | exit 0 |
 | `NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost python -B -m pytest -p no:cacheprovider tests/stage5_release_rollback -q --tb=short` | 22 passed，19.69s |
 | `NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost python -B -m pytest -p no:cacheprovider tests/stage5_bug_lifecycle tests/stage5_release_rollback -q --tb=short` | 35 passed，32.45s |
+| `python -B scripts/verify_stage0.py` | PASS；扫描 157 份文本 |
+| `python -B scripts/stage1_checks.py` | TEST-01～09 全部 PASS |
+| `python -B -m unittest discover -s tests -q` | 25 tests，OK |
 | `python -B -m ruff check --no-cache control_plane/release.py tests/stage5_release_rollback/test_release_rollback.py` | All checks passed |
+| CI 等价 Ruff 命令 | All checks passed |
+| `NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost python -B -m pytest -p no:cacheprovider tests/stage1 tests/stage1_worker tests/stage2 tests/stage2_admission tests/stage2_cabinet tests/stage2_mvp_e2e tests/stage2_xingbu tests/stage3_worker_fencing tests/stage3_worker_daemon tests/stage3_worker_pool_queue tests/stage4_multimodule_ci tests/stage4_multimodule_e2e tests/stage5_bug_lifecycle tests/stage5_release_rollback -q --tb=short` | 280 passed，489.22s |
 
 ### 4.3 集成修复与残留风险
 
