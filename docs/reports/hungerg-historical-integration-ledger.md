@@ -17,7 +17,7 @@
 
 | 批次 | 范围 | 来源尾提交 | 迁移 | 集成分支 | 当前状态 |
 |---|---|---|---|---|---|
-| Batch-2 | ST3-S1 → S2 → S3 | `1560f2aef88af019e2fd3a4a93565270d7561374` | 007、008 | `feat/hungerg-batch2-stage3-integration` | 本地集成完成；PR/CI/合并待执行 |
+| Batch-2 | ST3-S1 → S2 → S3 | `1560f2aef88af019e2fd3a4a93565270d7561374` | 007、008 | `feat/hungerg-batch2-stage3-integration` | PR #21；CI Run `45643349002` 全绿；待合并 |
 | Batch-3 | ST4-S1 → S2 | `013dc60d7d1875814633405d2eacaf1e50ffe38f` | 009 | 待创建 | 未开始 |
 | Batch-4 | ST5-S1 → S2 | `c808b46622d48f5677aec5033b98d715838fd4bf` | 010、011 | 待创建 | 未开始 |
 | Batch-5 | ST6-S1 | `b03bc7066ca9f89e50913aa603f70af0e37ce837` | 012 | 待创建 | 未开始 |
@@ -36,8 +36,8 @@
 | ST3-S3 | `1560f2aef88af019e2fd3a4a93565270d7561374` |
 | 历史整批合并 | `b0ec99b`（本地，父主线 `91b69e3`，父来源 `1560f2a`） |
 | 兼容性修复 | `dcb5c6e`（本地，ready 领取后掉线自动重入队） |
-| PR | 待创建 |
-| CI Run | 待创建 |
+| PR | [#21](https://github.com/hayden726020/Imperial-loop/pull/21) |
+| CI Run | [`45643349002`](https://github.com/hayden726020/Imperial-loop/actions/runs/45643349002)，head `8936853`，三 Job 全绿 `[实测]` |
 | 主线 Merge Commit | 未合并 |
 
 ### 2.2 本地验证 `[实测]`
