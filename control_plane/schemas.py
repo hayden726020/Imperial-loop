@@ -279,3 +279,57 @@ class CabinetReportCreate(BaseModel):
     target_channel: Literal["group_chat", "direct_user"]
     summary: str = Field(min_length=1)
     related_object_refs: list[dict] = Field(min_length=1)
+
+
+class ModuleRuleCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    module_key: str = Field(min_length=2, max_length=64)
+    path_prefixes: list[str] = Field(min_length=1, max_length=64)
+    required_ci_checks: list[str] = Field(min_length=1, max_length=64)
+    required_review_layers: list[
+        Literal["security", "architecture", "regression"]
+    ] = Field(default_factory=list)
+    min_merge_tier: Literal["M1", "M2", "M3"] = "M1"
+
+
+class ModuleRuleUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1)
+    module_key: str | None = Field(default=None, min_length=2, max_length=64)
+    path_prefixes: list[str] | None = Field(
+        default=None, min_length=1, max_length=64
+    )
+    required_ci_checks: list[str] | None = Field(
+        default=None, min_length=1, max_length=64
+    )
+    required_review_layers: list[
+        Literal["security", "architecture", "regression"]
+    ] | None = None
+    min_merge_tier: Literal["M1", "M2", "M3"] | None = None
+
+
+class CiCheckRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    head_sha: str = Field(min_length=40, max_length=40)
+    check_name: str = Field(min_length=1, max_length=64)
+    status: Literal["pending", "passed", "failed"]
+    exit_code: int | None = Field(default=None, ge=0, le=255)
+    evidence_sha256: str = Field(min_length=64, max_length=64)
+    run_ref: str = Field(min_length=1, max_length=200)
+
+
+class LayerReviewCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    layer: Literal["functional", "security", "architecture", "regression"]
+    verdict: Literal["passed", "failed"]
+    head_sha: str = Field(min_length=40, max_length=40)
+    evidence_sha256: str = Field(min_length=64, max_length=64)
+    failure_reason: str = Field(default="", max_length=4000)
+
+
+class M3ApprovalCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision_no: int = Field(ge=1)
+    delivery_id: str = Field(min_length=1)
+    head_sha: str = Field(min_length=40, max_length=40)
+    approval_ref: str = Field(min_length=1, max_length=500)
