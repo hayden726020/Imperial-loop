@@ -18,7 +18,7 @@
 | 批次 | 范围 | 来源尾提交 | 迁移 | 集成分支 | 当前状态 |
 |---|---|---|---|---|---|
 | Batch-2 | ST3-S1 → S2 → S3 | `1560f2aef88af019e2fd3a4a93565270d7561374` | 007、008 | `feat/hungerg-batch2-stage3-integration` | PR #21 已合并；Merge `b444da8`；合并后回归通过 |
-| Batch-3 | ST4-S1 → S2 | `013dc60d7d1875814633405d2eacaf1e50ffe38f` | 009 | `feat/hungerg-batch3-stage4-integration` | 工作树已建；待集成 |
+| Batch-3 | ST4-S1 → S2 | `013dc60d7d1875814633405d2eacaf1e50ffe38f` | 009 | `feat/hungerg-batch3-stage4-integration` | 本地集成与 245 项回归通过；PR/CI/合并待执行 |
 | Batch-4 | ST5-S1 → S2 | `c808b46622d48f5677aec5033b98d715838fd4bf` | 010、011 | 待创建 | 未开始 |
 | Batch-5 | ST6-S1 | `b03bc7066ca9f89e50913aa603f70af0e37ce837` | 012 | 待创建 | 未开始 |
 | Batch-6 | ST7-S1 | `0a1b1995921059ebee57a9852abde9045f680f16` | 013 | 待创建 | 未开始 |
@@ -63,7 +63,37 @@
 - `[待验证]` 主动 `release_lease`/`abandon` 与已领取队列项的自动恢复关系未纳入本轮回归；需独立复审确认契约。
 - `[待验证]` SQLite 迁移执行原子性与跨物理机断电恢复仍属既有基础设施风险，不能由本机测试推定通过。
 
-## 3. 集中独立复审队列
+## 3. Batch-3 阶段 4 收口记录
+
+### 3.1 来源与提交
+
+| 项目 | SHA / 结果 |
+|---|---|
+| ST4-S1 | `3ac7f178ea6747745a13d9332b27081cca722cae` |
+| ST4-S2 | `013dc60d7d1875814633405d2eacaf1e50ffe38f` |
+| 历史整批合并 | `147cca5`（父主线 `5698084`，父来源 `013dc60`） |
+| PR | 待创建 |
+| CI Run | 待创建 |
+| 主线 Merge Commit | 未合并 |
+
+### 3.2 本地验证 `[实测]`
+
+| 命令 | 结果 |
+|---|---|
+| `git merge-tree --write-tree origin/main 013dc60` | 无冲突，tree `8bbb9dc6e65cdc3216d5ec1a1d4ebcc30cd0d9ab` |
+| `git diff --cached --check` | exit 0 |
+| `python -B scripts/verify_stage0.py` | PASS；扫描 143 份文本 |
+| `python -B scripts/stage1_checks.py` | TEST-01～09 全部 PASS |
+| `python -B -m unittest discover -s tests -q` | 25 tests，OK |
+| CI 等价 Ruff 命令 | All checks passed |
+| `NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost python -B -m pytest -p no:cacheprovider tests/stage1 tests/stage1_worker tests/stage2 tests/stage2_admission tests/stage2_cabinet tests/stage2_mvp_e2e tests/stage2_xingbu tests/stage3_worker_fencing tests/stage3_worker_daemon tests/stage3_worker_pool_queue tests/stage4_multimodule_ci tests/stage4_multimodule_e2e -q --tb=short` | 245 passed，421.55s |
+
+### 3.3 当前风险
+
+- `[待验证]` 本地 Git/Worktree 适配器与 M1–M3 门禁的独立复审尚未进行；本机 E2E 不等于真实 GitHub 分支保护或跨物理机验收。
+- `[待验证]` 既有 `task_transition` 路径与受控合并门禁的优先级需独立复审确认，不能由绿色测试推定不存在绕过路径。
+
+## 4. 集中独立复审队列
 
 | 队列项 | 必审重点 | 状态 |
 |---|---|---|
@@ -78,7 +108,7 @@
 
 历史文档中的 Grok 工程复核只作为来源记录，不替代本轮合并结果与兼容性修复的独立复审，更不替代产品刑部验收。
 
-## 4. 恢复入口
+## 5. 恢复入口
 
 1. 从最新 `origin/main` 对账；若主线已变化，先停止并重新判断冲突。
 2. 按批次总览创建新的隔离工作树，保留 ST8 工作树与主工作区未跟踪文件。
