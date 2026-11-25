@@ -24,9 +24,11 @@ def test_mig01_seven_migrations_and_schema_version(client):
         "007_worker_fencing_handoff",
         "008_worker_pool_queue",
         "009_multimodule_ci_merge_tier",
+        "010_bug_lifecycle_ledger",
+        "011_release_rollback_ledger",
     ]
-    assert health["migrations"] == 9
-    assert health["schema_version"] == "009_multimodule_ci_merge_tier"
+    assert health["migrations"] == 11
+    assert health["schema_version"] == "011_release_rollback_ledger"
 
 
 def test_fen01_token_is_monotonic_and_echoed(client, db_url):

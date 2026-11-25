@@ -563,3 +563,206 @@ class MergeApproval(Base):
     approved_by: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
     approval_ref: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class BugCase(Base):
+    __tablename__ = "bug_cases"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    fingerprint_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    module_key: Mapped[str] = mapped_column(String, nullable=False)
+    dedup_key: Mapped[str] = mapped_column(String, default="", nullable=False)
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, default="open", nullable=False)
+    report_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    fix_round: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    retest_fail_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    current_fix_task_id: Mapped[str | None] = mapped_column(
+        ForeignKey("tasks.id"), nullable=True
+    )
+    reopened_from_case_id: Mapped[str | None] = mapped_column(
+        ForeignKey("bug_cases.id"), nullable=True
+    )
+    closed_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class BugReport(Base):
+    __tablename__ = "bug_reports"
+    __table_args__ = (
+        UniqueConstraint("project_id", "reporter_actor_id", "idempotency_key"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str | None] = mapped_column(ForeignKey("tasks.id"), nullable=True)
+    module_key: Mapped[str] = mapped_column(String, nullable=False)
+    symptom: Mapped[str] = mapped_column(String, nullable=False)
+    error_signature: Mapped[str] = mapped_column(String, default="", nullable=False)
+    dedup_key: Mapped[str] = mapped_column(String, default="", nullable=False)
+    target_env: Mapped[str] = mapped_column(String, nullable=False)
+    fingerprint_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    case_id: Mapped[str] = mapped_column(ForeignKey("bug_cases.id"), nullable=False)
+    reporter_actor_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class BugCaseFixTask(Base):
+    __tablename__ = "bug_case_fix_tasks"
+    __table_args__ = (
+        UniqueConstraint("bug_case_id", "fix_round"),
+        UniqueConstraint("fix_task_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    bug_case_id: Mapped[str] = mapped_column(ForeignKey("bug_cases.id"), nullable=False)
+    fix_task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    fix_round: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_by: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class BugRetestRecord(Base):
+    __tablename__ = "bug_retest_records"
+    __table_args__ = (
+        UniqueConstraint("project_id", "tester_actor_id", "bug_case_id", "idempotency_key"),
+        UniqueConstraint("bug_case_id", "retest_round", "tester_actor_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    bug_case_id: Mapped[str] = mapped_column(ForeignKey("bug_cases.id"), nullable=False)
+    fix_task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    retest_round: Mapped[int] = mapped_column(Integer, nullable=False)
+    delivery_id: Mapped[str | None] = mapped_column(
+        ForeignKey("git_deliveries.id"), nullable=True
+    )
+    verified_head_sha: Mapped[str] = mapped_column(String, nullable=False)
+    target_env: Mapped[str] = mapped_column(String, nullable=False)
+    verdict: Mapped[str] = mapped_column(String, nullable=False)
+    evidence_ref: Mapped[str] = mapped_column(String, nullable=False)
+    evidence_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    tester_actor_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    failure_reason: Mapped[str] = mapped_column(String, default="", nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class ReleaseBuild(Base):
+    __tablename__ = "release_builds"
+    __table_args__ = (UniqueConstraint("project_id", "version_tag"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    version_tag: Mapped[str] = mapped_column(String, nullable=False)
+    git_commit_sha: Mapped[str] = mapped_column(String, nullable=False)
+    merge_record_id: Mapped[str | None] = mapped_column(
+        ForeignKey("merge_records.id"), nullable=True
+    )
+    artifact_uri: Mapped[str] = mapped_column(String, nullable=False)
+    artifact_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    signature_ref: Mapped[str] = mapped_column(String, nullable=False)
+    signature_status: Mapped[str] = mapped_column(String, nullable=False)
+    platform_compat: Mapped[dict] = mapped_column(
+        "platform_compat_json", JSON, default=dict, nullable=False
+    )
+    status: Mapped[str] = mapped_column(String, default="created", nullable=False)
+    created_by: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class ReleaseBuildEvent(Base):
+    __tablename__ = "release_build_events"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    build_id: Mapped[str] = mapped_column(ForeignKey("release_builds.id"), nullable=False)
+    event_type: Mapped[str] = mapped_column(String, nullable=False)
+    from_status: Mapped[str] = mapped_column(String, nullable=False)
+    to_status: Mapped[str] = mapped_column(String, nullable=False)
+    actor_id: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class ReleaseApproval(Base):
+    __tablename__ = "release_approvals"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id", "build_id", "artifact_sha256", "target_env", "release_level"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    build_id: Mapped[str] = mapped_column(ForeignKey("release_builds.id"), nullable=False)
+    artifact_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    target_env: Mapped[str] = mapped_column(String, nullable=False)
+    release_level: Mapped[str] = mapped_column(String, nullable=False)
+    approved_by: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
+    approval_ref: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class ReleaseDeployment(Base):
+    __tablename__ = "release_deployments"
+    __table_args__ = (UniqueConstraint("project_id", "deployed_by", "idempotency_key"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    build_id: Mapped[str] = mapped_column(ForeignKey("release_builds.id"), nullable=False)
+    target_env: Mapped[str] = mapped_column(String, nullable=False)
+    release_level: Mapped[str] = mapped_column(String, nullable=False)
+    artifact_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    previous_build_id: Mapped[str | None] = mapped_column(
+        ForeignKey("release_builds.id"), nullable=True
+    )
+    deployed_by: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
+    deployment_ref: Mapped[str] = mapped_column(String, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    deployed_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class ReleaseRollback(Base):
+    __tablename__ = "release_rollbacks"
+    __table_args__ = (UniqueConstraint("project_id", "rolled_back_by", "idempotency_key"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    target_env: Mapped[str] = mapped_column(String, nullable=False)
+    from_build_id: Mapped[str] = mapped_column(ForeignKey("release_builds.id"), nullable=False)
+    target_build_id: Mapped[str] = mapped_column(ForeignKey("release_builds.id"), nullable=False)
+    rollback_reason: Mapped[str] = mapped_column(String, nullable=False)
+    rolled_back_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    rollback_ref: Mapped[str] = mapped_column(String, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class EnvironmentActiveRelease(Base):
+    __tablename__ = "environment_active_releases"
+    __table_args__ = (UniqueConstraint("project_id", "target_env"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    target_env: Mapped[str] = mapped_column(String, nullable=False)
+    active_build_id: Mapped[str] = mapped_column(
+        ForeignKey("release_builds.id"), nullable=False
+    )
+    active_deployment_id: Mapped[str] = mapped_column(
+        ForeignKey("release_deployments.id"), nullable=False
+    )
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)

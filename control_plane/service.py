@@ -106,12 +106,25 @@ ACTION_ROLES = {
     "acceptance.create": {SUPREME, TESTER},
     "acceptance.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "merge.gate.check": {SUPREME, DEVELOPER, TESTER},
+    "bug.report.create": {SUPREME, DEVELOPER, TESTER, AGENT},
+    "bug.report.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "bug.fix.dispatch": {SUPREME, AGENT},
+    "bug.retest.create": {SUPREME, TESTER},
+    "bug.close": {SUPREME, TESTER},
+    "bug.reopen": {SUPREME, TESTER},
     "acceptance.layer.review": {SUPREME, TESTER},
     "merge.approval.m3": {SUPREME},
     "module.rule.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "module.rule.manage": {SUPREME, DEVELOPER},
     "ci.check.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "ci.check.record": {SUPREME, DEVELOPER, AGENT},
+    "release.build.create": {SUPREME, AGENT},
+    "release.build.verify": {SUPREME, AGENT},
+    "release.build.revoke": {SUPREME},
+    "release.approval.create": {SUPREME},
+    "release.deploy": {SUPREME, AGENT},
+    "release.rollback": {SUPREME, AGENT},
+    "release.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "channel.create": {SUPREME, DEVELOPER},
     "channel.update": {SUPREME, DEVELOPER},
     "channel.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
@@ -4947,6 +4960,289 @@ class LedgerService:
                 .order_by(MergeApproval.created_at)
             ).scalars().all()
             return {"items": [_m3_view(row) for row in rows]}
+
+    def create_bug_report(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import bugs
+
+        return bugs.create_report(
+            self, actor, project_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_bug_reports(
+        self, actor: ActorContext, project_id: str, *, limit: int = 20, offset: int = 0
+    ) -> dict:
+        from . import bugs
+
+        return bugs.list_reports(
+            self, actor, project_id, limit=limit, offset=offset
+        )
+
+    def get_bug_report(self, actor: ActorContext, report_id: str) -> dict:
+        from . import bugs
+
+        return bugs.get_report(self, actor, report_id)
+
+    def list_bug_cases(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        status: str | None = None,
+        module_key: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict:
+        from . import bugs
+
+        return bugs.list_cases(
+            self,
+            actor,
+            project_id,
+            status=status,
+            module_key=module_key,
+            limit=limit,
+            offset=offset,
+        )
+
+    def get_bug_case(self, actor: ActorContext, case_id: str) -> dict:
+        from . import bugs
+
+        return bugs.get_case(self, actor, case_id)
+
+    def dispatch_fix_task(
+        self,
+        actor: ActorContext,
+        case_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import bugs
+
+        return bugs.dispatch_fix_task(
+            self, actor, case_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_fix_tasks(self, actor: ActorContext, case_id: str) -> dict:
+        from . import bugs
+
+        return bugs.list_fix_tasks(self, actor, case_id)
+
+    def submit_bug_retest(
+        self,
+        actor: ActorContext,
+        case_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import bugs
+
+        return bugs.submit_retest(
+            self, actor, case_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_bug_retests(
+        self, actor: ActorContext, case_id: str, *, retest_round: int | None = None
+    ) -> dict:
+        from . import bugs
+
+        return bugs.list_retests(
+            self, actor, case_id, retest_round=retest_round
+        )
+
+    def close_bug_case(
+        self,
+        actor: ActorContext,
+        case_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import bugs
+
+        return bugs.close_case(
+            self, actor, case_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def reopen_bug_case(
+        self,
+        actor: ActorContext,
+        case_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import bugs
+
+        return bugs.reopen_case(
+            self, actor, case_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def create_release_build(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import release
+
+        return release.create_build(
+            self, actor, project_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_release_builds(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        status: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict:
+        from . import release
+
+        return release.list_builds(
+            self, actor, project_id, status=status, limit=limit, offset=offset
+        )
+
+    def get_release_build(self, actor: ActorContext, build_id: str) -> dict:
+        from . import release
+
+        return release.get_build(self, actor, build_id)
+
+    def verify_release_build(
+        self,
+        actor: ActorContext,
+        build_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import release
+
+        return release.verify_build(
+            self, actor, build_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def revoke_release_build(
+        self,
+        actor: ActorContext,
+        build_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import release
+
+        return release.revoke_build(
+            self, actor, build_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def create_release_approval(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import release
+
+        return release.create_approval(
+            self, actor, project_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_release_approvals(self, actor: ActorContext, build_id: str) -> dict:
+        from . import release
+
+        return release.list_approvals(self, actor, build_id)
+
+    def deploy_release(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import release
+
+        return release.deploy(
+            self, actor, project_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_release_deployments(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        target_env: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict:
+        from . import release
+
+        return release.list_deployments(
+            self,
+            actor,
+            project_id,
+            target_env=target_env,
+            limit=limit,
+            offset=offset,
+        )
+
+    def get_active_release(
+        self, actor: ActorContext, project_id: str, *, target_env: str
+    ) -> dict:
+        from . import release
+
+        return release.get_active_release(
+            self, actor, project_id, target_env=target_env
+        )
+
+    def rollback_release(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import release
+
+        return release.rollback(
+            self, actor, project_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_release_rollbacks(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        target_env: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict:
+        from . import release
+
+        return release.list_rollbacks(
+            self,
+            actor,
+            project_id,
+            target_env=target_env,
+            limit=limit,
+            offset=offset,
+        )
 
     def health(self) -> dict:
         state = self.database.schema_state()
