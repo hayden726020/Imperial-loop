@@ -125,11 +125,12 @@ python -B -m pytest -p no:cacheprovider tests/stage1 -q
 ## 基线、协作与验收边界
 
 - **正式产品基线**：`Plan/朝廷式DSBot_Master_PRD_V1.0_已批准基线_五人团队版(1).docx`；详细讨论参考 `Plan/朝廷式DSBot_最终讨论方案_完整详细版_V3.2_含GUI设计(1).docx`。`Plan/` 下的已批准 DOCX **只读，不得覆盖**。
+- **阶段 0 基线文档**：[仓库与工程基线报告](docs/reports/stage0-repository-baseline.md) · [DS Bot / DSH 技术可行性验证报告](docs/reports/stage0-dsbot-dsh-feasibility.md) · [本地开发环境与执行器验证报告](docs/reports/stage0-local-environment.md) · [阶段 0 未解决问题与风险清单](docs/reports/stage0-open-issues-risks.md) · [审查修正记录](docs/reports/stage0-review-followup.md) · [阶段 0 远端接入记录](docs/reports/stage0-remote-integration.md)。
 - **决策优先级**：合法治理者授权与已确认决议 ＞ 已批准 Master PRD ＞ 经授权的正式任务修订 ＞ 子 PRD/技术设计 ＞ Agent 即时计划。
 - **研发纪律**：使用隔离分支与 PR，验证对应 Commit，遵守独立复核、M1/M2/M3 权限和真实证据要求；不要绕过仓库保护或制造虚假绿色 CI。
 - **阶段验收**：工程代码合入、自动化测试、独立工程复审、产品刑部验收和所有者最终裁决应分别记录。阶段 5/8 的主观体验与阶段 9 最终裁决保留给所有者。
 
-推荐继续阅读：[阶段 1 出口证据](docs/reports/stage1-exit-evidence.md) · [阶段 2 MVP 测试方案](docs/plans/stage2-mvp-test-acceptance-plan.md) · [工程协作规范](docs/standards/git-collaboration.md) · [Agent 开发约束](AGENTS.md)。
+推荐继续阅读：[历史缺陷修复最终收口报告](docs/reports/historical-defects-final-closure.md) · [阶段 1 出口证据](docs/reports/stage1-exit-evidence.md) · [阶段 2 MVP 测试方案](docs/plans/stage2-mvp-test-acceptance-plan.md) · [工程协作规范](docs/standards/git-collaboration.md) · [Agent 开发约束](AGENTS.md)。
 
 ---
 

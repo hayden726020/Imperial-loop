@@ -8,7 +8,7 @@
 | 授权 | 所有者《Hungerg 独立工程集成与合并专项指令 V2.0》 |
 | 范围 | 仅集成已批准的 ST3-S1 至 ST7-S1 历史工程；不含 ST8 新功能 |
 | 主线基线 | `6a6a46eb68d3805dc44081d857777fbaf4d2047b`（Batch-6 合并后，最终台账同步起点） |
-| 审查状态 | 本轮所有合并均为 `pending_independent_review` |
+| 审查状态 | Batch-2～Batch-6 保持 `pending_independent_review`；RW-01、RW-03 与未注册动作键加固的集中复审及合并状态见 §9 |
 | 证据规则 | 未实际执行标 `[待验证]`；本地执行标 `[实测]`；历史记录标 `[文档依据·未实测]` |
 
 本台账不证明产品刑部验收、正式发布、阶段关闭或跨物理机恢复。所有自动化测试、权限检查、安全门禁和迁移连续性检查仍为必需项。
@@ -280,3 +280,45 @@
 5. 仅记录真实 CI Run；关键测试失败时修复或明确阻断，不删测试、不扩 skip、不伪造绿色。
 6. 平台合法允许时执行标准 `--no-ff` 合并并记录 Merge Commit；若平台强制审查且无法合法满足，保留待审 PR，不绕过保护规则。
 7. 每批合并后在主线重跑回归，再更新本台账与集中复审队列。
+
+## 9. 历史缺陷修复集中收口（2026-11-26）
+
+### 9.1 授权、版本与状态
+
+| 缺陷 | PR / 已审核 Head | 独立复审结论 | Merge Commit | 状态 |
+|---|---|---|---|---|
+| RW-01 旧 `begin_merge` / `merge` 绕过正式合并门禁 | [#27](https://github.com/hayden726020/Imperial-loop/pull/27) / `617f2caab384aa7413cfbf7055483e86700fd509` | `review_passed`（所有者正式授权指令明确原独立审核 Agent PASS） | `b5e7bbf9d5f68713c6d0d6d631caacbadc4a6bf1` | `review_passed / merged / verified` |
+| RW-03 Worker 主动释放后任务恢复与队列漏单 | [#28](https://github.com/hayden726020/Imperial-loop/pull/28) / `861f8727f8b80bbb565be3a8c1c0b4a6ac02dbb6` | `review_passed`（所有者正式授权指令明确原独立审核 Agent PASS） | `550d27a5871d1b00a6eec5700e34367d7e49dce3` | `review_passed / merged / verified` |
+| 未注册动作键权限默认拒绝 | [#29](https://github.com/hayden726020/Imperial-loop/pull/29) / `abd79538f573dfce8b0e0465540d463973eb93f1` | `review_passed`（所有者正式授权指令明确原独立审核 Agent PASS） | `d9841055be58eae20e437e18b5bdec1fb674836e` | `review_passed / merged / verified` |
+
+`[实测]` 三个 PR 均以 GitHub 标准 Merge 合入，保留双亲历史；实际 Head 与授权 SHA 完全一致，未发生 rebase、强推或保护规则绕过。GitHub PR 评论保存的是开发侧证据回执，不是独立 Review 对象；本轮独立 PASS 依据所有者 2026-11-26 的正式合并指令，并与上述精确 Head 一一对应。
+
+### 9.2 合并树与联合兼容性 `[实测]`
+
+| PR | 合并前最新主线 | 预检合并树 | 实际 Merge Tree | 联合测试 |
+|---|---|---|---|---|
+| #27 | `c65f9036da424c8d8222a0e0bbea267f503a6775` | `466e4f58dd005138920cc985a8f6c0018427c616` | 一致 | RW-01 9 passed |
+| #28 | `b5e7bbf9d5f68713c6d0d6d631caacbadc4a6bf1` | `9c80cc3e18cf2dc80b583c7e4298f954705b549f` | 一致 | RW-01 + RW-03 15 passed |
+| #29 | `550d27a5871d1b00a6eec5700e34367d7e49dce3` | `7f046b8b5bf2f06d066d6f5e0f2e0889650661e4` | 一致 | RW-01 + RW-03 + 默认拒绝 18 passed |
+
+### 9.3 CI 与最终主线回归 `[实测]`
+
+| 范围 | Run / SHA | 结果 |
+|---|---|---|
+| PR #27 CI | `45749197665` / `617f2ca` | static-gate、control-plane-tests、gui-regression 全 success |
+| #27 合并后主线 CI | `45759905063` / `b5e7bbf` | 三 Job 全 success |
+| PR #28 CI | `45749207265` / `861f872` | 三 Job 全 success |
+| #28 合并后主线 CI | `45760699739` / `550d27a` | 三 Job 全 success |
+| PR #29 CI | `45748898828` / `abd7953` | 三 Job 全 success |
+| 三修复代码主线 CI | `45761212713` / `d9841055` | 三 Job 全 success；JUnit 365 + 3，0 failure/error/skip |
+| 并发 PR #30 后手动 CI | `45764407972` / `c3c6c92` | **failure**；README 丢失六份 Stage 0 基线链接，static-gate 在 Stage 0 检查阻断，其余 Job skipped |
+
+最终代码主线完整 SHA 为 `d9841055be58eae20e437e18b5bdec1fb674836e`。本机 Python 3.14.0 实测：Stage 1 TEST-01～09 PASS；Stage 0 PASS（177 份文本、批准 DOCX 哈希未变）；unittest 25 OK；CI 等价 Ruff 全通过；18 项缺陷回归全通过；Stage 1–7 非 GUI 全量回归 **365 passed in 439.72s**。全新 SQLite、`001→013`、`012→013` 升级均得到 13 份连续迁移、校验和精确、`013_knowledge_skill_ledger`、integrity ok，重复迁移幂等。
+
+本机 GUI 在临时完整依赖环境中使用 Playwright 1.65.2 + Microsoft Edge：静态契约与两个真实 DOM 测试体均 PASS，但 pytest 退出码为 1，原因是两次 teardown 删除 `central.log` 时出现 Windows `WinError 32` 句柄锁；该环境错误不计作本机 GUI 通过。远端 Windows `gui-regression` 在 `d9841055` 上为 success，JUnit 3 项 0 failure/error/skip。
+
+### 9.4 并发文档回归与收口边界
+
+`[实测]` PR #30 只修改 `README.md`，未运行 CI；合并后 `c3c6c92` 的 Stage 0 `document_content` 失败，缺少 `stage0-repository-baseline.md`、`stage0-dsbot-dsh-feasibility.md`、`stage0-local-environment.md`、`stage0-open-issues-risks.md`、`stage0-review-followup.md`、`stage0-remote-integration.md` 六个链接。本收口 docs-only PR 保留 PR #30 的全部新内容，仅补回上述链接，并新增本台账与最终收口报告；不改代码、迁移、Master PRD 或 Stage 8。
+
+D-01～D-04 仍为待所有者裁决的设计问题，本轮不视为已解决；O-01（`_deny` 显式短路）为非阻断改进，不修改已审核 PR，可另立后续任务。产品刑部真实端到端验收、跨物理机并发/恢复、正式发布与阶段关闭均未在本轮完成。
