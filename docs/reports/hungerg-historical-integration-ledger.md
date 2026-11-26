@@ -7,7 +7,7 @@
 | 日期 | 2026-11-25 |
 | 授权 | 所有者《Hungerg 独立工程集成与合并专项指令 V2.0》 |
 | 范围 | 仅集成已批准的 ST3-S1 至 ST7-S1 历史工程；不含 ST8 新功能 |
-| 主线基线 | `2a370c7c9a920aaf5906f69409c23ea558c0f6c2`（Batch-5 合并后，Batch-6 起点） |
+| 主线基线 | `6a6a46eb68d3805dc44081d857777fbaf4d2047b`（Batch-6 合并后，最终台账同步起点） |
 | 审查状态 | 本轮所有合并均为 `pending_independent_review` |
 | 证据规则 | 未实际执行标 `[待验证]`；本地执行标 `[实测]`；历史记录标 `[文档依据·未实测]` |
 
@@ -21,7 +21,7 @@
 | Batch-3 | ST4-S1 → S2 | `013dc60d7d1875814633405d2eacaf1e50ffe38f` | 009 | `feat/hungerg-batch3-stage4-integration` | PR #22 已合并；Merge `fad00ab`；合并后回归通过 |
 | Batch-4 | ST5-S1 → S2 | `c808b46622d48f5677aec5033b98d715838fd4bf` | 010、011 | `feat/hungerg-batch4-stage5-integration` | PR #23 已合并；Merge `96bf194`；合并后回归通过 |
 | Batch-5 | ST6-S1 | `b03bc7066ca9f89e50913aa603f70af0e37ce837` | 012 | `feat/hungerg-batch5-stage6-integration` | PR #24 已合并；Merge `2a370c7`；合并后回归通过 |
-| Batch-6 | ST7-S1 | `0a1b1995921059ebee57a9852abde9045f680f16` | 013 | `feat/hungerg-batch6-stage7-integration` | 集成进行中；`pending_independent_review` |
+| Batch-6 | ST7-S1 | `0a1b1995921059ebee57a9852abde9045f680f16` | 013 | `feat/hungerg-batch6-stage7-integration` | PR #25 已合并；Merge `6a6a46e`；合并后回归通过；`pending_independent_review` |
 
 各来源尾提交均线性包含本批次此前切片；后续批次必须从当时最新 `origin/main` 新建独立工作树，按整批 `--no-ff` 合并，不改写来源历史。
 
@@ -201,7 +201,9 @@
 | 集成修复 | `b5923b9`（Skill 精确版本引用资格校验与回归） |
 | 迁移 | `013_knowledge_skill_ledger.sql` |
 | 合并前检查 | `git merge-tree --write-tree origin/main 0a1b199` 无冲突，tree `fa8c571e2bc6187ef463219f2d4c2e8890519081` |
-| 当前状态 | Stage 1–7 全量回归 347 项通过；PR/CI/合并待执行；`pending_independent_review` |
+| PR / head / CI | PR [#25](https://github.com/hayden726020/Imperial-loop/pull/25)，head `70d0a2893e21c9dfe2e6d22894d5605683173a3c`，CI [`45736875377`](https://github.com/hayden726020/Imperial-loop/actions/runs/45736875377) |
+| 主线 Merge Commit | `6a6a46eb68d3805dc44081d857777fbaf4d2047b` |
+| 当前状态 | PR #25 已标准合并；合并后主线 CI 与 347 项回归通过；`pending_independent_review` |
 
 ### 6.2 本地验证 `[实测]`
 
@@ -224,6 +226,18 @@
 - `[实测]` rejected v1、active v2 场景下，v1 引用返回 409 `skill_not_active` 且不写引用表；v2 引用成功并只新增一条记录。
 - `[待验证]` 曾 approved/active 后又 rejected/deprecated/revoked 的历史版本是否应允许继续引用，本轮按“曾正式生效”语义保留集中独立复审；头表非 active 仍一律拒绝。
 - `[待验证]` 知识/Skill 状态机、凭据过滤、引用目标隔离、审计与跨物理机并发行为仍须集中独立复审；本机 SQLite 回归不能替代产品验收。
+
+### 6.4 PR、CI 与合并后主线回归 `[实测]`
+
+| 项目 | 结果 |
+|---|---|
+| PR #25 合并状态 | `MERGED`；Merge `6a6a46eb68d3805dc44081d857777fbaf4d2047b`；2026-11-26T01:40:01Z |
+| PR CI Run `45736875377` | `static-gate` success（01:36:57Z）、`gui-regression` success（01:38:06Z）、`control-plane-tests` success（01:39:15Z） |
+| 证据评论 | https://github.com/hayden726020/Imperial-loop/pull/25#issuecomment-7180001376 |
+| 主线 CI Run `45737288687` | head `6a6a46e`；`static-gate` success（01:40:29Z）、`gui-regression` success（01:41:46Z）、`control-plane-tests` success（01:42:47Z） |
+| 合并后快速门禁 | Stage 0 PASS（171 份文本，DOCX 哈希未变）；Stage 1 TEST-01～09 PASS；unittest 25 tests OK，7.191s；CI 等价 Ruff 通过 |
+| 合并后迁移连续性 | 全新临时 SQLite `001–013` 与既有 `012→013` 均得到 13 份迁移及 `013_knowledge_skill_ledger`；重复执行幂等 |
+| 合并后 Stage 1–7 全量回归 | 347 passed，242.44s |
 
 ## 7. 集中独立复审队列
 
