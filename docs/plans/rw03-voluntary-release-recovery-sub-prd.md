@@ -108,4 +108,3 @@
 | `python -m pytest tests/stage4_* tests/stage5_* tests/stage6_* tests/stage7_*` | 139 passed |
 
 说明：`tests/stage1_worker` 的 httpx `[::1]` 环境错误与 `tests/stage1_gui_v02` 的 Playwright 缺失为基线已存在的问题，本次未纳入执行（与 RW-01 回执一致）。
-
