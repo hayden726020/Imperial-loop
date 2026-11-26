@@ -4,14 +4,21 @@
 
 | 项目 | 内容 |
 |---|---|
-| 日期 | 2026-11-25 |
+| 日期 | 2026-11-25（2026-11-26 状态同步） |
 | 授权 | 所有者《Hungerg 独立工程集成与合并专项指令 V2.0》 |
 | 范围 | 仅集成已批准的 ST3-S1 至 ST7-S1 历史工程；不含 ST8 新功能 |
-| 主线基线 | `6a6a46eb68d3805dc44081d857777fbaf4d2047b`（Batch-6 合并后，最终台账同步起点） |
-| 审查状态 | Batch-2～Batch-6 保持 `pending_independent_review`；RW-01、RW-03 与未注册动作键加固的集中复审及合并状态见 §9 |
+| 历史主线基线 | `6a6a46eb68d3805dc44081d857777fbaf4d2047b`（Batch-6 合并后、当时台账同步起点）；当前主线以 GitHub `main` 提交记录与 [README](../../README.md) 为准 |
+| 审查状态 | Batch-2～Batch-6 的完整范围独立 PASS 未被证明，保持 `pending_independent_review`；集中复审仅覆盖 RW-01、RW-03 与未注册动作键默认拒绝三项缺陷，其合并与工程验证状态见 §9 与 [历史缺陷修复最终收口报告](historical-defects-final-closure.md) |
 | 证据规则 | 未实际执行标 `[待验证]`；本地执行标 `[实测]`；历史记录标 `[文档依据·未实测]` |
 
 本台账不证明产品刑部验收、正式发布、阶段关闭或跨物理机恢复。所有自动化测试、权限检查、安全门禁和迁移连续性检查仍为必需项。
+
+### 0.1 后续状态更新（2026-11-26）
+
+- `[实测]` Batch-2～Batch-6 的指定工程切片已分别随 PR #21（Stage 3）、#22（Stage 4）、#23（Stage 5）、#24（Stage 6）、#25（Stage 7）整批合入 `main`；Batch-6 台账随 PR #26 同步。本台账 §1–§6 的 Merkle/回归数字为当时检查点记录，不再表示“尚未合并”。
+- `[实测]` 集中独立复审的三项缺陷已闭环并合入：RW-01 经 PR #27、RW-03 经 PR #28、未注册动作键默认拒绝经 PR #29，状态均为 `review_passed / merged / verified`（见 §9）。因此 §2.3、§3.3 中“需独立复审确认”的对应条目已有工程结论，但不扩展到各批次完整范围。
+- `[实测]` PR #30 更新 README，PR #31 恢复 Stage 0 六份基线文档链接并同步收口台账；当前主线 CI Run `45767250307` 三个 Job 全 success。
+- **审查范围边界**：`pending_independent_review` 表示原批次全部重点（§7 队列）尚未获得完整范围的独立 PASS；三项缺陷闭环不构成 Stage 3–7 整体独立验收通过，也不构成产品刑部验收或阶段关闭。D-01～D-04、O-01 继续保留为未决项（见 §9.4）。
 
 ## 1. 批次总览
 
@@ -21,7 +28,7 @@
 | Batch-3 | ST4-S1 → S2 | `013dc60d7d1875814633405d2eacaf1e50ffe38f` | 009 | `feat/hungerg-batch3-stage4-integration` | PR #22 已合并；Merge `fad00ab`；合并后回归通过 |
 | Batch-4 | ST5-S1 → S2 | `c808b46622d48f5677aec5033b98d715838fd4bf` | 010、011 | `feat/hungerg-batch4-stage5-integration` | PR #23 已合并；Merge `96bf194`；合并后回归通过 |
 | Batch-5 | ST6-S1 | `b03bc7066ca9f89e50913aa603f70af0e37ce837` | 012 | `feat/hungerg-batch5-stage6-integration` | PR #24 已合并；Merge `2a370c7`；合并后回归通过 |
-| Batch-6 | ST7-S1 | `0a1b1995921059ebee57a9852abde9045f680f16` | 013 | `feat/hungerg-batch6-stage7-integration` | PR #25 已合并；Merge `6a6a46e`；合并后回归通过；`pending_independent_review` |
+| Batch-6 | ST7-S1 | `0a1b1995921059ebee57a9852abde9045f680f16` | 013 | `feat/hungerg-batch6-stage7-integration` | PR #25 已合并；Merge `6a6a46e`；合并后回归通过；`pending_independent_review`（完整范围；三项缺陷收口见 §9） |
 
 各来源尾提交均线性包含本批次此前切片；后续批次必须从当时最新 `origin/main` 新建独立工作树，按整批 `--no-ff` 合并，不改写来源历史。
 
@@ -60,7 +67,7 @@
 
 - `[实测]` 新增回归复现并修复：队列领取成功、任务仍为 `ready`、尚未开始执行时 Worker 掉线，原实现不会重入队；修复后保留原优先级与入队时间，`requeue_count+1`，新租约 fencing token 为 2。
 - `[待验证]` Daemon 在 `_claim_lock` 内执行网络 I/O，网络阻塞可能推迟本地 abort 处理；本轮未改并发模型。
-- `[待验证]` 主动 `release_lease`/`abandon` 与已领取队列项的自动恢复关系未纳入本轮回归；需独立复审确认契约。
+- `[待验证]` 主动 `release_lease`/`abandon` 与已领取队列项的自动恢复关系未纳入本轮回归（截至当时）；后续由 RW-03 集中复审确认并修复，经 PR #28 合入 `main`，见 §9。
 - `[待验证]` SQLite 迁移执行原子性与跨物理机断电恢复仍属既有基础设施风险，不能由本机测试推定通过。
 
 ## 3. Batch-3 阶段 4 收口记录
@@ -92,7 +99,7 @@
 ### 3.3 当前风险
 
 - `[待验证]` 本地 Git/Worktree 适配器与 M1–M3 门禁的独立复审尚未进行；本机 E2E 不等于真实 GitHub 分支保护或跨物理机验收。
-- `[待验证]` 既有 `task_transition` 路径与受控合并门禁的优先级需独立复审确认，不能由绿色测试推定不存在绕过路径。
+- `[待验证]` 既有 `task_transition` 路径与受控合并门禁的优先级需独立复审确认（截至当时）；后续由 RW-01 集中复审确认并修复，经 PR #27 合入 `main`，见 §9。
 - `[实测]` 只读静态审计确认 `evaluate_multimodule_requirements` 对无快照历史交付按空快照放行；ST4-S1 子 PRD 明确这是零破坏兼容策略，因此本轮不改变其业务语义，但保留给集中独立复审。
 - `[实测]` `record_ci_check` 接受具备权限的请求方上报结果，未内置外部 CI 平台签名验证；`module.rule.manage` 包含 DEVELOPER。两项均为来源实现现状，不等于真实 GitHub 保护已验证，须在集中复审中确认威胁模型。
 - `[需开发]` 009 前已有交付在新增匹配规则后不会被追溯冻结；需补充“缺 CI/层/审批不得静默放行，或明确接受 legacy fail-open”的契约回归。
@@ -254,6 +261,8 @@
 | Batch-5 / `72064ac` | 日期/跨项目校验、并发只读评估、历史状态与 tier 写入语义 | `pending_independent_review` |
 | Batch-6 | 知识/Skill 状态机、精确引用版本资格、凭据过滤、激活/吊销 | `pending_independent_review` |
 | Batch-6 / `b5923b9` | active 头表约束、被引用版本 approved/active 事件、历史版本终态引用语义 | `pending_independent_review` |
+
+上表中的 `pending_independent_review` 指**原批次全部重点**尚无完整范围的独立 PASS；截至 2026-11-26，集中复审只对三项具体缺陷给出工程结论：RW-01（旧 `task_transition` 绕过合并门禁）、RW-03（主动释放后队列漏单）与未注册动作键默认拒绝，均经 PR #27/#28/#29 合入并标记 `review_passed / merged / verified`（见 §9）。其余队列项（如 Batch-4 发布并发语义、Batch-5 历史状态/tier 写入、Batch-6 历史版本终态引用、D-01～D-04）仍按原状态保留，不因三项缺陷闭环而改为通过。
 
 ### 7.1 只读风险审计与批次处置
 
