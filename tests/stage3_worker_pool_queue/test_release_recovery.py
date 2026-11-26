@@ -118,7 +118,7 @@ def test_rw03_03_stale_epoch_and_fencing_rejected(client, db_url):
     lease = claimed["lease"]
     attempt = claimed["attempt"]
     current = s3.get_task(client, team["developer_token"], task["id"])
-    running = s3.transition(
+    s3.transition(
         client, team, current, "start_execution", "ready", "rw33", actor="worker_token"
     )
 
