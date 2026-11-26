@@ -4,12 +4,12 @@
 
 | 字段 | 内容 |
 |---|---|
-| 版本 | v1.2（阶段 7 S1 检查点同步） |
-| 日期 | 2026-11-25 |
+| 版本 | v1.3（阶段 2–7 工程集成与三项缺陷收口同步） |
+| 日期 | 2026-11-26 |
 | 依据 | Master PRD V1.0 §12/§13.5、V3.2、所有者《全项目自主研发授权与执行总指令 V1.0》、所有者 2026-11-24 方案 A 冷启动合并特批、[授权补充协议](../standards/autonomous-stage2-9-supplement.md) |
-| 基线 | 本地 `main` `0a99596`（PR #18，叠加 PR #5 `d6a9187` / PR #6 `7a089e1` / PR #7 `44e7475` / PR #9 `6bf0053` / PR #10 `ebbdb8c` / PR #11 `799703b` / PR #12 `8b49fb3` / PR #13 `51dab65` / PR #14 `c622228` / PR #15 `9285b4b` / PR #16 `e81c15c` / PR #17 `7d8331d` / PR #19 `3e2fa5c`）；远端未复核 |
-| 当前状态 | 阶段 1 已关：最终冻结 run `45111553435` / PR #4 / 本地 `main 8111fec`；首绿 run `45044820832` 保留在既有历史台账。阶段 2 控制面 S1 `b9246d0` → S2 `bcd8030` → S3 `e2aaa07` → S4 `1d63cdf` → S5 `e156917` 已按所有者 2026-11-24 **方案 A（一次性冷启动合并特批）**经 PR #10 以 `--no-ff` 历史与 `001`–`006` 六份迁移合入 `main` `ebbdb8c`；合后主线回执 108/108（`[文档依据·未实测]`）。**阶段 2 真实端到端与产品刑部独立验收尚未完成，阶段 2 未宣布产品级关闭**；阶段 3 ST3-S1（`feat/stage3-s1-worker-fencing-handoff`，基线 `ebbdb8c`，提交 `a6782b5`）、ST3-S2（`feat/stage3-s2-worker-daemon-fencing`，基线 `a6782b5`，提交 `3fd48ed`）与 ST3-S3（`feat/stage3-s3-worker-pool-queue`，基线 `3fd48ed`，提交 `1560f2a`）均已通过 Grok 工程复核并在本地隔离分支提交，**均未合入 `main`**；阶段 4 第一切片 ST4-S1（`feat/stage4-s1-multimodule-ci-merge-tier`，基线 `1560f2a`，提交 `3ac7f17`）已通过 Grok 工程复核并在本地隔离分支提交，**未合入 `main`**；阶段 4 第二切片 ST4-S2（`feat/stage4-s2-multimodule-e2e-regression`，基线 `3ac7f17`，提交 `013dc60`）已通过 Grok 工程复核并在本地隔离分支提交，**未合入 `main`**；阶段 5 第一切片 ST5-S1（`feat/stage5-s1-bug-lifecycle-ledger`，基线 `013dc60`，提交 `e523c34`）与第二切片 ST5-S2（`feat/stage5-s2-release-rollback-ledger`，基线 `e523c34`，提交 `c808b46`）均已通过 Grok 工程复核并在本地隔离分支提交，**均未合入 `main`**；阶段 6 首切片 ST6-S1（`feat/stage6-s1-org-governance-ledger`，基线 `c808b46`，提交 `b03bc70`）已通过 Grok 工程终审并在本地隔离分支提交，**未合入 `main`**；阶段 7 首切片 ST7-S1（`feat/stage7-s1-knowledge-skill-ledger`，基线 `b03bc70`，提交 `0a1b199`）已通过 Grok 工程终审并在本地隔离分支提交，**未合入 `main`**；阶段 4–9 未完成；以上为本地引用 |
-| 可续接入口 | 本文件、[S1–S4 检查点台账](../reports/stage2-s1-s4-control-plane-checkpoint.md)、[S5 全链整合报告](../reports/stage2-s5-mvp-integration-report.md)、[阶段 3 S1–S2 检查点台账](../reports/stage3-s1-s2-worker-checkpoint.md)、[阶段 3 S3 队列检查点台账](../reports/stage3-s3-worker-pool-queue-checkpoint.md)、[阶段 4 S1 多模块门禁检查点台账](../reports/stage4-s1-multimodule-ci-checkpoint.md)、[阶段 4 S2 本地多模块端到端检查点台账](../reports/stage4-s2-multimodule-e2e-checkpoint.md)、[阶段 5 S1 Bug 自动闭环检查点台账](../reports/stage5-s1-bug-lifecycle-checkpoint.md)、[阶段 5 S2 构建/发布/回滚检查点台账](../reports/stage5-s2-release-rollback-checkpoint.md)、[阶段 6 S1 组织/部门编制、认证与账号池/额度治理检查点台账](../reports/stage6-s1-org-governance-checkpoint.md)、[阶段 7 S1 礼部知识记忆与可复用 Skill 经验沉淀检查点台账](../reports/stage7-s1-knowledge-skill-checkpoint.md)、[首切片子 PRD](stage2-mvp-first-slice-sub-prd.md)、[首切片任务计划](stage2-mvp-first-slice-task-plan.md)、[覆盖矩阵](../standards/master-prd-coverage-matrix.md)；下一可续接：ST8-S1（可观测性/脱敏诊断导出、内阁群聊账本与中台总览聚合后端：CORE-013 / CORE-015，支撑 CORE-012）`[待准入]` |
+| 历史基线 | 截至当时的本地主线 `0a99596`（PR #18）及此前 PR #5/6/7/9/10/11/12/13/14/15/16/17/19 引用仅用于追溯历史检查点；当前主线以 GitHub `main` 提交记录与 [README](../../README.md) 为准，不在本文件固定会迅速过期的 SHA |
+| 当前状态 | 阶段 1 已关：最终冻结 run `45111553435` / PR #4，首绿 run `45044820832` 保留在既有历史台账。阶段 2 控制面 S1 `b9246d0` → S2 `bcd8030` → S3 `e2aaa07` → S4 `1d63cdf` → S5 `e156917` 已按所有者 2026-11-24 **方案 A（一次性冷启动合并特批）**经 PR #10 `ebbdb8c` 以 `--no-ff` 历史与 `001`–`006` 六份迁移合入 `main`；合后主线回执 108/108（`[文档依据·未实测]`）。**阶段 2 真实端到端与产品刑部独立验收尚未完成，阶段 2 未宣布产品级关闭**。阶段 3–7 指定工程切片已分别经 [PR #21](https://github.com/hayden726020/Imperial-loop/pull/21)、[#22](https://github.com/hayden726020/Imperial-loop/pull/22)、[#23](https://github.com/hayden726020/Imperial-loop/pull/23)、[#24](https://github.com/hayden726020/Imperial-loop/pull/24)、[#25](https://github.com/hayden726020/Imperial-loop/pull/25) 整批合入 `main`，Batch-2～Batch-6 台账随 [PR #26](https://github.com/hayden726020/Imperial-loop/pull/26) 同步；三项集中复审缺陷修复经 [PR #27](https://github.com/hayden726020/Imperial-loop/pull/27)、[#28](https://github.com/hayden726020/Imperial-loop/pull/28)、[#29](https://github.com/hayden726020/Imperial-loop/pull/29) 合入并工程验证，收口见 [历史缺陷修复最终收口报告](../reports/historical-defects-final-closure.md)。PR #30 更新 README、PR #31 恢复 Stage 0 链接并同步收口台账。**代码合入与工程验证不等于阶段正式关闭或产品刑部验收；阶段 3–9 尚未完成正式验收**。§3 各检查点中的隔离分支与短 SHA 均为截至当时的历史引用 |
+| 可续接入口 | 本文件、[S1–S4 检查点台账](../reports/stage2-s1-s4-control-plane-checkpoint.md)、[S5 全链整合报告](../reports/stage2-s5-mvp-integration-report.md)、[阶段 3 S1–S2 检查点台账](../reports/stage3-s1-s2-worker-checkpoint.md)、[阶段 3 S3 队列检查点台账](../reports/stage3-s3-worker-pool-queue-checkpoint.md)、[阶段 4 S1 多模块门禁检查点台账](../reports/stage4-s1-multimodule-ci-checkpoint.md)、[阶段 4 S2 本地多模块端到端检查点台账](../reports/stage4-s2-multimodule-e2e-checkpoint.md)、[阶段 5 S1 Bug 自动闭环检查点台账](../reports/stage5-s1-bug-lifecycle-checkpoint.md)、[阶段 5 S2 构建/发布/回滚检查点台账](../reports/stage5-s2-release-rollback-checkpoint.md)、[阶段 6 S1 组织/部门编制、认证与账号池/额度治理检查点台账](../reports/stage6-s1-org-governance-checkpoint.md)、[阶段 7 S1 礼部知识记忆与可复用 Skill 经验沉淀检查点台账](../reports/stage7-s1-knowledge-skill-checkpoint.md)、[首切片子 PRD](stage2-mvp-first-slice-sub-prd.md)、[首切片任务计划](stage2-mvp-first-slice-task-plan.md)、[覆盖矩阵](../standards/master-prd-coverage-matrix.md)、[历史缺陷修复最终收口报告](../reports/historical-defects-final-closure.md)、[历史集成台账](../reports/hungerg-historical-integration-ledger.md)；下一可续接：ST8-S1（可观测性/脱敏诊断导出、内阁群聊账本与中台总览聚合后端：CORE-013 / CORE-015，支撑 CORE-012）`[待准入]` |
 
 Master §12 的三个里程碑不可混淆：阶段 2 技术 MVP、阶段 5 首个集成产品版本、阶段 9 五人团队完整目标版本。阶段 2–8 的日常 QA 由团队承担；阶段 5/8 主观产品体验与阶段 9 所有者最终裁决单独保留。
 
@@ -18,17 +18,17 @@ Master §12 的三个里程碑不可混淆：阶段 2 技术 MVP、阶段 5 首�
 | 阶段 | 目标 | CORE 关联 | 主要依赖 | 验收与证据 | 放行责任 | 阻塞/续接 |
 |---|---|---|---|---|---|---|
 | 2 最小端到端 MVP | 皇帝下旨→内阁→户部准入→兵部调度→工部子 PRD/开发→刑部独立验收→受控合并→内阁回奏 | 001/002/003/004/005/006/007/008/012/015 | 阶段 1 账本/权限/Worker/GUI；真实 Git/Worker/执行器；产品刑部 | MVP-A/B/C 真实端到端 + NEG-01~12 适用项；Task→Revision→Attempt→Git→测试→合并→回奏 | 工程关口：规划师记录 + Grok 独立复核；正式记录权属 `[待裁决]`；产品刑部真实验收为阶段关闭前提 | S1–S5 已按所有者 2026-11-24 方案 A 冷启动特批经 PR #10 `ebbdb8c` 合入 `main`（合后 108/108 回执，`[文档依据·未实测]`）；S2 冷启动与 `004/005/006` 合流顺序已落地；**真实端到端与产品刑部独立验收未完成，阶段 2 未关闭**；真实模型/额度/Worker/远端 Git 未验；S1–S5 均只做控制面与账本 |
-| 3 多 Worker 协作 | 成员机资源分配、并发隔离、断电排队、租约与安全接力 | 003/005/007/015 | 阶段 2；多机/多 Worker 环境 | 多机并发不超售；旧租约不可覆盖；断线恢复或安全等待 | 工程关口 + Grok；M3 特别审批 | ST3-S1 `a6782b5` / ST3-S2 `3fd48ed` / ST3-S3 `1560f2a` 已本地提交并通过 Grok 工程复核，均未合入 `main`；跨物理机/断电实验未验；资源硬限需真机 |
-| 4 工程质量完整化 | 多模块 Git/PR/CI、刑部多层审查、合并分级与回归 | 001/003/007/008/015 | 阶段 2/3；多模块测试项目 | 需求→代码→独立验收→合并证据全链稳定；返工回归 | 工程关口 + Grok；M3/R3 例外 | ST4-S1 `3ac7f17` 与 ST4-S2 `013dc60` 均已通过 Grok 工程复核并本地提交、未合入 `main`；多模块 CI/合并分级与本地 Git/Worktree 端到端未产品验收；GitHub Free 自建门禁 |
-| 5 Bug 与交付集成版 | Bug 自动派单、构建/发布、真实复测/回滚、三端兼容追踪 | 009/010/013/015 | 阶段 2–4；构建/发布环境 | 报告 Bug→目标环境复测→版本分发/结案不混淆 | 工程关口 + Grok；**阶段 5 主观体验所有者** | ST5-S1 `e523c34` 与 ST5-S2 `c808b46` 均已通过 Grok 工程复核并本地提交、未合入 `main`；构建/发布/回滚未接真实 CI/KMS/部署；Android 真机未验 |
-| 6 组织/资源治理扩展 | 军机处、吏部、户部、兵部、理藩院规划/编制/认证/账号接入增强 | 004/006/014/003/005 | 阶段 2–5；组织与账号策略 | 各部门关键场景可验；授权/额度/资源策略有效 | 工程关口 + Grok；额度/组织所有者 | ST6-S1 `b03bc70` 已通过 Grok 工程终审并本地提交、未合入 `main`；组织/账号/额度策略未产品验收；付费调用禁止 |
-| 7 知识成长与继承 | 礼部 S1–S3 Skill 候选/验证/发布/继承、项目知识、Agent 档案 | 011 | 阶段 2–6；知识/Skill 存储 | 正式与候选 Skill 区分；来源可追踪；失效可处理 | 工程关口 + Grok；S3 发布责任 | ST7-S1 `0a1b199` 已通过 Grok 工程终审并本地提交、未合入 `main`；知识/Skill 生态与模型进化未产品验收；不得以文档冒充能力 |
+| 3 多 Worker 协作 | 成员机资源分配、并发隔离、断电排队、租约与安全接力 | 003/005/007/015 | 阶段 2；多机/多 Worker 环境 | 多机并发不超售；旧租约不可覆盖；断线恢复或安全等待 | 工程关口 + Grok；M3 特别审批 | ST3-S1~S3（`a6782b5`/`3fd48ed`/`1560f2a`）经 PR #21 整批合入 `main`，RW-03 释放恢复修复经 PR #28 合入；跨物理机/断电实验未验；资源硬限需真机；阶段未关闭 |
+| 4 工程质量完整化 | 多模块 Git/PR/CI、刑部多层审查、合并分级与回归 | 001/003/007/008/015 | 阶段 2/3；多模块测试项目 | 需求→代码→独立验收→合并证据全链稳定；返工回归 | 工程关口 + Grok；M3/R3 例外 | ST4-S1/S2（`3ac7f17`/`013dc60`）经 PR #22 整批合入 `main`，RW-01 合并门禁修复经 PR #27 合入；多模块 CI/合并分级与本地 Git/Worktree 端到端未产品验收；GitHub Free 自建门禁；阶段未关闭 |
+| 5 Bug 与交付集成版 | Bug 自动派单、构建/发布、真实复测/回滚、三端兼容追踪 | 009/010/013/015 | 阶段 2–4；构建/发布环境 | 报告 Bug→目标环境复测→版本分发/结案不混淆 | 工程关口 + Grok；**阶段 5 主观体验所有者** | ST5-S1/S2（`e523c34`/`c808b46`）经 PR #23 整批合入 `main`；构建/发布/回滚未接真实 CI/KMS/部署；Android 真机未验；阶段未关闭 |
+| 6 组织/资源治理扩展 | 军机处、吏部、户部、兵部、理藩院规划/编制/认证/账号接入增强 | 004/006/014/003/005 | 阶段 2–5；组织与账号策略 | 各部门关键场景可验；授权/额度/资源策略有效 | 工程关口 + Grok；额度/组织所有者 | ST6-S1（`b03bc70`）经 PR #24 合入 `main`；组织/账号/额度策略未产品验收；付费调用禁止；阶段未关闭 |
+| 7 知识成长与继承 | 礼部 S1–S3 Skill 候选/验证/发布/继承、项目知识、Agent 档案 | 011 | 阶段 2–6；知识/Skill 存储 | 正式与候选 Skill 区分；来源可追踪；失效可处理 | 工程关口 + Grok；S3 发布责任 | ST7-S1（`0a1b199`）经 PR #25 合入 `main`；知识/Skill 生态与模型进化未产品验收；不得以文档冒充能力；阶段未关闭 |
 | 8 GUI 与治理完整化 | 第 20 章纳入视图、治理/审计/健康、复杂恢复与可视化 | 012/015/013 | 阶段 2–7；完整 GUI/可观测 | 全域可观测且不虚构状态；安全机制持续完善 | 工程关口 + Grok；**阶段 8 完整 GUI 集中体验所有者** | 完整 GUI/复杂恢复未开发；主观体验单独保留；下一步 ST8-S1 `[待准入]` |
 | 9 五人团队完整版验收 | 全量 CORE、场景、权限、工程与负向系统级回归 | 001–015 | 阶段 2–8 全部 | 覆盖矩阵无未经批准缺项；真实数据/工程证据齐全；最终版本 | Grok 独立复核 + **所有者最终裁决** | 阶段 2–8 不得预填；最终产品体验/发布未完成 |
 
 ## 2. CORE 到阶段映射
 
-| CORE | 首次落地 | 完整验收 | 当前状态（阶段 1 后） |
+| CORE | 首次落地 | 完整验收 | 当前状态（截至阶段 1；后续合并与验收进度见上表与 §3） |
 |---|---|---|---|
 | CORE-001 中央任务账本 | 1 | 9 | 部分实现 |
 | CORE-002 自然语言下旨 | 2 | 9 | 开发中（S1 `b9246d0` 经 PR #10 `ebbdb8c` 已合入 `main`；合后 108/108 回执；待真实端到端与产品刑部验收） |
@@ -46,7 +46,7 @@ Master §12 的三个里程碑不可混淆：阶段 2 技术 MVP、阶段 5 首�
 | CORE-014 账号池/额度治理 | 2 | 9 | 开发中（S3 `e2aaa07` 经 PR #10 `ebbdb8c` 已合入 `main`；真实额度未接线） |
 | CORE-015 安全审计/应急 | 1 | 9 | 部分实现 |
 
-本表是计划映射，不改变 Master 原始 CORE 或覆盖矩阵状态；每阶段完成时回填同一覆盖矩阵。
+本表是计划映射，不改变 Master 原始 CORE 或覆盖矩阵状态；每阶段完成时回填同一覆盖矩阵。表中状态为阶段 1 后的历史口径；阶段 3–7 指定工程切片已合入 `main`（PR #21–#25），但正式阶段验收与产品刑部验收未完成，因此不把任何 CORE 改为“已验证”。当前口径以 [覆盖矩阵](../standards/master-prd-coverage-matrix.md) 与 [历史缺陷修复最终收口报告](../reports/historical-defects-final-closure.md) 为准。
 
 ## 3. 阶段 2 切片与首个可实现工作
 
@@ -77,71 +77,71 @@ S1–S4 四个控制面切片与 S5 全链整合均已通过 Grok 独立工程�
 
 - 合入 `main` 不等于产品验收通过或阶段 2 关闭；**真实端到端与产品刑部独立验收仍未完成**，Grok 复核不能替代刑部。
 - S5 端到端在临时本地 Git 仓库/Worktree（仅 `git config --local`）完成；真实远端 Git、真实消息与付费调用未执行，标 `[需开发]`/`[待验证]`。
-- 阶段 3 ST3-S1/ST3-S2/ST3-S3 已通过 Grok 工程复核并本地提交，均未合入 `main`；阶段 4 S1–S2 的检查点见 §3.3。
+- 阶段 3 ST3-S1/ST3-S2/ST3-S3 当时已通过 Grok 工程复核并本地提交，后续经 PR #21 整批合入 `main`；阶段 4 S1–S2 的检查点见 §3.3。
 
 ### 3.2 阶段 3 S1–S3 检查点（2026-11-24）
 
 | 切片 | 主要 CORE | 分支 | Commit | Grok 工程复核 | 状态 |
 |---|---|---|---|---|---|
-| ST3-S1 | CORE-005；支撑 003/007/015 | `feat/stage3-s1-worker-fencing-handoff`（基线 `ebbdb8c`） | `a6782b5ad640a7e1cb8012091b6a84584c71f46d` | `tests/stage3_worker_fencing` 20/20 passed，6.68s；哈基米全量 128/128（`[文档依据·未实测]`） | 本地提交；未合入 `main` |
-| ST3-S2 | CORE-005；支撑 003/007/015 | `feat/stage3-s2-worker-daemon-fencing`（基线 `a6782b5`） | `3fd48ed458a66aa1180cece0973216ef7ab765df` | `tests/stage3_worker_daemon` + `test_worker_daemon_unit.py` + `tests/stage3_worker_fencing` 46/46 passed，14.01s；哈基米全量 154/154（`[文档依据·未实测]`） | 本地提交；未合入 `main` |
-| ST3-S3 | CORE-005；支撑 003/007/015 | `feat/stage3-s3-worker-pool-queue`（基线 `3fd48ed`） | `1560f2aef88af019e2fd3a4a93565270d7561374` | `tests/stage3_worker_pool_queue` + `tests/stage3_worker_daemon` + `test_worker_daemon_unit.py` + `tests/stage3_worker_fencing` 61/61 passed，33.08s；哈基米全量 169/169（`[文档依据·未实测]`） | 本地提交；未合入 `main` |
+| ST3-S1 | CORE-005；支撑 003/007/015 | `feat/stage3-s1-worker-fencing-handoff`（基线 `ebbdb8c`） | `a6782b5ad640a7e1cb8012091b6a84584c71f46d` | `tests/stage3_worker_fencing` 20/20 passed，6.68s；哈基米全量 128/128（`[文档依据·未实测]`） | 经 [PR #21](https://github.com/hayden726020/Imperial-loop/pull/21) 合入 `main`；未产品验收 |
+| ST3-S2 | CORE-005；支撑 003/007/015 | `feat/stage3-s2-worker-daemon-fencing`（基线 `a6782b5`） | `3fd48ed458a66aa1180cece0973216ef7ab765df` | `tests/stage3_worker_daemon` + `test_worker_daemon_unit.py` + `tests/stage3_worker_fencing` 46/46 passed，14.01s；哈基米全量 154/154（`[文档依据·未实测]`） | 经 PR #21 合入 `main`；未产品验收 |
+| ST3-S3 | CORE-005；支撑 003/007/015 | `feat/stage3-s3-worker-pool-queue`（基线 `3fd48ed`） | `1560f2aef88af019e2fd3a4a93565270d7561374` | `tests/stage3_worker_pool_queue` + `tests/stage3_worker_daemon` + `test_worker_daemon_unit.py` + `tests/stage3_worker_fencing` 61/61 passed，33.08s；哈基米全量 169/169（`[文档依据·未实测]`） | 经 PR #21 合入 `main`；未产品验收 |
 
 - ST3-S1 含 `migrations/007_worker_fencing_handoff.sql` 与不可变 `lease_handoffs` 台账；ST3-S2 零新增迁移；ST3-S3 新增 `migrations/008_worker_pool_queue.sql`（容量视图、离线排队、`claim-next`、断线自动重入队），`001`–`007` 零改动，5 个既有测试文件共 14 行迁移断言同步。
-- 阶段 3 三份契约与其迁移位于对应工程分支，尚未合入 `main`，本文件不提供其相对链接；完整回执与口径备注见 [阶段 3 S1–S2 检查点台账](../reports/stage3-s1-s2-worker-checkpoint.md) 与 [阶段 3 S3 队列检查点台账](../reports/stage3-s3-worker-pool-queue-checkpoint.md)。
+- 阶段 3 三份契约与 `007`/`008` 迁移当时位于对应工程分支，现已随 PR #21 合入 `main`；契约见 [S1 子 PRD](stage3-s1-worker-fencing-handoff-sub-prd.md)、[S2 子 PRD](stage3-s2-worker-daemon-fencing-sub-prd.md)、[S3 子 PRD](stage3-s3-worker-pool-queue-sub-prd.md)，完整回执与口径备注见 [阶段 3 S1–S2 检查点台账](../reports/stage3-s1-s2-worker-checkpoint.md) 与 [阶段 3 S3 队列检查点台账](../reports/stage3-s3-worker-pool-queue-checkpoint.md)。
 - 工程复核不等同产品刑部验收；阶段 2 与阶段 3 均未关闭；阶段 4 S1–S2 已转入 §3.3。
 
 ### 3.3 阶段 4 S1–S2 检查点（2026-11-24）
 
 | 切片 | 主要 CORE | 分支 | Commit | Grok 工程复核 | 状态 |
 |---|---|---|---|---|---|
-| ST4-S1 | CORE-007 / CORE-008；支撑 001/003/015 | `feat/stage4-s1-multimodule-ci-merge-tier`（基线 `1560f2a`） | `3ac7f178ea6747745a13d9332b27081cca722cae` | 8 套件 114/114 passed，52.05s；哈基米全量 195/195（`[文档依据·未实测]`） | 本地提交；未合入 `main` |
-| ST4-S2 | CORE-007 / CORE-008；支撑 001/003/015 | `feat/stage4-s2-multimodule-e2e-regression`（基线 `3ac7f17`） | `013dc60d7d1875814633405d2eacaf1e50ffe38f` | R2 `tests/stage4_multimodule_e2e` 11/11 passed，35.78s；哈基米 11/11（42.09s）与既有 195/195 合计 206/206（`[文档依据·未实测]`） | 本地提交；未合入 `main` |
+| ST4-S1 | CORE-007 / CORE-008；支撑 001/003/015 | `feat/stage4-s1-multimodule-ci-merge-tier`（基线 `1560f2a`） | `3ac7f178ea6747745a13d9332b27081cca722cae` | 8 套件 114/114 passed，52.05s；哈基米全量 195/195（`[文档依据·未实测]`） | 经 [PR #22](https://github.com/hayden726020/Imperial-loop/pull/22) 合入 `main`；未产品验收 |
+| ST4-S2 | CORE-007 / CORE-008；支撑 001/003/015 | `feat/stage4-s2-multimodule-e2e-regression`（基线 `3ac7f17`） | `013dc60d7d1875814633405d2eacaf1e50ffe38f` | R2 `tests/stage4_multimodule_e2e` 11/11 passed，35.78s；哈基米 11/11（42.09s）与既有 195/195 合计 206/206（`[文档依据·未实测]`） | 经 PR #22 合入 `main`；未产品验收 |
 
 - ST4-S1 改动 20 files（+3394/−21）：6 个 `control_plane/` 模块、新增 `migrations/009_multimodule_ci_merge_tier.sql`（规则/快照/CI/层/M3 审批五表与 6 个 append-only 触发器）、6 个既有测试文件共 18 行迁移断言 8→9、`tests/stage4_multimodule_ci/` 5 文件 26 条用例与两份 v0.3 冻结契约；`migrations/001`–`008` 零改动。
 - ST4-S1 实现口径：快照在 `create_delivery` 同事务按路径段边界冻结；空快照项目零新增拒绝；快照非空时 `functional` 派生与层端点并入交付提交人（403 `self_acceptance_forbidden` 且整笔不落库）；CI 终态更新需新幂等键；6 原因码由 `merge-gate-check`/`create_merge` 共用；effective=M3 强制 `supreme_governor` 并兼容 006 CHECK；新增 10 个端点。
-- ST4-S1 契约、009 迁移与新测试套件位于 ST4-S1 工程分支，尚未进入 `main`，本文件不提供其相对链接；完整回执与口径备注见 [阶段 4 S1 多模块门禁检查点台账](../reports/stage4-s1-multimodule-ci-checkpoint.md)。
+- ST4-S1 契约、`009` 迁移与新测试套件当时位于 ST4-S1 工程分支，现已随 PR #22 合入 `main`；契约见 [S1 子 PRD](stage4-s1-multimodule-ci-merge-tier-sub-prd.md)，完整回执与口径备注见 [阶段 4 S1 多模块门禁检查点台账](../reports/stage4-s1-multimodule-ci-checkpoint.md)。
 - ST4-S2 改动 8 files（+2168）：新增 `control_plane/git_adapter.py`（532 行）与 `tests/stage4_multimodule_e2e/` 5 文件（ADAPT-01~07、NEG-4A、E2E-4A/4B/4C 共 11 条用例）；两份已准入 v0.4 冻结契约随分支提交；`migrations/001`–`009` 与既有 195 项测试零改动。
 - ST4-S2 实现口径：四个本地受控接口；规范化 `git rev-parse --git-common-dir` 拒绝与宿主共用 `.git` 的主工作区及全部链接工作区，`check-ref-format` 在隔离目标仓执行；`inspect_delivery_diff` 拒绝 `Plan/` 路径；`merge-tree --write-tree` 丢弃首行 40 位树 OID 解析冲突并保留 `--trivial-merge` 只读回退；受控 `--no-ff` 仅在存在 `MERGE_HEAD` 时 `merge --abort`；`exit_code` 0..255 CI 映射；返工链 `block → reopen → ready → 新 attempt → execution_succeeded → 新 delivery → start_test`。
-- ST4-S2 契约、适配器与新测试套件位于 ST4-S2 工程分支，尚未进入 `main`，本文件不提供其相对链接；完整回执与口径备注见 [阶段 4 S2 本地多模块端到端检查点台账](../reports/stage4-s2-multimodule-e2e-checkpoint.md)。
+- ST4-S2 契约、适配器与新测试套件当时位于 ST4-S2 工程分支，现已随 PR #22 合入 `main`；契约见 [S2 子 PRD](stage4-s2-multimodule-e2e-regression-sub-prd.md)，完整回执与口径备注见 [阶段 4 S2 本地多模块端到端检查点台账](../reports/stage4-s2-multimodule-e2e-checkpoint.md)。
 - 工程复核不等同产品刑部验收；阶段 2、3、4 均未关闭；阶段 5 S1 已转入 §3.4。
 
 ### 3.4 阶段 5 S1–S2 检查点（2026-11-24）
 
 | 切片 | 主要 CORE | 分支 | Commit | Grok 工程复核 | 状态 |
 |---|---|---|---|---|---|
-| ST5-S1 | CORE-009；支撑 001/003/008/015 | `feat/stage5-s1-bug-lifecycle-ledger`（基线 `013dc60`） | `e523c34b8206ceb11a29f2a036e74f6938a923fc` | R2 `tests/stage5_bug_lifecycle` 13/13 passed，4.13s；哈基米 13/13（4.41s）与既有 217/217 合计 230/230（`[文档依据·未实测]`） | 本地提交；未合入 `main` |
-| ST5-S2 | CORE-010；支撑 007/009/015 | `feat/stage5-s2-release-rollback-ledger`（基线 `e523c34`） | `c808b46622d48f5677aec5033b98d715838fd4bf` | R2 `tests/stage5_release_rollback` 20/20 passed，6.19s；哈基米 20/20（6.75s）与既有 230/230 合计 250/250（`[文档依据·未实测]`） | 本地提交；未合入 `main` |
+| ST5-S1 | CORE-009；支撑 001/003/008/015 | `feat/stage5-s1-bug-lifecycle-ledger`（基线 `013dc60`） | `e523c34b8206ceb11a29f2a036e74f6938a923fc` | R2 `tests/stage5_bug_lifecycle` 13/13 passed，4.13s；哈基米 13/13（4.41s）与既有 217/217 合计 230/230（`[文档依据·未实测]`） | 经 [PR #23](https://github.com/hayden726020/Imperial-loop/pull/23) 合入 `main`；未产品验收 |
+| ST5-S2 | CORE-010；支撑 007/009/015 | `feat/stage5-s2-release-rollback-ledger`（基线 `e523c34`） | `c808b46622d48f5677aec5033b98d715838fd4bf` | R2 `tests/stage5_release_rollback` 20/20 passed，6.19s；哈基米 20/20（6.75s）与既有 230/230 合计 250/250（`[文档依据·未实测]`） | 经 PR #23 合入 `main`；未产品验收 |
 
 - ST5-S1 改动 20 files（+2849/−19）：新增 `migrations/010_bug_lifecycle_ledger.sql`（四表、6 个 append-only 触发器、活跃指纹 partial unique index、`version` CAS）、`control_plane/bugs.py`（1033 行）、`tests/stage5_bug_lifecycle/` 5 文件 13 条用例；修改 `api.py`/`models.py`/`schemas.py`/`service.py`（6 动作键、11 端点）；7 个既有测试文件共 24 行迁移断言（23 改 + 1 新增）；两份 v0.3 冻结契约；`migrations/001`–`009` 零改动。
 - 实现口径：指纹仅归一化 `symptom`/`error_signature`，`module_key`/`dedup_key` 原值参与；内部 `_create_fix_task_locked` 同写锁同事务原子派单；8 身份复测/关闭隔离、`retest_round==fix_round`、`duplicate_fix_task` 仅 `fixing/retesting`、显式 reopen 活跃指纹 409；关闭须 `create_merge` + `begin_merge` + `merge` 的 `merged` + `merge_sha`。
-- 契约、010 迁移、内核与测试套件位于 ST5-S1 工程分支，尚未进入 `main`，本文件不提供其相对链接；完整回执与口径备注见 [阶段 5 S1 Bug 自动闭环检查点台账](../reports/stage5-s1-bug-lifecycle-checkpoint.md)。
+- 契约、`010` 迁移、内核与测试套件当时位于 ST5-S1 工程分支，现已随 PR #23 合入 `main`；契约见 [S1 子 PRD](stage5-s1-bug-lifecycle-ledger-sub-prd.md)，完整回执与口径备注见 [阶段 5 S1 Bug 自动闭环检查点台账](../reports/stage5-s1-bug-lifecycle-checkpoint.md)。
 - ST5-S2 改动 21 files（+2655/−26）：新增 `migrations/011_release_rollback_ledger.sql`（六表、8 个 append-only 触发器、构建与生效指针 `version` CAS）、`control_plane/release.py`（755 行）、`tests/stage5_release_rollback/` 5 文件 20 条用例；修改 `api.py`/`models.py`/`schemas.py`/`service.py`（7 动作键、12 端点）；8 个既有测试文件共 31 行迁移断言（29 改 + 2 新增）；两份 v0.3 冻结契约；`migrations/001`–`010` 零改动。
 - ST5-S2 实现口径：构建状态机 `created → verified/failed`（`revoked` 终态不可逆）；R0–R3 环境映射 `R0/dev`、`R1/staging`、`R2/preprod`、`R3/production`；R3 审批绑定 `project_id + build_id + artifact_sha256 + target_env + release_level='R3'`，缺/换包触发 `r3_approval_missing`/`r3_approval_stale`；发布/回滚强制 `supreme_governor`，`403 r3_requires_governor` 在幂等回放前判定；项目级读/写入口非成员统一 `404 not_found`；发布与回滚同事务更新双指针并 CAS；审计经 `audit_events`，对 Bug 三表零写入；`platform_compat_json` 仅记录三端声明。
-- ST5-S2 契约、011 迁移、内核与测试套件位于 ST5-S2 工程分支，尚未进入 `main`，本文件不提供其相对链接；完整回执与口径备注见 [阶段 5 S2 构建/发布/回滚检查点台账](../reports/stage5-s2-release-rollback-checkpoint.md)。
+- ST5-S2 契约、`011` 迁移、内核与测试套件当时位于 ST5-S2 工程分支，现已随 PR #23 合入 `main`；契约见 [S2 子 PRD](stage5-s2-release-rollback-ledger-sub-prd.md)，完整回执与口径备注见 [阶段 5 S2 构建/发布/回滚检查点台账](../reports/stage5-s2-release-rollback-checkpoint.md)。
 - 工程复核不等同产品刑部验收；阶段 2、3、4、5 均未关闭。
 
 ### 3.5 阶段 6 S1 检查点（2026-11-24）
 
 | 切片 | 主要 CORE | 分支 | Commit | Grok 工程复核 | 状态 |
 |---|---|---|---|---|---|
-| ST6-S1 | CORE-004 / CORE-006 / CORE-014；支撑 003 | `feat/stage6-s1-org-governance-ledger`（基线 `c808b46`） | `b03bc7066ca9f89e50913aa603f70af0e37ce837` | R1 30/30（29.92s）不通过 → R2 **32/32 passed（33.33s）**；哈基米 32/32（11.45s）与既有 250/250 合计 282/282（`[文档依据·未实测]`） | 本地提交；未合入 `main` |
+| ST6-S1 | CORE-004 / CORE-006 / CORE-014；支撑 003 | `feat/stage6-s1-org-governance-ledger`（基线 `c808b46`） | `b03bc7066ca9f89e50913aa603f70af0e37ce837` | R1 30/30（29.92s）不通过 → R2 **32/32 passed（33.33s）**；哈基米 32/32（11.45s）与既有 250/250 合计 282/282（`[文档依据·未实测]`） | 经 [PR #24](https://github.com/hayden726020/Imperial-loop/pull/24) 合入 `main`；未产品验收 |
 
 - ST6-S1 改动 22 files（+4203/−33）：新增 `migrations/012_org_governance_ledger.sql`（173 行，六表、4 个 append-only 触发器、2 个 partial unique index、`version` CAS）、`control_plane/org_governance.py`（1320 行）、`tests/stage6_org_governance/` 5 文件 32 条用例；修改 `api.py`/`models.py`/`schemas.py`/`service.py`（13 动作键至 87、16 端点）；9 个既有测试文件共 30 改 + 12 新增 = 42 行迁移断言（另 1 行函数名）；两份 v0.2 冻结契约；`migrations/001`–`011` 零改动。
 - ST6-S1 实现口径：部门九键与 `max_active_agents`；认证 `pending → certified → suspended → revoked`（revoked 终态）；认证入岗在 `COUNT(certified) < max_active_agents` 后对 `org_departments` 行 CAS 并同时 CAS roster，`rowcount != 1` → 409 `stale_version`；吊销理由 ≥8 字符；`credential_ref` 仅 `vault://` 句柄且全部自由文本经 `SECRET_PATTERNS` 扫描；账号池 `subscription`/`api` 分账、`supreme_governor` 独占审批；额度策略默认级/部门级、`quota_usage_ledger` append-only；`evaluate-dispatch` 只读，`department_cap_exceeded` 仅入 `warnings`；路径级跨项目 404、请求体他项 id 返回 200 + `*_missing`。
-- ST6-S1 契约、012 迁移、内核与新测试套件位于 ST6-S1 工程分支，尚未进入 `main`，本文件不提供其相对链接；完整回执与口径备注见 [阶段 6 S1 组织/部门编制、认证与账号池/额度治理检查点台账](../reports/stage6-s1-org-governance-checkpoint.md)。
+- ST6-S1 契约、`012` 迁移、内核与新测试套件当时位于 ST6-S1 工程分支，现已随 PR #24 合入 `main`；契约见 [S1 子 PRD](stage6-s1-org-governance-ledger-sub-prd.md)，完整回执与口径备注见 [阶段 6 S1 组织/部门编制、认证与账号池/额度治理检查点台账](../reports/stage6-s1-org-governance-checkpoint.md)。
 - 工程复核不等同产品刑部验收；阶段 2、3、4、5、6 均未关闭。
 
 ### 3.6 阶段 7 S1 检查点（2026-11-25）
 
 | 切片 | 主要 CORE | 分支 | Commit | Grok 工程复核 | 状态 |
 |---|---|---|---|---|---|
-| ST7-S1 | CORE-011 | `feat/stage7-s1-knowledge-skill-ledger`（基线 `b03bc70`） | `0a1b1995921059ebee57a9852abde9045f680f16` | Grok ST7-S1-08 R1 **31/31 passed（70.22s）**；哈基米 31/31（55.01s）与既有 233/233 合计 264/264（`[文档依据·未实测]`） | 本地提交；未合入 `main` |
+| ST7-S1 | CORE-011 | `feat/stage7-s1-knowledge-skill-ledger`（基线 `b03bc70`） | `0a1b1995921059ebee57a9852abde9045f680f16` | Grok ST7-S1-08 R1 **31/31 passed（70.22s）**；哈基米 31/31（55.01s）与既有 233/233 合计 264/264（`[文档依据·未实测]`） | 经 [PR #25](https://github.com/hayden726020/Imperial-loop/pull/25) 合入 `main`；未产品验收 |
 
 - ST7-S1 改动 23 files（+3855/−37）：新增 `migrations/013_knowledge_skill_ledger.sql`（七表、10 个 append-only 触发器）、`control_plane/knowledge.py`、`tests/stage7_knowledge_skill/` 5 文件 31 条用例；修改 `api.py`/`models.py`/`schemas.py`/`service.py`（15 动作键至 102、17 路由至 142，`/skills/events` 注册于 `/skills/{skill_id}` 之前、`/knowledge/search` 动作键为 `knowledge.search`）；10 个既有测试文件共 35 改 + 17 新增 = 52 行迁移断言同步 12→13（另 2 行函数名修改）；两份 v0.2 冻结契约；`migrations/001`–`012` 零改动。
 - ST7-S1 实现口径：`/submit` 仅收 `outcome="submit"`（含 Skill `rejected → pending`），`/review` 禁收 `submit`，非法 outcome 在 `_idempotent` 之前返回 403；追加新版本同事务将 status 降回 `pending`，并用 `expected_version` 对头表 `version` 做 CAS（`rowcount != 1` 返回 409 `stale_version` 回滚）；服务端内容哈希使用 `strip()` 后单 `\n` 拼接的 UTF-8 SHA-256，请求模型 `extra="forbid"`；全部自由文本经 `SECRET_PATTERNS` 扫描，命中 422 `credential_material_detected`，审计只记字段名；同项目不存在与跨项目统一 404 `not_found`，引用路径对既有业务表零写入。
-- ST7-S1 契约、013 迁移、内核与新测试套件位于 ST7-S1 工程分支，尚未进入 `main`，本文件不提供其相对链接；完整回执与口径备注见 [阶段 7 S1 礼部知识记忆与可复用 Skill 经验沉淀检查点台账](../reports/stage7-s1-knowledge-skill-checkpoint.md)。
-- 工程复核不等同产品刑部验收；阶段 2、3、4、5、6、7 均未关闭；下一可续接步骤 ST8-S1（可观测性/脱敏诊断导出、内阁群聊账本与中台总览聚合后端：CORE-013 / CORE-015，支撑 CORE-012）保持 `[待准入]`。
+- ST7-S1 契约、`013` 迁移、内核与新测试套件当时位于 ST7-S1 工程分支，现已随 PR #25 合入 `main`；契约见 [S1 子 PRD](stage7-s1-knowledge-skill-ledger-sub-prd.md)，完整回执与口径备注见 [阶段 7 S1 礼部知识记忆与可复用 Skill 经验沉淀检查点台账](../reports/stage7-s1-knowledge-skill-checkpoint.md)。
+- 工程复核不等同产品刑部验收；阶段 2、3、4、5、6、7 均未关闭；三项集中复审缺陷修复已完成工程收口（`review_passed / merged / verified`，见 [收口报告](../reports/historical-defects-final-closure.md)），但不改变上述阶段状态；下一可续接步骤 ST8-S1（可观测性/脱敏诊断导出、内阁群聊账本与中台总览聚合后端：CORE-013 / CORE-015，支撑 CORE-012）保持 `[待准入]`。
 
 ## 4. 准入、证据与放行
 
@@ -167,7 +167,7 @@ S1–S4 四个控制面切片与 S5 全链整合均已通过 Grok 独立工程�
 - 现有 `.github/workflows/w12-full-regression.yml` 仅由 `pull_request: labeled` 触发，并且只适用于指定阶段 1 head 分支/三目录；**不是通用 CI**。Batch-1 多阶段通用控制面 CI（`.github/workflows/ci-control-plane.yml` 与 `docs/plans/stage2-5-ci-and-integration-closure-plan.md`）已随 PR #18 `0a99596`（Actions Run `#45417580536` 三 Job `static-gate` / `control-plane-tests` 152 passed / `gui-regression` 3 passed 全绿，`[文档依据·未实测]`）合入 `main`，成为覆盖控制面静态门禁、动态测试发现与 GUI 回归的通用主线 CI。
 - 阶段 2 PR 必须使用适用于该 PR 的 CI，且覆盖最新 head；不得用阶段 1 W12 结果或绿色标签冒充阶段 2 门禁。绿色 CI 与 Grok 工程终审均不能替代产品刑部独立验收。
 - GitHub Free 私有库原生分支保护未核实；只使用自建流程门禁（最新 SHA、CI、独立复核、冲突、合并后验证），不得宣称原生强制保护。
-- 阶段 2 工程代码分支 S1–S5 已按所有者方案 A 经 PR #10 `ebbdb8c` 合入 `main`；合入采用 `--no-ff` 保留各切片原始提交与 `001`–`006` 六份迁移。阶段 3 ST3-S1（`a6782b5`）、ST3-S2（`3fd48ed`）与 ST3-S3（`1560f2a`）已在本地隔离分支提交，均不推送、不开工程 PR、不触发 CI；阶段 4 ST4-S1（`3ac7f17`）与 ST4-S2（`013dc60`）已在本地隔离分支提交并通过 Grok 工程复核，均不推送、不开工程 PR、不触发 CI；阶段 5 ST5-S1（`e523c34`）与 ST5-S2（`c808b46`）已在本地隔离分支提交并通过 Grok 工程复核，阶段 6 ST6-S1（`b03bc70`）已在本地隔离分支提交并通过 Grok 工程终审，阶段 7 ST7-S1（`0a1b199`）已在本地隔离分支提交并通过 Grok 工程终审，均不推送、不开工程 PR、不触发 CI；纯文档/规划 PR 另按 M1 门禁执行；远端 main 查询被沙箱拒绝，未复核远端新提交。
+- 阶段 2 工程代码分支 S1–S5 已按所有者方案 A 经 PR #10 `ebbdb8c` 合入 `main`；合入采用 `--no-ff` 保留各切片原始提交与 `001`–`006` 六份迁移。阶段 3–7 切片当时均在隔离分支提交并通过工程复核，后续已按批次整批合入：ST3-S1~S3（`a6782b5`/`3fd48ed`/`1560f2a`）经 PR #21、ST4-S1/S2（`3ac7f17`/`013dc60`）经 PR #22、ST5-S1/S2（`e523c34`/`c808b46`）经 PR #23、ST6-S1（`b03bc70`）经 PR #24、ST7-S1（`0a1b199`）经 PR #25；Batch-2～Batch-6 台账随 PR #26 同步。三项缺陷修复经 PR #27/#28/#29 合入并完成工程验证；README 与 Stage 0 链接收口见 PR #30/#31。上述短 SHA 均为截至当时的历史引用；当前 CI 与主线状态以 GitHub Actions Run 与 `main` 提交记录为准（最新主线 Run `45767250307` 三 Job success，`[实测]`）。纯文档/规划 PR 另按 M1 门禁执行。
 - 下一可续接步骤阶段 8 首切片 ST8-S1 在契约 `[待准入]` 前不编码。
 
 ## 6. 阶段 5/8/9 保留事项
@@ -186,7 +186,7 @@ S1–S4 四个控制面切片与 S5 全链整合均已通过 Grok 独立工程�
 | 真实 Git/Worker/跨物理机 | MVP 场景无法全真 | 团队/环境 | 先接口切片；环境不足标受阻 |
 | GitHub Free 分支保护 | 原生保护未核实，合并存在操作风险 | 千巡/规划师 | 未核实前按自建验收门禁执行：最新 SHA、适用 CI、独立复核、冲突检查、千巡串行合并与合并后验证；不得宣称原生保护。 |
 | Android 真机/主观体验 | 阶段 5/8 人类体验未闭环 | 所有者 | 延期保留，不要求手验手机 |
-| 阶段 2 全 MVP/阶段 3–9 未完成 | 路线图不等于实现；S1 `b9246d0`、S2 `bcd8030`、S3 `e2aaa07`、S4 `1d63cdf`、S5 `e156917` 已随 PR #10 `ebbdb8c` 合入 `main`，但真实端到端与产品刑部验收未完成，阶段 2 未关闭；阶段 3 ST3-S1 `a6782b5`、ST3-S2 `3fd48ed`、ST3-S3 `1560f2a` 已完成工程复核但均未合入 `main` | 全体 | `tests/stage1_worker` 27 项 `[待验证]`；`tests/stage1_gui_v02` 浏览器、真实远端 Git/消息/付费调用 `[待验证]`/`[需开发]`；ST4-S1 `3ac7f17` 与 ST4-S2 `013dc60` 已工程复核本地提交但均未合入 `main`；ST5-S1 `e523c34` 已工程复核本地提交但未合入 `main`；ST5-S2 `c808b46` 已工程复核本地提交但未合入 `main`；ST6-S1 `b03bc70` 已工程终审本地提交但未合入 `main`；ST7-S1 `0a1b199` 已工程终审本地提交但未合入 `main`；每阶段重新准入/取证，不预填通过 |
-| 阶段 5 第二切片 ST5-S2 已工程复核、未产品验收 | 构建/发布/回滚仅本地账本，真实 CI/KMS/部署未接线 | 全体 | ST5-S2 `c808b46` 已通过 Grok 工程复核并本地提交、未合入 `main`；真实构建/签名/部署/Android 真机与产品刑部验收未完成；阶段 5 后续裁决 |
-| 阶段 6 首切片 ST6-S1 已工程终审、未产品验收 | 组织/账号/额度仅本地账本，真实供应商/付费/跨机未接线 | 全体 | ST6-S1 `b03bc70` 已通过 Grok 工程终审并本地提交、未合入 `main`；组织/额度/账号策略与产品刑部验收未完成 |
-| 阶段 7 首切片 ST7-S1 已工程终审、未产品验收 | 知识/Skill 仅本地账本，真实模型自动提取/运行时注入/淘汰未接线 | 全体 | ST7-S1 `0a1b199` 已通过 Grok 工程终审并本地提交、未合入 `main`；知识/Skill 生态与产品刑部验收未完成；下一步 ST8-S1 另行准入 |
+| 阶段 2 全 MVP/阶段 3–9 未完成正式验收 | 路线图不等于实现；S1–S5 经 PR #10 `ebbdb8c` 合入 `main`，阶段 3–7 指定工程切片经 PR #21–#25 合入，但真实端到端与产品刑部验收未完成，各阶段未关闭 | 全体 | `tests/stage1_worker` 27 项 `[待验证]`；`tests/stage1_gui_v02` 浏览器、真实远端 Git/消息/付费调用 `[待验证]`/`[需开发]`；三项缺陷修复经 PR #27/#28/#29 完成工程收口（`review_passed / merged / verified`），不等于阶段验收；每阶段重新准入/取证，不预填通过 |
+| 阶段 5 第二切片 ST5-S2 已合入、未产品验收 | 构建/发布/回滚仅本地账本，真实 CI/KMS/部署未接线 | 全体 | ST5-S2 `c808b46` 经 PR #23 合入 `main`；真实构建/签名/部署/Android 真机与产品刑部验收未完成；阶段 5 后续裁决 |
+| 阶段 6 首切片 ST6-S1 已合入、未产品验收 | 组织/账号/额度仅本地账本，真实供应商/付费/跨机未接线 | 全体 | ST6-S1 `b03bc70` 经 PR #24 合入 `main`；组织/额度/账号策略与产品刑部验收未完成 |
+| 阶段 7 首切片 ST7-S1 已合入、未产品验收 | 知识/Skill 仅本地账本，真实模型自动提取/运行时注入/淘汰未接线 | 全体 | ST7-S1 `0a1b199` 经 PR #25 合入 `main`；知识/Skill 生态与产品刑部验收未完成；下一步 ST8-S1 另行准入 |

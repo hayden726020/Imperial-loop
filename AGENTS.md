@@ -10,11 +10,11 @@
 
 ## 1. 阶段边界
 
-- 阶段 0、1 已完成；阶段 1 最终冻结 run `45111553435` / PR #4 / 本地 `main 8111fec`，首绿 run `45044820832` 保留在既有历史台账；当前主线合并引用为 PR #5 `d6a9187` / PR #6 `7a089e1` / PR #7 `44e7475` / PR #9 `6bf0053` / PR #10 `ebbdb8c` / PR #11 `799703b` / PR #12 `8b49fb3` / PR #13 `51dab65` / PR #14 `c622228` / PR #15 `9285b4b` / PR #16 `e81c15c` / PR #17 `7d8331d` / PR #19 `3e2fa5c` / PR #18 `0a99596`（远端本轮未复核），其中 Batch-1 多阶段通用控制面 CI `.github/workflows/ci-control-plane.yml` 已随 PR #18 `0a99596` 合入 `main`。阶段 2 控制面 S1–S5 已按所有者 2026-11-24 **方案 A（一次性冷启动合并特批）**，经授权由千巡通过标准 Merge（保留完整 S1 `b9246d0` → S2 `bcd8030` → S3 `e2aaa07` → S4 `1d63cdf` → S5 `e156917` 的 `--no-ff` 历史与 `001`–`006` 六份迁移）合入 `main` `ebbdb8c`；合后主线回执 108/108（`[文档依据·未实测]`）。S2 冷启动合并与 `004/005/006` 合流顺序已按方案 A 落地，不再列为 `[待裁决]`；但**阶段 2 真实端到端与产品刑部独立验收尚未完成，阶段 2 尚未宣布产品级关闭**。阶段 3 第一切片 ST3-S1（`feat/stage3-s1-worker-fencing-handoff`，基线 `ebbdb8c`，提交 `a6782b5`）、第二切片 ST3-S2（`feat/stage3-s2-worker-daemon-fencing`，基线 `a6782b5`，提交 `3fd48ed`）与第三切片 ST3-S3（`feat/stage3-s3-worker-pool-queue`，基线 `3fd48ed`，提交 `1560f2a`）均已通过 Grok 工程复核并在本地隔离分支提交，**均未合入 `main`**；阶段 4 第一切片 ST4-S1（`feat/stage4-s1-multimodule-ci-merge-tier`，基线 `1560f2a`，提交 `3ac7f17`）已通过 Grok 工程复核并在本地隔离分支提交，**未合入 `main`**；阶段 4 第二切片 ST4-S2（`feat/stage4-s2-multimodule-e2e-regression`，基线 `3ac7f17`，提交 `013dc60`）已通过 Grok 工程复核并在本地隔离分支提交，**未合入 `main`**；阶段 5 第一切片 ST5-S1（`feat/stage5-s1-bug-lifecycle-ledger`，基线 `013dc60`，提交 `e523c34`）与第二切片 ST5-S2（`feat/stage5-s2-release-rollback-ledger`，基线 `e523c34`，提交 `c808b46`）均已通过 Grok 工程复核并在本地隔离分支提交，**均未合入 `main`**；阶段 6 首切片 ST6-S1（`feat/stage6-s1-org-governance-ledger`，基线 `c808b46`，提交 `b03bc70`）已通过 Grok 工程终审并在本地隔离分支提交，**未合入 `main`**；阶段 7 首切片 ST7-S1（`feat/stage7-s1-knowledge-skill-ledger`，基线 `b03bc70`，提交 `0a1b199`）已通过 Grok 工程终审并在本地隔离分支提交，**未合入 `main`**；以上为本地引用。
+- 阶段 0、1 已完成；阶段 1 最终冻结 run `45111553435` / PR #4，首绿 run `45044820832` 保留在既有历史台账。以下 SHA 与分支均为**截至当时**的历史引用，不代表当前主线：阶段 1 基线 `8111fec`、阶段 2 合并基线 `ebbdb8c`、通用控制面 CI 基线 `0a99596`（PR #18，`.github/workflows/ci-control-plane.yml` 已随之合入），以及阶段 3–7 隔离分支提交 `a6782b5`/`3fd48ed`/`1560f2a`、`3ac7f17`/`013dc60`、`e523c34`/`c808b46`、`b03bc70`、`0a1b199`。阶段 2 控制面 S1–S5 已按所有者 2026-11-24 **方案 A（一次性冷启动合并特批）**，经授权由千巡通过标准 Merge（保留 S1 `b9246d0` → S2 `bcd8030` → S3 `e2aaa07` → S4 `1d63cdf` → S5 `e156917` 的 `--no-ff` 历史与 `001`–`006` 六份迁移）经 PR #10 `ebbdb8c` 合入 `main`；合后主线回执 108/108（`[文档依据·未实测]`）。S2 冷启动合并与 `004/005/006` 合流顺序已按方案 A 落地，不再列为 `[待裁决]`；但**阶段 2 真实端到端与产品刑部独立验收尚未完成，阶段 2 尚未宣布产品级关闭**。阶段 3 三切片、阶段 4 两切片、阶段 5 两切片、阶段 6 首切片与阶段 7 首切片的指定工程代码已分别经 [PR #21](https://github.com/hayden726020/Imperial-loop/pull/21)、[#22](https://github.com/hayden726020/Imperial-loop/pull/22)、[#23](https://github.com/hayden726020/Imperial-loop/pull/23)、[#24](https://github.com/hayden726020/Imperial-loop/pull/24)、[#25](https://github.com/hayden726020/Imperial-loop/pull/25) 整批合入 `main`，Batch-2～Batch-6 集成证据随 [PR #26](https://github.com/hayden726020/Imperial-loop/pull/26) 同步，详见 [历史集成台账](docs/reports/hungerg-historical-integration-ledger.md)。三项集中复审缺陷修复已分别经 [PR #27](https://github.com/hayden726020/Imperial-loop/pull/27)（RW-01）、[#28](https://github.com/hayden726020/Imperial-loop/pull/28)（RW-03）、[#29](https://github.com/hayden726020/Imperial-loop/pull/29)（未注册动作键默认拒绝）合入并完成工程验证，见 [历史缺陷修复最终收口报告](docs/reports/historical-defects-final-closure.md)。当前主线与工程状态以 GitHub `main` 提交记录、[README](README.md) 与上述收口文档为准，本文件不固定会迅速过期的主线 SHA。
 - 下一可续接步骤为阶段 8 首切片 ST8-S1（可观测性/脱敏诊断导出、内阁群聊账本与中台总览聚合后端：CORE-013 / CORE-015，支撑 CORE-012），保持 `[待准入]`。
 - 阶段 2–9 的授权、关口、M1/M2/M3 边界以 [补充协议](docs/standards/autonomous-stage2-9-supplement.md) 与 [总路线图](docs/plans/stage2-9-roadmap.md) 为准；阶段 5/8 主观体验与阶段 9 最终裁决仍由所有者保留。
-- 阶段 2 工程代码 PR 在产品刑部独立验收具备并通过前保持不合并（本轮方案 A 冷启动特批为所有者明确授权的一次性例外）；阶段 1 W12 标签工作流只适用于指定阶段 1 head 分支，不是通用 CI；Grok 与绿色 CI 都不能替代刑部。
-- 阶段 2 全 MVP 与阶段 3–9 未完成；S1–S5 已合入 `main` 不等于产品验收通过或阶段 2 关闭，S5 本地 E2E 亦不等同真实端到端；阶段 3 的 ST3-S1/ST3-S2/ST3-S3 未合入 `main`、未产品验收；阶段 4 的 ST4-S1 与 ST4-S2 均仅本地隔离分支提交、未合入 `main`、未产品验收；阶段 5 的 ST5-S1 与 ST5-S2、阶段 6 的 ST6-S1、阶段 7 的 ST7-S1 均仅本地隔离分支提交、未合入 `main`、未产品验收。
+- 阶段 2 工程代码 PR **原要求**在产品刑部独立验收具备并通过前保持不合并（方案 A 冷启动特批为所有者 2026-11-24 明确授权的一次性例外）；该条为历史关口描述，实际合并以所有者后续正式授权与 GitHub 记录为准。阶段 1 W12 标签工作流只适用于指定阶段 1 head 分支，不是通用 CI；Grok 与绿色 CI 都不能替代刑部。
+- 阶段 2 全 MVP 与阶段 3–9 尚未完成正式阶段验收；S1–S5 与阶段 3–7 指定工程切片已合入 `main`，不等于产品验收通过或相应阶段关闭，S5 本地 E2E 亦不等同真实端到端。PR #27/#28/#29 三项代码修复已完成工程收口（`review_passed / merged / verified`），仍不等于产品刑部验收或阶段关闭。各阶段真实验收状态以 [总路线图](docs/plans/stage2-9-roadmap.md) 与 [覆盖矩阵](docs/standards/master-prd-coverage-matrix.md) 为准。
 - 阶段 2 全 MVP 与阶段 3–9 不得跳过 `[待准入]`；ST8-S1 未准入前不得编码或表述为已实现。
 - 需要新增产品能力时，先对照 Master PRD 的 CORE 编号与阶段路线，提交正式变更或任务修订，不得由 Agent 自行扩围。
 - 所有技术结论区分实测、文档依据、需开发、暂不可行、待验证；不得把“文档已写”表述为“能力已实现”。
@@ -29,10 +29,9 @@
 
 ## 3. 分支与提交
 
-- 阶段 1 开发分支：`feat/stage1-control-plane`，从 `origin/main` 创建；不得 rebase 或 cherry-pick 本地孤立历史。
-- 阶段 2 治理文档分支：`docs/stage2-autonomous-governance`，从本地已核实 `main` 创建；只改 `docs/` 与必要的 `AGENTS.md` 指向。
-- 本地 `chore/stage0-bootstrap` 是孤立根历史，含敏感环境文本，**绝不可推送**；不得把其历史带入阶段 1。
-- 后续分支：`feat/<task-id>-<slug>`、`fix/<bug-id>-<slug>`、`docs/<slug>`、`chore/<slug>`。
+- 阶段 1 开发分支 `feat/stage1-control-plane` 与阶段 2 治理文档分支 `docs/stage2-autonomous-governance` 均为**历史分支**，当时分别从 `origin/main` 与已核实 `main` 创建；不得 rebase 或 cherry-pick 本地孤立历史。
+- 本地 `chore/stage0-bootstrap` 是孤立根历史，含敏感环境文本，**绝不可推送**；不得把其历史带入后续分支。
+- 当前后续分支：`feat/<task-id>-<slug>`、`fix/<bug-id>-<slug>`、`docs/<slug>`、`chore/<slug>`，均从最新 `origin/main` 新建；不要复用上述历史分支作为当前开发分支。
 - 提交信息使用 Conventional Commits：`type(scope): summary`，正文写明关联 CORE/Task、变更范围、验证命令与结果。
 - 一个提交只表达一个逻辑变更；不把格式化、重构和功能混在一起。
 - 未获得明确要求时不要提交；提交后不要自行合并或发布。

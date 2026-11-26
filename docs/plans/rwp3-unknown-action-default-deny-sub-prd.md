@@ -5,7 +5,7 @@
 | 字段 | 内容 |
 |---|---|
 | 子 PRD 版本 | v1.0 |
-| 状态 | 实现完成，待独立复审 |
+| 状态 | 已通过独立复审并随 [PR #29](https://github.com/hayden726020/Imperial-loop/pull/29) 合入 `main`，状态 `review_passed / merged / verified`；见 [历史缺陷修复最终收口报告](../reports/historical-defects-final-closure.md) |
 | Master PRD 版本 | V1.0（2026-11-20 批准，本任务不修改） |
 | CORE ID | CORE-001（权限与审计基线，支撑） |
 | 项目 ID | Imperial-loop |

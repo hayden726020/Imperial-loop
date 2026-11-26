@@ -5,7 +5,7 @@
 | 字段 | 内容 |
 |---|---|
 | 子 PRD 版本 | v1.0 |
-| 状态 | 执行中（集中复审阻断项返工） |
+| 状态 | 已通过独立复审并随 [PR #28](https://github.com/hayden726020/Imperial-loop/pull/28) 合入 `main`，状态 `review_passed / merged / verified`；见 [历史缺陷修复最终收口报告](../reports/historical-defects-final-closure.md) |
 | Master PRD 版本 | V1.0（2026-11-20 批准，本任务不修改） |
 | CORE ID | CORE-014（主，Worker 池队列）；CORE-006（支撑，准入派发） |
 | 项目 ID | Imperial-loop |
