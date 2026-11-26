@@ -7,8 +7,8 @@ ROOT = r.s4.ROOT
 
 def test_mig_rel01_011_tables_and_triggers(client, db_url):
     health = client.get("/health").json()
-    assert health["migrations"] == 11
-    assert health["schema_version"] == "011_release_rollback_ledger"
+    assert health["migrations"] == 12
+    assert health["schema_version"] == "012_org_governance_ledger"
     tables = r.s4.table_names(db_url)
     for name in (
         "release_builds",
@@ -36,14 +36,15 @@ def test_mig_rel01_011_tables_and_triggers(client, db_url):
 def test_mig_rel02_existing_migrations_unchanged(client, db_url):
     client.get("/health")
     checksums = r.s4.migration_checksums(db_url)
-    files = sorted((ROOT / "migrations").glob("*.sql"))[:10]
-    assert len(files) == 10
+    files = sorted((ROOT / "migrations").glob("*.sql"))[:11]
+    assert len(files) == 11
     for path in files:
         assert checksums[path.stem] == hashlib.sha256(path.read_bytes()).hexdigest()
     assert "011_release_rollback_ledger" in checksums
+    assert "012_org_governance_ledger" in checksums
 
 
-def test_mig_rel03_assertions_track_011_and_keep_009_010():
+def test_mig_rel03_assertions_track_012_and_keep_009_010_011():
     targets = [
         ROOT / "tests/stage2_xingbu/test_xingbu_acceptance.py",
         ROOT / "tests/stage2_cabinet/test_git_merge_cabinet.py",
@@ -55,16 +56,18 @@ def test_mig_rel03_assertions_track_011_and_keep_009_010():
     for path in targets:
         text = path.read_text(encoding="utf-8")
         assert "011_release_rollback_ledger" in text, path
+        assert "012_org_governance_ledger" in text, path
         assert "010_bug_lifecycle_ledger" in text, path
         assert "009_multimodule_ci_merge_tier" in text, path
-        assert "== 11" in text, path
+        assert "== 12" in text, path
     stage4 = (
         ROOT / "tests/stage4_multimodule_ci/test_multimodule_ci.py"
     ).read_text(encoding="utf-8")
     assert "011_release_rollback_ledger" in stage4
+    assert "012_org_governance_ledger" in stage4
     assert "010_bug_lifecycle_ledger" in stage4
     assert "009_multimodule_ci_merge_tier" in stage4
-    assert "== 11" in stage4
+    assert "== 12" in stage4
 
 
 def test_reg_rel01_existing_task_flow_still_works(client):

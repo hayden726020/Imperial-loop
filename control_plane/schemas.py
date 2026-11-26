@@ -426,3 +426,103 @@ class ReleaseRollbackCreate(BaseModel):
     target_env: Literal["dev", "staging", "preprod", "production"]
     rollback_reason: str = Field(min_length=8, max_length=2000)
     rollback_ref: str = Field(min_length=1, max_length=500)
+
+
+DepartmentKey = Literal[
+    "cabinet",
+    "grand_council",
+    "personnel",
+    "revenue",
+    "war",
+    "works",
+    "justice",
+    "foreign",
+    "rites",
+]
+ModelTier = Literal["D1", "D2", "D3", "D4"]
+
+
+class OrgDepartmentCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    department_key: DepartmentKey
+    display_name: str = Field(min_length=1, max_length=100)
+    max_active_agents: int = Field(ge=0)
+    allowed_tiers: list[ModelTier] = Field(min_length=1)
+
+
+class OrgDepartmentUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    display_name: str | None = Field(default=None, min_length=1, max_length=100)
+    max_active_agents: int | None = Field(default=None, ge=0)
+    allowed_tiers: list[ModelTier] | None = Field(default=None, min_length=1)
+    status: Literal["active", "disabled"] | None = None
+    expected_version: int = Field(ge=1)
+
+
+class OrgRosterCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    department_id: str = Field(min_length=1)
+    agent_identity_id: str = Field(min_length=1)
+    position_key: str = Field(min_length=2, max_length=64)
+    capability_tier: Literal["T1", "T2", "T3", "T4"] = "T1"
+    instance_id: str | None = Field(default=None, max_length=200)
+
+
+class OrgCertifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    outcome: Literal["certify", "suspend", "revoke"]
+    reason: str = Field(default="", max_length=2000)
+
+
+class AccountPoolCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    account_key: str = Field(min_length=2, max_length=64)
+    provider: str = Field(min_length=1, max_length=100)
+    billing_mode: Literal["subscription", "api"]
+    credential_ref: str = Field(min_length=1, max_length=200)
+    allowed_tiers: list[ModelTier] = Field(min_length=1)
+
+
+class AccountPoolDecide(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    outcome: Literal["approve", "reject", "revoke"]
+    reason: str = Field(default="", max_length=2000)
+
+
+class QuotaPolicyCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    department_key: DepartmentKey | None = None
+    daily_limit_units: int = Field(ge=0)
+    monthly_limit_units: int = Field(ge=0)
+    warn_ratio_pct: int = Field(default=80, ge=1, le=100)
+    allowed_tiers: list[ModelTier] = Field(min_length=1)
+
+
+class QuotaPolicyUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    daily_limit_units: int | None = Field(default=None, ge=0)
+    monthly_limit_units: int | None = Field(default=None, ge=0)
+    warn_ratio_pct: int | None = Field(default=None, ge=1, le=100)
+    allowed_tiers: list[ModelTier] | None = Field(default=None, min_length=1)
+    status: Literal["active", "disabled"] | None = None
+    expected_version: int = Field(ge=1)
+
+
+class GovernanceEvaluateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    department_key: DepartmentKey | None = None
+    agent_roster_id: str | None = Field(default=None, max_length=200)
+    account_entry_id: str | None = Field(default=None, max_length=200)
+    model_tier: ModelTier
+    estimated_units: int = Field(ge=1)
+
+
+class QuotaUsageCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    department_key: DepartmentKey | None = None
+    policy_id: str = Field(min_length=1)
+    agent_roster_id: str | None = Field(default=None, max_length=200)
+    account_entry_id: str | None = Field(default=None, max_length=200)
+    model_tier: ModelTier
+    units: int = Field(ge=1)
+    usage_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")

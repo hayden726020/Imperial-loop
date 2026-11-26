@@ -766,3 +766,159 @@ class EnvironmentActiveRelease(Base):
     )
     updated_at: Mapped[str] = mapped_column(String, nullable=False)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class OrgDepartment(Base):
+    __tablename__ = "org_departments"
+    __table_args__ = (UniqueConstraint("project_id", "department_key"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    department_key: Mapped[str] = mapped_column(String, nullable=False)
+    display_name: Mapped[str] = mapped_column(String, nullable=False)
+    max_active_agents: Mapped[int] = mapped_column(Integer, nullable=False)
+    allowed_tiers: Mapped[list] = mapped_column(
+        "allowed_tiers_json", JSON, default=list, nullable=False
+    )
+    status: Mapped[str] = mapped_column(String, default="active", nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class OrgAgentRoster(Base):
+    __tablename__ = "org_agent_rosters"
+    __table_args__ = (
+        UniqueConstraint("project_id", "department_id", "agent_identity_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    department_id: Mapped[str] = mapped_column(
+        ForeignKey("org_departments.id"), nullable=False
+    )
+    agent_identity_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    instance_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    position_key: Mapped[str] = mapped_column(String, nullable=False)
+    capability_tier: Mapped[str] = mapped_column(String, default="T1", nullable=False)
+    certification_status: Mapped[str] = mapped_column(
+        String, default="pending", nullable=False
+    )
+    certified_by: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=True
+    )
+    certified_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class OrgCertificationEvent(Base):
+    __tablename__ = "org_certification_events"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    roster_id: Mapped[str] = mapped_column(
+        ForeignKey("org_agent_rosters.id"), nullable=False
+    )
+    department_id: Mapped[str] = mapped_column(
+        ForeignKey("org_departments.id"), nullable=False
+    )
+    department_key: Mapped[str] = mapped_column(String, nullable=False)
+    agent_identity_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    from_status: Mapped[str] = mapped_column(String, nullable=False)
+    to_status: Mapped[str] = mapped_column(String, nullable=False)
+    reason: Mapped[str] = mapped_column(String, default="", nullable=False)
+    actor_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class AccountPoolEntry(Base):
+    __tablename__ = "account_pool_entries"
+    __table_args__ = (UniqueConstraint("project_id", "account_key"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    account_key: Mapped[str] = mapped_column(String, nullable=False)
+    provider: Mapped[str] = mapped_column(String, nullable=False)
+    billing_mode: Mapped[str] = mapped_column(String, nullable=False)
+    credential_ref: Mapped[str] = mapped_column(String, nullable=False)
+    allowed_tiers: Mapped[list] = mapped_column(
+        "allowed_tiers_json", JSON, default=list, nullable=False
+    )
+    status: Mapped[str] = mapped_column(String, default="pending", nullable=False)
+    decided_by: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=True
+    )
+    decided_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    decision_reason: Mapped[str] = mapped_column(String, default="", nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class QuotaPolicy(Base):
+    __tablename__ = "quota_policies"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    department_key: Mapped[str | None] = mapped_column(String, nullable=True)
+    daily_limit_units: Mapped[int] = mapped_column(Integer, nullable=False)
+    monthly_limit_units: Mapped[int] = mapped_column(Integer, nullable=False)
+    warn_ratio_pct: Mapped[int] = mapped_column(Integer, default=80, nullable=False)
+    allowed_tiers: Mapped[list] = mapped_column(
+        "allowed_tiers_json", JSON, default=list, nullable=False
+    )
+    status: Mapped[str] = mapped_column(String, default="active", nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class QuotaUsageLedger(Base):
+    __tablename__ = "quota_usage_ledger"
+    __table_args__ = (
+        UniqueConstraint("project_id", "recorded_by", "idempotency_key"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    department_key: Mapped[str | None] = mapped_column(String, nullable=True)
+    policy_id: Mapped[str] = mapped_column(
+        ForeignKey("quota_policies.id"), nullable=False
+    )
+    agent_roster_id: Mapped[str | None] = mapped_column(
+        ForeignKey("org_agent_rosters.id"), nullable=True
+    )
+    account_entry_id: Mapped[str | None] = mapped_column(
+        ForeignKey("account_pool_entries.id"), nullable=True
+    )
+    model_tier: Mapped[str] = mapped_column(String, nullable=False)
+    units: Mapped[int] = mapped_column(Integer, nullable=False)
+    usage_date: Mapped[str] = mapped_column(String, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    recorded_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
