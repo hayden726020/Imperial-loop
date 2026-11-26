@@ -22,8 +22,8 @@ ORG_TRIGGERS = (
 
 def test_mig_org01_tables_and_triggers(client, db_url):
     health = client.get("/health").json()
-    assert health["migrations"] == 12
-    assert health["schema_version"] == "012_org_governance_ledger"
+    assert health["migrations"] == 13
+    assert health["schema_version"] == "013_knowledge_skill_ledger"
     tables = s4.table_names(db_url)
     for name in ORG_TABLES:
         assert name in tables
@@ -35,14 +35,15 @@ def test_mig_org01_tables_and_triggers(client, db_url):
 def test_mig_org02_existing_migrations_unchanged(client, db_url):
     client.get("/health")
     checksums = s4.migration_checksums(db_url)
-    files = sorted((ROOT / "migrations").glob("*.sql"))[:11]
-    assert len(files) == 11
+    files = sorted((ROOT / "migrations").glob("*.sql"))[:12]
+    assert len(files) == 12
     for path in files:
         assert checksums[path.stem] == hashlib.sha256(path.read_bytes()).hexdigest()
     assert "012_org_governance_ledger" in checksums
+    assert "013_knowledge_skill_ledger" in checksums
 
 
-def test_mig_org03_assertions_track_012():
+def test_mig_org03_assertions_track_013():
     targets = [
         ROOT / "tests/stage2_xingbu/test_xingbu_acceptance.py",
         ROOT / "tests/stage2_cabinet/test_git_merge_cabinet.py",
@@ -53,6 +54,7 @@ def test_mig_org03_assertions_track_012():
         ROOT / "tests/stage4_multimodule_ci/test_multimodule_ci.py",
         ROOT / "tests/stage5_bug_lifecycle/test_bug_migrations.py",
         ROOT / "tests/stage5_release_rollback/test_migrations.py",
+        ROOT / "tests/stage6_org_governance/test_migrations.py",
     ]
     for path in targets:
         text = path.read_text(encoding="utf-8")
@@ -60,4 +62,5 @@ def test_mig_org03_assertions_track_012():
         assert "010_bug_lifecycle_ledger" in text, path
         assert "011_release_rollback_ledger" in text, path
         assert "012_org_governance_ledger" in text, path
-        assert "== 12" in text, path
+        assert "013_knowledge_skill_ledger" in text, path
+        assert "== 13" in text, path

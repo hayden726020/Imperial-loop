@@ -526,3 +526,95 @@ class QuotaUsageCreate(BaseModel):
     model_tier: ModelTier
     units: int = Field(ge=1)
     usage_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+
+KnowledgeCategory = Literal[
+    "project_knowledge",
+    "engineering_standard",
+    "lesson",
+    "skill_note",
+]
+KnowledgeStatus = Literal["draft", "pending", "approved", "deprecated", "revoked"]
+SkillStatus = Literal[
+    "draft", "pending", "approved", "active", "rejected", "deprecated", "revoked"
+]
+
+
+class KnowledgeEntryCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    knowledge_key: str = Field(min_length=2, max_length=64)
+    title: str = Field(min_length=1, max_length=200)
+    summary: str = Field(default="", max_length=2000)
+    body: str = Field(default="", max_length=20000)
+    category: KnowledgeCategory
+
+
+class KnowledgeEntryVersionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(min_length=1, max_length=200)
+    summary: str = Field(default="", max_length=2000)
+    body: str = Field(default="", max_length=20000)
+    change_reason: str = Field(min_length=8, max_length=2000)
+    expected_version: int = Field(ge=1)
+
+
+class KnowledgeSubmit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    outcome: str = Field(min_length=1, max_length=32)
+    expected_version: int = Field(ge=1)
+
+
+class KnowledgeReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    outcome: str = Field(min_length=1, max_length=32)
+    reason: str = Field(default="", max_length=2000)
+    expected_version: int = Field(ge=1)
+
+
+class KnowledgeSearchQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    q: str | None = Field(default=None, max_length=200)
+    category: KnowledgeCategory | None = None
+    status: KnowledgeStatus | None = None
+    limit: int = Field(default=20, ge=1, le=100)
+    offset: int = Field(default=0, ge=0)
+
+
+class KnowledgeRefCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source_type: Literal["knowledge", "skill"]
+    source_id: str = Field(min_length=1)
+    source_version_no: int = Field(ge=1)
+    ref_type: Literal["task", "bug_case", "release", "knowledge", "skill"]
+    ref_id: str = Field(min_length=1)
+    reason: str = Field(default="", max_length=2000)
+
+
+class SkillCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    skill_key: str = Field(min_length=2, max_length=64)
+    name: str = Field(min_length=1, max_length=200)
+    summary: str = Field(default="", max_length=2000)
+    instruction: str = Field(min_length=1, max_length=20000)
+    risk_level: Literal["low", "medium", "high"]
+
+
+class SkillVersionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    instruction: str = Field(min_length=1, max_length=20000)
+    risk_level: Literal["low", "medium", "high"]
+    change_reason: str = Field(min_length=8, max_length=2000)
+    expected_version: int = Field(ge=1)
+
+
+class SkillSubmit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    outcome: str = Field(min_length=1, max_length=32)
+    expected_version: int = Field(ge=1)
+
+
+class SkillReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    outcome: str = Field(min_length=1, max_length=32)
+    reason: str = Field(default="", max_length=2000)
+    expected_version: int = Field(ge=1)
