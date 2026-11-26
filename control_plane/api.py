@@ -60,6 +60,11 @@ from .schemas import (
     CiCheckRecord,
     GitDeliveryCreate,
     GovernanceEvaluateRequest,
+    KnowledgeEntryCreate,
+    KnowledgeEntryVersionCreate,
+    KnowledgeRefCreate,
+    KnowledgeReview,
+    KnowledgeSubmit,
     LayerReviewCreate,
     M3ApprovalCreate,
     MergeRecordCreate,
@@ -72,6 +77,10 @@ from .schemas import (
     QuotaPolicyCreate,
     QuotaPolicyUpdate,
     QuotaUsageCreate,
+    SkillCreate,
+    SkillReview,
+    SkillSubmit,
+    SkillVersionCreate,
 )
 from .service import ActorContext, DomainError, LedgerService
 from .intent import submit_intent as submit_intent_service
@@ -1678,6 +1687,287 @@ def list_quota_usage(
 ):
     return service.list_quota_usage(
         actor, project_id, department_key=department_key, limit=limit, offset=offset
+    )
+
+
+@router.post("/projects/{project_id}/knowledge/entries")
+def create_knowledge_entry(
+    project_id: str,
+    body: KnowledgeEntryCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_knowledge_entry(
+        actor, project_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/projects/{project_id}/knowledge/entries")
+def list_knowledge_entries(
+    project_id: str,
+    q: str | None = Query(default=None, max_length=200),
+    category: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_knowledge_entries(
+        actor,
+        project_id,
+        q=q,
+        category=category,
+        status=status,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/projects/{project_id}/knowledge/entries/{entry_id}")
+def get_knowledge_entry(
+    project_id: str,
+    entry_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_knowledge_entry(actor, project_id, entry_id)
+
+
+@router.post("/projects/{project_id}/knowledge/entries/{entry_id}/versions")
+def add_knowledge_version(
+    project_id: str,
+    entry_id: str,
+    body: KnowledgeEntryVersionCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.add_knowledge_version(
+        actor,
+        project_id,
+        entry_id,
+        payload=body.model_dump(),
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.post("/projects/{project_id}/knowledge/entries/{entry_id}/submit")
+def submit_knowledge_entry(
+    project_id: str,
+    entry_id: str,
+    body: KnowledgeSubmit,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.submit_knowledge_entry(
+        actor,
+        project_id,
+        entry_id,
+        payload=body.model_dump(),
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.post("/projects/{project_id}/knowledge/entries/{entry_id}/review")
+def review_knowledge_entry(
+    project_id: str,
+    entry_id: str,
+    body: KnowledgeReview,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.review_knowledge_entry(
+        actor,
+        project_id,
+        entry_id,
+        payload=body.model_dump(),
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.get("/projects/{project_id}/knowledge/search")
+def search_knowledge(
+    project_id: str,
+    q: str | None = Query(default=None, max_length=200),
+    category: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.search_knowledge(
+        actor,
+        project_id,
+        q=q,
+        category=category,
+        status=status,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post("/projects/{project_id}/knowledge/references")
+def create_knowledge_ref(
+    project_id: str,
+    body: KnowledgeRefCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_knowledge_ref(
+        actor, project_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/projects/{project_id}/knowledge/references")
+def list_knowledge_refs(
+    project_id: str,
+    source_type: str | None = Query(default=None),
+    source_id: str | None = Query(default=None),
+    ref_type: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_knowledge_refs(
+        actor,
+        project_id,
+        source_type=source_type,
+        source_id=source_id,
+        ref_type=ref_type,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/projects/{project_id}/knowledge/events")
+def list_knowledge_events(
+    project_id: str,
+    entity_type: str | None = Query(default=None),
+    entity_id: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_knowledge_events(
+        actor,
+        project_id,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post("/projects/{project_id}/skills")
+def create_skill(
+    project_id: str,
+    body: SkillCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_skill(
+        actor, project_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/projects/{project_id}/skills")
+def list_skills(
+    project_id: str,
+    status: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_skills(
+        actor, project_id, status=status, limit=limit, offset=offset
+    )
+
+
+@router.get("/projects/{project_id}/skills/events")
+def list_skill_events(
+    project_id: str,
+    skill_id: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_skill_events(
+        actor, project_id, skill_id=skill_id, limit=limit, offset=offset
+    )
+
+
+@router.get("/projects/{project_id}/skills/{skill_id}")
+def get_skill(
+    project_id: str,
+    skill_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_skill(actor, project_id, skill_id)
+
+
+@router.post("/projects/{project_id}/skills/{skill_id}/versions")
+def add_skill_version(
+    project_id: str,
+    skill_id: str,
+    body: SkillVersionCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.add_skill_version(
+        actor,
+        project_id,
+        skill_id,
+        payload=body.model_dump(),
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.post("/projects/{project_id}/skills/{skill_id}/submit")
+def submit_skill(
+    project_id: str,
+    skill_id: str,
+    body: SkillSubmit,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.submit_skill(
+        actor,
+        project_id,
+        skill_id,
+        payload=body.model_dump(),
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.post("/projects/{project_id}/skills/{skill_id}/review")
+def review_skill(
+    project_id: str,
+    skill_id: str,
+    body: SkillReview,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.review_skill(
+        actor,
+        project_id,
+        skill_id,
+        payload=body.model_dump(),
+        idempotency_key=idempotency_key,
     )
 
 

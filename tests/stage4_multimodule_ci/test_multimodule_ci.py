@@ -8,10 +8,10 @@ ROOT = s4.ROOT
 
 def test_mig01_nine_migrations_and_core_tables(client, db_url):
     health = client.get("/health").json()
-    assert health["migrations"] == 12
-    assert health["schema_version"] == "012_org_governance_ledger"
+    assert health["migrations"] == 13
+    assert health["schema_version"] == "013_knowledge_skill_ledger"
     stems = sorted(path.stem for path in (ROOT / "migrations").glob("*.sql"))
-    assert stems[-1] == "012_org_governance_ledger"
+    assert stems[-1] == "013_knowledge_skill_ledger"
     tables = s4.table_names(db_url)
     for name in (
         "project_module_rules",
@@ -49,9 +49,10 @@ def test_mig03_existing_assertions_track_new_schema():
     for path in targets:
         text = path.read_text(encoding="utf-8")
         assert "009_multimodule_ci_merge_tier" in text, path
-        assert "== 12" in text, path
+        assert "== 13" in text, path
         assert "010_bug_lifecycle_ledger" in text, path
         assert "011_release_rollback_ledger" in text, path
+        assert "012_org_governance_ledger" in text, path
 
 
 def test_mm01_rule_crud_and_project_isolation(client):

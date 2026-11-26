@@ -7,7 +7,7 @@
 | 日期 | 2026-11-25 |
 | 授权 | 所有者《Hungerg 独立工程集成与合并专项指令 V2.0》 |
 | 范围 | 仅集成已批准的 ST3-S1 至 ST7-S1 历史工程；不含 ST8 新功能 |
-| 主线基线 | `96bf19421b07dc343b53eb8d35dee32d45fc2921`（Batch-4 合并后，Batch-5 起点） |
+| 主线基线 | `2a370c7c9a920aaf5906f69409c23ea558c0f6c2`（Batch-5 合并后，Batch-6 起点） |
 | 审查状态 | 本轮所有合并均为 `pending_independent_review` |
 | 证据规则 | 未实际执行标 `[待验证]`；本地执行标 `[实测]`；历史记录标 `[文档依据·未实测]` |
 
@@ -20,8 +20,8 @@
 | Batch-2 | ST3-S1 → S2 → S3 | `1560f2aef88af019e2fd3a4a93565270d7561374` | 007、008 | `feat/hungerg-batch2-stage3-integration` | PR #21 已合并；Merge `b444da8`；合并后回归通过 |
 | Batch-3 | ST4-S1 → S2 | `013dc60d7d1875814633405d2eacaf1e50ffe38f` | 009 | `feat/hungerg-batch3-stage4-integration` | PR #22 已合并；Merge `fad00ab`；合并后回归通过 |
 | Batch-4 | ST5-S1 → S2 | `c808b46622d48f5677aec5033b98d715838fd4bf` | 010、011 | `feat/hungerg-batch4-stage5-integration` | PR #23 已合并；Merge `96bf194`；合并后回归通过 |
-| Batch-5 | ST6-S1 | `b03bc7066ca9f89e50913aa603f70af0e37ce837` | 012 | `feat/hungerg-batch5-stage6-integration` | 历史链与校验修复已集成；315 项全量回归通过；PR/CI/合并待执行 |
-| Batch-6 | ST7-S1 | `0a1b1995921059ebee57a9852abde9045f680f16` | 013 | 待创建 | 未开始 |
+| Batch-5 | ST6-S1 | `b03bc7066ca9f89e50913aa603f70af0e37ce837` | 012 | `feat/hungerg-batch5-stage6-integration` | PR #24 已合并；Merge `2a370c7`；合并后回归通过 |
+| Batch-6 | ST7-S1 | `0a1b1995921059ebee57a9852abde9045f680f16` | 013 | `feat/hungerg-batch6-stage7-integration` | 集成进行中；`pending_independent_review` |
 
 各来源尾提交均线性包含本批次此前切片；后续批次必须从当时最新 `origin/main` 新建独立工作树，按整批 `--no-ff` 合并，不改写来源历史。
 
@@ -152,7 +152,7 @@
 | ST6-S1 | `b03bc7066ca9f89e50913aa603f70af0e37ce837` |
 | 历史整批合并 | `3f10fbaeeeb975fb421b90eb79952c5d11574dbe`（父主线 `1671de7`，父来源 `b03bc70`） |
 | 集成修复 | `72064ac`（用量日期校验、并发评估与跨项目引用回归） |
-| PR / CI / 主线 Merge Commit | 待执行；`pending_independent_review` |
+| PR / CI / 主线 Merge Commit | PR [#24](https://github.com/hayden726020/Imperial-loop/pull/24)，head `bd2bce62444d7182f48eed9659e5429b2a94ac4f`，PR CI [`45733701007`](https://github.com/hayden726020/Imperial-loop/actions/runs/45733701007)，Merge `2a370c7c9a920aaf5906f69409c23ea558c0f6c2`；`pending_independent_review` |
 
 ### 5.2 本地验证 `[实测]`
 
@@ -178,7 +178,54 @@
 - `[待验证]` 用量写入时是否应额外校验当前 policy 状态、roster/account 历史状态与当前 allowed tiers，本轮不擅自扩大业务语义，保留集中独立复审。
 - `[待验证]` 组织权限、账号池审批、额度软硬熔断、审计隔离与跨物理机并发行为仍须集中独立复审；本机 SQLite 回归不能替代产品验收。
 
-## 6. 集中独立复审队列
+### 5.4 PR、CI 与合并后主线回归 `[实测]`
+
+| 项目 | 结果 |
+|---|---|
+| PR #24 合并状态 | `MERGED`；Merge `2a370c7c9a920aaf5906f69409c23ea558c0f6c2`；两个父提交为 `96bf194` 与 `bd2bce6` |
+| PR CI Run `45733701007` | `static-gate`、`gui-regression`、`control-plane-tests` 三项 success |
+| 主线 CI Run `45734134116` | 主线 head `2a370c7`；三项 Job 全部 success |
+| 合并后快速门禁 | Stage 0 PASS（164 份文本，DOCX 哈希未变）；Stage 1 TEST-01～09 PASS；unittest 25 tests OK，7.793s；CI 等价 Ruff 通过 |
+| 合并后迁移连续性 | 全新临时 SQLite `001–012` 与重复执行均得到 12 份迁移及 `012_org_governance_ledger` |
+| 合并后 Stage 1–6 全量回归 | 315 passed，233.04s |
+
+## 6. Batch-6 阶段 7 收口记录
+
+### 6.1 来源与状态
+
+| 项目 | SHA / 结果 |
+|---|---|
+| 起点主线 | `2a370c7c9a920aaf5906f69409c23ea558c0f6c2` |
+| ST7-S1 | `0a1b1995921059ebee57a9852abde9045f680f16` |
+| 历史整批合并 | `ecaaf2a4e876de640276b660a588171454119f86`（父主线 `e2c9120`，父来源 `0a1b199`） |
+| 集成修复 | `b5923b9`（Skill 精确版本引用资格校验与回归） |
+| 迁移 | `013_knowledge_skill_ledger.sql` |
+| 合并前检查 | `git merge-tree --write-tree origin/main 0a1b199` 无冲突，tree `fa8c571e2bc6187ef463219f2d4c2e8890519081` |
+| 当前状态 | Stage 1–7 全量回归 347 项通过；PR/CI/合并待执行；`pending_independent_review` |
+
+### 6.2 本地验证 `[实测]`
+
+| 命令 / 检查 | 结果 |
+|---|---|
+| `NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost python -B -m pytest -p no:cacheprovider tests/stage7_knowledge_skill -q --tb=short` | 32 passed，16.51s |
+| `python -B scripts/verify_stage0.py` | PASS；扫描 171 份文本，批准 DOCX 哈希未变 |
+| `python -B scripts/stage1_checks.py` | TEST-01～09 全部 PASS |
+| `python -B -m unittest discover -s tests -q` | 25 tests，OK，7.652s |
+| `python -B -m ruff check --no-cache control_plane/knowledge.py tests/stage7_knowledge_skill/test_knowledge_skill.py` | All checks passed |
+| CI 等价 Ruff 命令 | All checks passed |
+| Batch-6 代码/迁移新增行安全扫描 | 3359 条可执行/迁移新增行；秘密模式 0、`shell=True` 0、新增 skip/xfail 0、DROP/TRUNCATE 0（文档说明行不纳入） |
+| 全新临时 SQLite 连续迁移检查 | `001–013` 升级后 `{'migrations': 13, 'schema_version': '013_knowledge_skill_ledger'}`；重复执行结果一致，幂等通过 |
+| 既有 012 库升级检查 | 临时库预置 001–012 后执行迁移，得到 13 份迁移与 `013_knowledge_skill_ledger`；重复执行结果一致 |
+| Stage 1–7 全量回归 | 347 passed，264.28s |
+
+### 6.3 集成修复与残留风险
+
+- `[实测]` Skill 头表仍必须为 active；被引用精确版本现在必须存在且具有该版本的 approved/active `SkillReviewEvent` 证据。
+- `[实测]` rejected v1、active v2 场景下，v1 引用返回 409 `skill_not_active` 且不写引用表；v2 引用成功并只新增一条记录。
+- `[待验证]` 曾 approved/active 后又 rejected/deprecated/revoked 的历史版本是否应允许继续引用，本轮按“曾正式生效”语义保留集中独立复审；头表非 active 仍一律拒绝。
+- `[待验证]` 知识/Skill 状态机、凭据过滤、引用目标隔离、审计与跨物理机并发行为仍须集中独立复审；本机 SQLite 回归不能替代产品验收。
+
+## 7. 集中独立复审队列
 
 | 队列项 | 必审重点 | 状态 |
 |---|---|---|
@@ -191,9 +238,10 @@
 | Batch-4 / `c946dd4` | 签名引用持久化、撤销原因审计、active 指针清理与并发发布/撤销语义 | `pending_independent_review` |
 | Batch-5 | 组织权限、账号池审批、额度软硬熔断、审计隔离 | `pending_independent_review` |
 | Batch-5 / `72064ac` | 日期/跨项目校验、并发只读评估、历史状态与 tier 写入语义 | `pending_independent_review` |
-| Batch-6 | 知识/Skill 状态机、引用与版本、凭据过滤、激活/吊销 | `pending_independent_review` |
+| Batch-6 | 知识/Skill 状态机、精确引用版本资格、凭据过滤、激活/吊销 | `pending_independent_review` |
+| Batch-6 / `b5923b9` | active 头表约束、被引用版本 approved/active 事件、历史版本终态引用语义 | `pending_independent_review` |
 
-### 6.1 只读风险审计与批次处置
+### 7.1 只读风险审计与批次处置
 
 `[实测]` 2026-11-25 对指定历史提交完成只读扫描：未编辑、提交或推送，未检查 ST8 工作树，未读取或输出凭据。新增行秘密模式扫描 0 命中，但不等同完整凭据审计；未发现 `shell=True`、提权、关闭审计、删除测试或新增 skip/xfail。
 
@@ -202,14 +250,14 @@
 | Batch-3 | 历史交付无快照时 fail-open；CI 结果由请求方上报；DEVELOPER 可管理模块规则；009 未回填历史快照 | 前两项与子 PRD/接口现状一致，记录为待独立复审，不擅自改变权限或兼容语义 |
 | Batch-4 | `verify_build` 未持久化 `signature_ref`；`revoke_build` 忽略撤销原因；当前 active build 被撤销后 active 指针未迁移 | `[实测]` 已由 `c946dd4` 最小修复并补回归；不扩大发布策略，保留集中独立复审 |
 | Batch-5 | `evaluate_dispatch` 只读、不预留额度；并发评估可同时 `allowed=true`；usage 的 policy/roster/部门/日期校验较弱 | `[实测]` 保留只读评估契约并新增并发回归；`[实测]` 由 `72064ac` 补日期与跨项目引用校验；当前状态/tier 写入语义列入集中复审 |
-| Batch-6 | Skill 引用只校验头表 active 与历史版本存在，未校验被引用版本自身曾 approved/active | `[需开发]` 在 Batch-6 集成时补版本级候选隔离回归并修复 |
+| Batch-6 | Skill 引用只校验头表 active 与历史版本存在，未校验被引用版本自身曾 approved/active | `[实测]` 由 `b5923b9` 补精确版本审核事件校验与 rejected v1/active v2 回归；历史版本终态引用语义保留集中独立复审 |
 | 共享迁移 | 009–013 连续且为新增 DDL，未见 DROP/TRUNCATE；既有 `db.py` 使用 `executescript`，SQLite 中途失败可能部分建表 | `[待验证]` 保留既有迁移执行原子性风险；逐批核对数量、顺序、`schema_version` 和全新库升级 |
 
 历史文档中的 Grok 工程复核只作为来源记录，不替代本轮合并结果与兼容性修复的独立复审，更不替代产品刑部验收。
 
 `[实测]` 来源工作树基线回归：ST5 `33 passed in 29.65s`、ST6 `32 passed in 33.62s`、ST7 `31 passed in 34.50s`；该结果仅覆盖各来源切片自身测试，不代表合入最新主线后的回归。
 
-## 7. 恢复入口
+## 8. 恢复入口
 
 1. 从最新 `origin/main` 对账；若主线已变化，先停止并重新判断冲突。
 2. 按批次总览创建新的隔离工作树，保留 ST8 工作树与主工作区未跟踪文件。
