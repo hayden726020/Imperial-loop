@@ -84,4 +84,3 @@
 | `python -m pytest tests/stage4_* tests/stage5_* tests/stage6_* tests/stage7_*` | 139 passed |
 
 动作键比对：`control_plane/*.py` 中 96 个 `_authorize` 字面量键全部存在于 `ACTION_ROLES`（缺失 0）。
-
