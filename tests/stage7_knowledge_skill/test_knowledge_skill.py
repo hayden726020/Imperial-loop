@@ -224,6 +224,76 @@ def test_ref02_duplicate_reference_rejected(client):
     assert second.json()["error"]["code"] == "reference_exists"
 
 
+def test_ref03_skill_reference_requires_eligible_version(client, db_url):
+    team = g.team(client)
+    skill = g.create_skill(client, team, "ref03").json()["skill"]
+
+    submitted = g.submit_skill(client, team, skill, "ref03")
+    assert submitted.status_code == 200, submitted.text
+    rejected = g.review_skill(
+        client,
+        team,
+        submitted.json()["skill"],
+        "ref03",
+        "reject",
+        reason="content not ready",
+    )
+    assert rejected.status_code == 200, rejected.text
+
+    added = g.add_skill_version(client, team, rejected.json()["skill"], "ref03-v2")
+    assert added.status_code == 200, added.text
+    pending = added.json()["skill"]
+
+    approved = g.review_skill(
+        client, team, pending, "ref03-v2-approve", "approve"
+    )
+    assert approved.status_code == 200, approved.text
+    activated = g.review_skill(
+        client, team, approved.json()["skill"], "ref03-v2-activate", "activate"
+    )
+    assert activated.status_code == 200, activated.text
+    active_skill = activated.json()["skill"]
+
+    task = h.create_task(
+        client,
+        team["developer_token"],
+        team["project"]["id"],
+        key="ref03-task",
+        title="eligible skill reference",
+    )["task"]
+    before = g.query(db_url, "SELECT COUNT(*) FROM knowledge_skill_refs")[0][0]
+
+    denied = g.create_ref(
+        client,
+        team,
+        "ref03-v1",
+        source_type="skill",
+        source_id=active_skill["skill_id"],
+        source_version_no=1,
+        ref_type="task",
+        ref_id=task["id"],
+    )
+    assert denied.status_code == 409, denied.text
+    assert denied.json()["error"]["code"] == "skill_not_active"
+    assert g.query(db_url, "SELECT COUNT(*) FROM knowledge_skill_refs")[0][0] == before
+
+    accepted = g.create_ref(
+        client,
+        team,
+        "ref03-v2",
+        source_type="skill",
+        source_id=active_skill["skill_id"],
+        source_version_no=2,
+        ref_type="task",
+        ref_id=task["id"],
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert (
+        g.query(db_url, "SELECT COUNT(*) FROM knowledge_skill_refs")[0][0]
+        == before + 1
+    )
+
+
 def test_evt01_append_only_event_ledger(client, db_url):
     team = g.team(client)
     entry = g.approved_entry(client, team, "evt01")

@@ -782,6 +782,23 @@ def create_knowledge_ref(
                 ).scalar_one_or_none()
             if version is None:
                 raise DomainError("not_found", "source version not found", 404)
+            if source_type == "skill":
+                eligible = session.execute(
+                    select(SkillReviewEvent.id)
+                    .where(
+                        SkillReviewEvent.project_id == project_id,
+                        SkillReviewEvent.skill_id == source.id,
+                        SkillReviewEvent.skill_version_no == source_version_no,
+                        SkillReviewEvent.to_status.in_(("approved", "active")),
+                    )
+                    .limit(1)
+                ).scalar_one_or_none()
+                if eligible is None:
+                    raise DomainError(
+                        "skill_not_active",
+                        "skill source version is not eligible",
+                        409,
+                    )
             _require_target(session, project_id, payload["ref_type"], payload["ref_id"])
             duplicate = session.execute(
                 select(KnowledgeSkillRef.id).where(
