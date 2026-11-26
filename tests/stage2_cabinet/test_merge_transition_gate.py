@@ -97,7 +97,6 @@ def test_gate02_create_merge_requires_delivery_record(client):
     )
     assert reviewed.status_code == 200, reviewed.text
     task = reviewed.json()["task"]
-    review_id = reviewed.json()["review"]["review_id"]
 
     missing_delivery = {
         "revision_no": task["current_revision_no"],
