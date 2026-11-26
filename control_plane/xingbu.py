@@ -844,6 +844,7 @@ def evaluate_merge_gate(
     expected_revision_no: int,
     base_sha: str,
     head_sha: str,
+    require_test_passed: bool = True,
 ) -> tuple[list[str], AcceptanceReview | None]:
     reasons: list[str] = []
     revision = None
@@ -856,7 +857,7 @@ def evaluate_merge_gate(
     if expected_revision_no != task.current_revision_no:
         if "stale_revision" not in reasons:
             reasons.append("stale_revision")
-    if task.lifecycle_status != "test_passed":
+    if require_test_passed and task.lifecycle_status != "test_passed":
         reasons.append("task_blocked")
     latest = None
     if revision is not None:
