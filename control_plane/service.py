@@ -1084,7 +1084,9 @@ class LedgerService:
         project_id: str | None = None,
     ) -> None:
         allowed = ACTION_ROLES.get(action)
-        if allowed is not None and actor.actor_type not in allowed:
+        if allowed is None:
+            self._deny(actor, action, project_id, "action is not registered")
+        if actor.actor_type not in allowed:
             self._deny(actor, action, project_id, "role not allowed")
         if project_id is not None and actor.actor_type != SUPREME:
             membership = session.execute(
