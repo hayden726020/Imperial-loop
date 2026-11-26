@@ -140,6 +140,81 @@ def execution_lease(client, team, task, project_id, key_prefix):
     return lease.json()
 
 
+FORMAL_BASE_SHA = "a" * 40
+FORMAL_HEAD_SHA = "b" * 40
+FORMAL_MERGE_SHA = "c" * 40
+
+
+def formal_merge_evidence(client, team, task, attempt_id, key_prefix):
+    task = transition(client, team["tester_token"], task, "start_test", "awaiting_test", f"{key_prefix}-test")
+    delivery = post_auth(
+        client,
+        team["developer_token"],
+        f"/api/v1/tasks/{task['id']}/git-deliveries",
+        {
+            "revision_id": task["current_revision_id"],
+            "revision_no": task["current_revision_no"],
+            "attempt_id": attempt_id,
+            "base_sha": FORMAL_BASE_SHA,
+            "head_sha": FORMAL_HEAD_SHA,
+            "branch_name": "feat/stage1-lifecycle",
+            "worktree_ref": ".runtime/worktrees/stage1-lifecycle",
+            "changed_files": ["control_plane/service.py"],
+            "diff_summary": "stage1 lifecycle formal merge evidence",
+        },
+        f"{key_prefix}-delivery",
+    )
+    assert delivery.status_code == 200, delivery.text
+    reviewed = post_auth(
+        client,
+        team["tester_token"],
+        f"/api/v1/tasks/{task['id']}/acceptance-reviews",
+        {
+            "revision_id": task["current_revision_id"],
+            "revision_no": task["current_revision_no"],
+            "attempt_id": attempt_id,
+            "base_sha": FORMAL_BASE_SHA,
+            "head_sha": FORMAL_HEAD_SHA,
+            "branch_name": "feat/stage1-lifecycle",
+            "verdict": "passed",
+            "commands": [
+                {
+                    "command": "python -m pytest tests/stage1 -q",
+                    "working_dir": ".",
+                    "exit_code": 0,
+                    "output_summary": "stage1 lifecycle probe passed",
+                    "env_summary": "Python 3.14 / temp SQLite",
+                    "started_at": "2026-11-25T00:00:00+00:00",
+                    "finished_at": "2026-11-25T00:01:00+00:00",
+                }
+            ],
+            "failure_reason": "",
+        },
+        f"{key_prefix}-review",
+    )
+    assert reviewed.status_code == 200, reviewed.text
+    merged = post_auth(
+        client,
+        team["agent_token"],
+        f"/api/v1/tasks/{task['id']}/merge-records",
+        {
+            "expected_revision_no": task["current_revision_no"],
+            "delivery_id": delivery.json()["delivery"]["delivery_id"],
+            "merge_level": "M1",
+            "target_branch": "main",
+            "expected_base_sha": FORMAL_BASE_SHA,
+            "head_sha": FORMAL_HEAD_SHA,
+            "merge_sha": FORMAL_MERGE_SHA,
+            "xingbu_review_ref": reviewed.json()["review"]["review_id"],
+            "xingbu_verdict": "passed",
+            "ci_check_summary": "stage1 checks and lifecycle probe passed",
+        },
+        f"{key_prefix}-merge",
+    )
+    assert merged.status_code == 200, merged.text
+    return reviewed.json()["task"]
+
+
 def setup_team(client):
     governor_token, governor = bootstrap(client)
     developer_token, developer = create_actor(client, governor_token, "Developer", "developer")
@@ -550,11 +625,10 @@ def test_test_06_six_state_lifecycle_and_illegal_transitions(client):
     team = setup_team(client)
     task = create_task(client, team["developer_token"], team["project"]["id"])["task"]
     task = transition(client, team["developer_token"], task, "ready", "draft", "s1")
-    execution_lease(client, team, task, team["project"]["id"], "six")
+    lease = execution_lease(client, team, task, team["project"]["id"], "six")
     task = transition(client, team["worker_token"], task, "start_execution", "ready", "s2")
     task = transition(client, team["worker_token"], task, "execution_succeeded", "running", "s3")
-    task = transition(client, team["tester_token"], task, "start_test", "awaiting_test", "s4")
-    task = transition(client, team["tester_token"], task, "test_passed", "testing", "s5")
+    task = formal_merge_evidence(client, team, task, lease["attempt"]["id"], "s4")
     task = transition(client, team["developer_token"], task, "begin_merge", "test_passed", "s6")
     task = transition(client, team["developer_token"], task, "merge", "merge_pending", "s7")
     task = transition(client, team["developer_token"], task, "begin_build", "merged", "s8")
@@ -620,12 +694,11 @@ def test_test_06_six_state_lifecycle_and_illegal_transitions(client):
 
     merged = create_task(client, team["developer_token"], team["project"]["id"], "merged-illegal", "Merged illegal")["task"]
     merged = transition(client, team["developer_token"], merged, "ready", "draft", "m1")
-    execution_lease(client, team, merged, team["project"]["id"], "merged")
+    lease = execution_lease(client, team, merged, team["project"]["id"], "merged")
+    merged = transition(client, team["worker_token"], merged, "start_execution", "ready", "m2")
+    merged = transition(client, team["worker_token"], merged, "execution_succeeded", "running", "m3")
+    merged = formal_merge_evidence(client, team, merged, lease["attempt"]["id"], "m4")
     for name, expected, key, token in [
-        ("start_execution", "ready", "m2", team["worker_token"]),
-        ("execution_succeeded", "running", "m3", team["worker_token"]),
-        ("start_test", "awaiting_test", "m4", team["tester_token"]),
-        ("test_passed", "testing", "m5", team["tester_token"]),
         ("begin_merge", "test_passed", "m6", team["developer_token"]),
         ("merge", "merge_pending", "m7", team["developer_token"]),
     ]:

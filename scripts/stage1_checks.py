@@ -316,13 +316,75 @@ def run() -> None:
                 )
                 return result["task"]
 
+            def formal_evidence(task, attempt_id, key):
+                delivery = service.create_delivery(
+                    developer,
+                    task["id"],
+                    payload={
+                        "revision_id": task["current_revision_id"],
+                        "revision_no": task["current_revision_no"],
+                        "attempt_id": attempt_id,
+                        "base_sha": "a" * 40,
+                        "head_sha": "b" * 40,
+                        "branch_name": "feat/stage1-lifecycle",
+                        "worktree_ref": ".runtime/worktrees/stage1-lifecycle",
+                        "changed_files": ["control_plane/service.py"],
+                        "diff_summary": "stage1 lifecycle formal merge evidence",
+                    },
+                    idempotency_key=f"{key}-delivery",
+                )["delivery"]
+                review = service.submit_acceptance_review(
+                    tester,
+                    task["id"],
+                    payload={
+                        "revision_id": task["current_revision_id"],
+                        "revision_no": task["current_revision_no"],
+                        "attempt_id": attempt_id,
+                        "base_sha": "a" * 40,
+                        "head_sha": "b" * 40,
+                        "branch_name": "feat/stage1-lifecycle",
+                        "verdict": "passed",
+                        "commands": [
+                            {
+                                "command": "python -m pytest tests/stage1 -q",
+                                "working_dir": ".",
+                                "exit_code": 0,
+                                "output_summary": "stage1 lifecycle probe passed",
+                                "env_summary": "Python 3.14 / temp SQLite",
+                                "started_at": "2026-11-25T00:00:00+00:00",
+                                "finished_at": "2026-11-25T00:01:00+00:00",
+                            }
+                        ],
+                        "failure_reason": "",
+                    },
+                    idempotency_key=f"{key}-review",
+                )
+                service.create_merge(
+                    agent,
+                    task["id"],
+                    payload={
+                        "expected_revision_no": task["current_revision_no"],
+                        "delivery_id": delivery["delivery_id"],
+                        "merge_level": "M1",
+                        "target_branch": "main",
+                        "expected_base_sha": "a" * 40,
+                        "head_sha": "b" * 40,
+                        "merge_sha": "c" * 40,
+                        "xingbu_review_ref": review["review"]["review_id"],
+                        "xingbu_verdict": "passed",
+                        "ci_check_summary": "stage1 checks and lifecycle probe passed",
+                    },
+                    idempotency_key=f"{key}-merge",
+                )
+                return review["task"]
+
             task_id = task["id"]
             task = move(developer, "ready", "draft", "s1")
-            acquire_for(task, "lease-six")
+            lease = acquire_for(task, "lease-six")
             task = move(worker, "start_execution", "ready", "s2")
             task = move(worker, "execution_succeeded", "running", "s3")
             task = move(tester, "start_test", "awaiting_test", "s4")
-            task = move(tester, "test_passed", "testing", "s5")
+            task = formal_evidence(task, lease["lease"]["attempt_id"], "s5")
             task = move(developer, "begin_merge", "test_passed", "s6")
             task = move(developer, "merge", "merge_pending", "s7")
             task = move(developer, "begin_build", "merged", "s8")
@@ -611,21 +673,26 @@ def run() -> None:
                 idempotency_key="merged-only",
             )["task"]
             merged_steps = [
-                ("ready", "draft"), ("start_execution", "ready"),
-                ("execution_succeeded", "running"), ("start_test", "awaiting_test"),
-                ("test_passed", "testing"), ("begin_merge", "test_passed"),
-                ("merge", "merge_pending"),
+                ("ready", "draft", developer), ("start_execution", "ready", worker),
+                ("execution_succeeded", "running", worker), ("start_test", "awaiting_test", tester),
             ]
-            for index, (name, expected) in enumerate(merged_steps):
+            merged_lease = None
+            for index, (name, expected, actor) in enumerate(merged_steps):
                 if name == "start_execution":
-                    acquire_for(merged_task, "lease-merged")
-                actor = worker if name in {"start_execution", "execution_succeeded"} else (
-                    tester if name in {"start_test", "test_passed"} else developer
-                )
+                    merged_lease = acquire_for(merged_task, "lease-merged")
                 merged_task = service.transition_task(
                     actor, merged_task["id"], transition=name,
                     expected_lifecycle_status=expected, expected_version=merged_task["version"],
                     payload={}, idempotency_key=f"merged-{index}",
+                )["task"]
+            merged_task = formal_evidence(merged_task, merged_lease["lease"]["attempt_id"], "merged-evidence")
+            for index, (name, expected) in enumerate([
+                ("begin_merge", "test_passed"), ("merge", "merge_pending"),
+            ]):
+                merged_task = service.transition_task(
+                    developer, merged_task["id"], transition=name,
+                    expected_lifecycle_status=expected, expected_version=merged_task["version"],
+                    payload={}, idempotency_key=f"merged-merge-{index}",
                 )["task"]
             expect(
                 "invalid_transition",

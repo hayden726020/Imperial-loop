@@ -33,6 +33,7 @@ from .service import (
     _tier_max,
     evaluate_multimodule_requirements,
     freeze_delivery_snapshot,
+    m3_approval_reasons,
     module_gate_reasons,
     new_id,
     now,
@@ -336,6 +337,43 @@ def _sha256_json(payload: dict) -> str:
         payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def _merge_business(
+    *,
+    project_id: str,
+    task_id: str,
+    revision_id: str,
+    revision_no: int,
+    delivery_id: str,
+    merge_level: str,
+    target_branch: str,
+    expected_base_sha: str,
+    head_sha: str,
+    merge_sha: str,
+    xingbu_review_ref: str,
+    xingbu_verdict: str | None,
+    ci_check_summary: str,
+    m3_approval_ref: str | None,
+    merged_by: str,
+) -> dict:
+    return {
+        "project_id": project_id,
+        "task_id": task_id,
+        "revision_id": revision_id,
+        "revision_no": revision_no,
+        "delivery_id": delivery_id,
+        "merge_level": merge_level,
+        "target_branch": target_branch,
+        "expected_base_sha": expected_base_sha,
+        "head_sha": head_sha,
+        "merge_sha": merge_sha,
+        "xingbu_review_ref": xingbu_review_ref,
+        "xingbu_verdict": xingbu_verdict,
+        "ci_check_summary": ci_check_summary,
+        "m3_approval_ref": m3_approval_ref,
+        "merged_by": merged_by,
+    }
 
 
 def _recover_idempotency(
@@ -739,23 +777,23 @@ def create_merge(
                     )
                     raise DomainError(code, REASON_MESSAGES[code], 409)
                 approval_ref = approval.approval_ref
-            business = {
-                "project_id": project_id,
-                "task_id": task_id,
-                "revision_id": revision.id,
-                "revision_no": revision.revision_no,
-                "delivery_id": delivery.id,
-                "merge_level": effective_level,
-                "target_branch": target_branch,
-                "expected_base_sha": expected_base,
-                "head_sha": head_sha,
-                "merge_sha": merge_sha,
-                "xingbu_review_ref": review_ref,
-                "xingbu_verdict": payload.get("xingbu_verdict"),
-                "ci_check_summary": ci_summary,
-                "m3_approval_ref": approval_ref,
-                "merged_by": actor.actor_id,
-            }
+            business = _merge_business(
+                project_id=project_id,
+                task_id=task_id,
+                revision_id=revision.id,
+                revision_no=revision.revision_no,
+                delivery_id=delivery.id,
+                merge_level=effective_level,
+                target_branch=target_branch,
+                expected_base_sha=expected_base,
+                head_sha=head_sha,
+                merge_sha=merge_sha,
+                xingbu_review_ref=review_ref,
+                xingbu_verdict=payload.get("xingbu_verdict"),
+                ci_check_summary=ci_summary,
+                m3_approval_ref=approval_ref,
+                merged_by=actor.actor_id,
+            )
             scope = f"merge.record:{project_id}:{actor.actor_id}:{task_id}"
             request_payload = {"task_id": task_id, "actor_id": actor.actor_id, "payload": payload}
 
@@ -847,6 +885,126 @@ def create_merge(
             {"task_id": task_id, "actor_id": actor.actor_id, "payload": payload},
             exc,
         )
+
+
+def require_current_merge_record(
+    service, session: Session, task: Task
+) -> MergeRecord:
+    """Return the current-revision merge record only if it is still a valid merge basis."""
+    if not task.current_revision_id:
+        raise DomainError(
+            "merge_record_required", "current revision has no formal merge record", 409
+        )
+    record = session.execute(
+        select(MergeRecord)
+        .where(
+            MergeRecord.task_id == task.id,
+            MergeRecord.revision_id == task.current_revision_id,
+            MergeRecord.revision_no == task.current_revision_no,
+        )
+        .order_by(MergeRecord.created_at.desc(), MergeRecord.id.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if record is None:
+        raise DomainError(
+            "merge_record_required", "current revision has no formal merge record", 409
+        )
+    expected_hash = _sha256_json(
+        _merge_business(
+            project_id=record.project_id,
+            task_id=record.task_id,
+            revision_id=record.revision_id,
+            revision_no=record.revision_no,
+            delivery_id=record.delivery_id,
+            merge_level=record.merge_level,
+            target_branch=record.target_branch,
+            expected_base_sha=record.expected_base_sha,
+            head_sha=record.head_sha,
+            merge_sha=record.merge_sha,
+            xingbu_review_ref=record.xingbu_review_ref,
+            xingbu_verdict=record.xingbu_verdict,
+            ci_check_summary=record.ci_check_summary,
+            m3_approval_ref=record.m3_approval_ref,
+            merged_by=record.merged_by,
+        )
+    )
+    if expected_hash != record.merge_sha256:
+        raise DomainError(
+            "merge_evidence_tampered", "merge record integrity check failed", 409
+        )
+    delivery = session.get(GitDelivery, record.delivery_id)
+    if (
+        delivery is None
+        or delivery.task_id != task.id
+        or delivery.revision_id != record.revision_id
+        or delivery.base_sha != record.expected_base_sha
+        or delivery.head_sha != record.head_sha
+    ):
+        raise DomainError(
+            "merge_evidence_invalid", "merge record delivery evidence is invalid", 409
+        )
+    review = session.get(AcceptanceReview, record.xingbu_review_ref)
+    if (
+        review is None
+        or review.task_id != task.id
+        or review.revision_id != record.revision_id
+        or review.verdict != "passed"
+        or record.xingbu_verdict != "passed"
+        or review.base_sha != record.expected_base_sha
+        or review.head_sha != record.head_sha
+    ):
+        raise DomainError(
+            "merge_evidence_invalid",
+            "merge record acceptance evidence is invalid",
+            409,
+        )
+    reasons, latest = evaluate_merge_gate(
+        service,
+        session,
+        task,
+        expected_revision_no=task.current_revision_no,
+        base_sha=record.expected_base_sha,
+        head_sha=record.head_sha,
+        require_test_passed=False,
+    )
+    reasons.extend(
+        module_gate_reasons(session, delivery, latest.id if latest is not None else review.id)
+    )
+    requirements = evaluate_multimodule_requirements(session, delivery)
+    snapshot_non_empty = bool(
+        requirements["matched_modules"]
+        or requirements["required_ci_checks"]
+        or requirements["min_merge_tier"] != "M1"
+    )
+    if record.merge_level == "M3" and snapshot_non_empty:
+        reasons.extend(m3_approval_reasons(session, delivery, record.revision_no))
+        approval = session.execute(
+            select(MergeApproval).where(
+                MergeApproval.task_id == task.id,
+                MergeApproval.delivery_id == delivery.id,
+                MergeApproval.head_sha == record.head_sha,
+                MergeApproval.revision_no == record.revision_no,
+            )
+        ).scalar_one_or_none()
+        if approval is not None and approval.approval_ref != record.m3_approval_ref:
+            reasons.append("m3_approval_stale")
+    reasons = list(dict.fromkeys(reasons))
+    if reasons:
+        raise DomainError(
+            "merge_evidence_invalid",
+            "merge record is no longer a valid merge basis",
+            409,
+            {
+                "reasons": [
+                    {
+                        "code": code,
+                        "message": REASON_MESSAGES.get(code, "merge evidence invalid"),
+                    }
+                    for code in reasons
+                ]
+            },
+        )
+    return record
 
 
 def list_merges(service, actor: ActorContext, task_id: str, *, limit: int, offset: int) -> dict:

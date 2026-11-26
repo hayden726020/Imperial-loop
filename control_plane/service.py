@@ -3746,6 +3746,13 @@ class LedgerService:
                         "invalid_transition",
                         f"transition {transition} not allowed from {task.lifecycle_status}",
                     )
+                merge_record = None
+                if transition in {"begin_merge", "merge"}:
+                    from . import cabinet
+
+                    merge_record = cabinet.require_current_merge_record(
+                        self, session, task
+                    )
                 execution_rule = EXECUTION_TRANSITIONS.get(transition)
                 execution_lease = None
                 if execution_rule is not None:
@@ -3877,6 +3884,11 @@ class LedgerService:
                         "from": previous,
                         "to": task.lifecycle_status,
                         "details": payload,
+                        **(
+                            {"merge_record_id": merge_record.id}
+                            if merge_record is not None
+                            else {}
+                        ),
                     },
                     idempotency_key=idempotency_key,
                 )
@@ -3888,7 +3900,16 @@ class LedgerService:
                     object_type="task",
                     object_id=task_id,
                     project_id=task.project_id,
-                    payload={"transition": transition, "from": previous, "to": task.lifecycle_status},
+                    payload={
+                        "transition": transition,
+                        "from": previous,
+                        "to": task.lifecycle_status,
+                        **(
+                            {"merge_record_id": merge_record.id}
+                            if merge_record is not None
+                            else {}
+                        ),
+                    },
                 )
                 session.flush()
                 return {"task": _task(task), "event": _event(event)}
