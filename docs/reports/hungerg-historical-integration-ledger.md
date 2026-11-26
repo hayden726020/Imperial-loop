@@ -197,9 +197,33 @@
 |---|---|
 | 起点主线 | `2a370c7c9a920aaf5906f69409c23ea558c0f6c2` |
 | ST7-S1 | `0a1b1995921059ebee57a9852abde9045f680f16` |
+| 历史整批合并 | `ecaaf2a4e876de640276b660a588171454119f86`（父主线 `e2c9120`，父来源 `0a1b199`） |
+| 集成修复 | `b5923b9`（Skill 精确版本引用资格校验与回归） |
 | 迁移 | `013_knowledge_skill_ledger.sql` |
 | 合并前检查 | `git merge-tree --write-tree origin/main 0a1b199` 无冲突，tree `fa8c571e2bc6187ef463219f2d4c2e8890519081` |
-| 当前状态 | 历史链集成与版本级 Skill 引用校验进行中；`pending_independent_review` |
+| 当前状态 | Stage 1–7 全量回归 347 项通过；PR/CI/合并待执行；`pending_independent_review` |
+
+### 6.2 本地验证 `[实测]`
+
+| 命令 / 检查 | 结果 |
+|---|---|
+| `NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost python -B -m pytest -p no:cacheprovider tests/stage7_knowledge_skill -q --tb=short` | 32 passed，16.51s |
+| `python -B scripts/verify_stage0.py` | PASS；扫描 171 份文本，批准 DOCX 哈希未变 |
+| `python -B scripts/stage1_checks.py` | TEST-01～09 全部 PASS |
+| `python -B -m unittest discover -s tests -q` | 25 tests，OK，7.652s |
+| `python -B -m ruff check --no-cache control_plane/knowledge.py tests/stage7_knowledge_skill/test_knowledge_skill.py` | All checks passed |
+| CI 等价 Ruff 命令 | All checks passed |
+| Batch-6 代码/迁移新增行安全扫描 | 3359 条可执行/迁移新增行；秘密模式 0、`shell=True` 0、新增 skip/xfail 0、DROP/TRUNCATE 0（文档说明行不纳入） |
+| 全新临时 SQLite 连续迁移检查 | `001–013` 升级后 `{'migrations': 13, 'schema_version': '013_knowledge_skill_ledger'}`；重复执行结果一致，幂等通过 |
+| 既有 012 库升级检查 | 临时库预置 001–012 后执行迁移，得到 13 份迁移与 `013_knowledge_skill_ledger`；重复执行结果一致 |
+| Stage 1–7 全量回归 | 347 passed，264.28s |
+
+### 6.3 集成修复与残留风险
+
+- `[实测]` Skill 头表仍必须为 active；被引用精确版本现在必须存在且具有该版本的 approved/active `SkillReviewEvent` 证据。
+- `[实测]` rejected v1、active v2 场景下，v1 引用返回 409 `skill_not_active` 且不写引用表；v2 引用成功并只新增一条记录。
+- `[待验证]` 曾 approved/active 后又 rejected/deprecated/revoked 的历史版本是否应允许继续引用，本轮按“曾正式生效”语义保留集中独立复审；头表非 active 仍一律拒绝。
+- `[待验证]` 知识/Skill 状态机、凭据过滤、引用目标隔离、审计与跨物理机并发行为仍须集中独立复审；本机 SQLite 回归不能替代产品验收。
 
 ## 7. 集中独立复审队列
 
@@ -214,7 +238,8 @@
 | Batch-4 / `c946dd4` | 签名引用持久化、撤销原因审计、active 指针清理与并发发布/撤销语义 | `pending_independent_review` |
 | Batch-5 | 组织权限、账号池审批、额度软硬熔断、审计隔离 | `pending_independent_review` |
 | Batch-5 / `72064ac` | 日期/跨项目校验、并发只读评估、历史状态与 tier 写入语义 | `pending_independent_review` |
-| Batch-6 | 知识/Skill 状态机、引用与版本、凭据过滤、激活/吊销 | `pending_independent_review` |
+| Batch-6 | 知识/Skill 状态机、精确引用版本资格、凭据过滤、激活/吊销 | `pending_independent_review` |
+| Batch-6 / `b5923b9` | active 头表约束、被引用版本 approved/active 事件、历史版本终态引用语义 | `pending_independent_review` |
 
 ### 7.1 只读风险审计与批次处置
 
@@ -225,7 +250,7 @@
 | Batch-3 | 历史交付无快照时 fail-open；CI 结果由请求方上报；DEVELOPER 可管理模块规则；009 未回填历史快照 | 前两项与子 PRD/接口现状一致，记录为待独立复审，不擅自改变权限或兼容语义 |
 | Batch-4 | `verify_build` 未持久化 `signature_ref`；`revoke_build` 忽略撤销原因；当前 active build 被撤销后 active 指针未迁移 | `[实测]` 已由 `c946dd4` 最小修复并补回归；不扩大发布策略，保留集中独立复审 |
 | Batch-5 | `evaluate_dispatch` 只读、不预留额度；并发评估可同时 `allowed=true`；usage 的 policy/roster/部门/日期校验较弱 | `[实测]` 保留只读评估契约并新增并发回归；`[实测]` 由 `72064ac` 补日期与跨项目引用校验；当前状态/tier 写入语义列入集中复审 |
-| Batch-6 | Skill 引用只校验头表 active 与历史版本存在，未校验被引用版本自身曾 approved/active | `[需开发]` 在 Batch-6 集成时补版本级候选隔离回归并修复 |
+| Batch-6 | Skill 引用只校验头表 active 与历史版本存在，未校验被引用版本自身曾 approved/active | `[实测]` 由 `b5923b9` 补精确版本审核事件校验与 rejected v1/active v2 回归；历史版本终态引用语义保留集中独立复审 |
 | 共享迁移 | 009–013 连续且为新增 DDL，未见 DROP/TRUNCATE；既有 `db.py` 使用 `executescript`，SQLite 中途失败可能部分建表 | `[待验证]` 保留既有迁移执行原子性风险；逐批核对数量、顺序、`schema_version` 和全新库升级 |
 
 历史文档中的 Grok 工程复核只作为来源记录，不替代本轮合并结果与兼容性修复的独立复审，更不替代产品刑部验收。
