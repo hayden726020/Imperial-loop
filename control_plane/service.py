@@ -351,6 +351,7 @@ RECLAIM_TASK_RESET_REASONS = frozenset(
         "lease_expired",
         "new_boot",
         "manual_revoke",
+        "voluntary_release",
     }
 )
 
@@ -1674,8 +1675,11 @@ class LedgerService:
             and task.lifecycle_status == "running"
         )
         lease.status = status
-        lease.revoked_at = timestamp
-        lease.revoked_reason = reason
+        if status == "released":
+            lease.released_at = timestamp
+        else:
+            lease.revoked_at = timestamp
+            lease.revoked_reason = reason
         lease.version += 1
         if attempt is not None and attempt.status in {"pending", "running"}:
             evidence = dict(attempt.evidence or {})
@@ -1723,6 +1727,21 @@ class LedgerService:
                 object_id=lease.lease_id,
                 project_id=task.project_id if task is not None else None,
                 payload={"reason": "ttl"},
+            )
+        elif status == "released":
+            self._audit(
+                session,
+                actor_type=audit_actor_type,
+                actor_id=audit_actor_id,
+                action="lease.released",
+                object_type="lease",
+                object_id=lease.lease_id,
+                project_id=task.project_id if task is not None else None,
+                payload={
+                    "reason": reason,
+                    "epoch": lease.epoch,
+                    "fencing_token": lease.fencing_token,
+                },
             )
         else:
             self._audit(
@@ -2604,13 +2623,13 @@ class LedgerService:
                     if instance.status != "online":
                         raise DomainError("worker_offline", "lease instance is not online")
                     self._assert_not_superseded(session, instance)
-                    current.status = "released"
-                    current.released_at = now()
-                    current.version += 1
-                    self._audit(
-                        session, actor_type=actor.actor_type, actor_id=actor.actor_id,
-                        action="lease.released", object_type="lease", object_id=lease_id,
-                        payload={"epoch": epoch},
+                    self._reclaim_lease(
+                        session,
+                        current,
+                        status="released",
+                        reason="voluntary_release",
+                        audit_actor_type=actor.actor_type,
+                        audit_actor_id=actor.actor_id,
                     )
                     session.flush()
                     return {"lease": _lease(current)}
