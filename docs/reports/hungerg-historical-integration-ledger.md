@@ -7,7 +7,7 @@
 | 日期 | 2026-11-25 |
 | 授权 | 所有者《Hungerg 独立工程集成与合并专项指令 V2.0》 |
 | 范围 | 仅集成已批准的 ST3-S1 至 ST7-S1 历史工程；不含 ST8 新功能 |
-| 主线基线 | `96bf19421b07dc343b53eb8d35dee32d45fc2921`（Batch-4 合并后，Batch-5 起点） |
+| 主线基线 | `2a370c7c9a920aaf5906f69409c23ea558c0f6c2`（Batch-5 合并后，Batch-6 起点） |
 | 审查状态 | 本轮所有合并均为 `pending_independent_review` |
 | 证据规则 | 未实际执行标 `[待验证]`；本地执行标 `[实测]`；历史记录标 `[文档依据·未实测]` |
 
@@ -20,8 +20,8 @@
 | Batch-2 | ST3-S1 → S2 → S3 | `1560f2aef88af019e2fd3a4a93565270d7561374` | 007、008 | `feat/hungerg-batch2-stage3-integration` | PR #21 已合并；Merge `b444da8`；合并后回归通过 |
 | Batch-3 | ST4-S1 → S2 | `013dc60d7d1875814633405d2eacaf1e50ffe38f` | 009 | `feat/hungerg-batch3-stage4-integration` | PR #22 已合并；Merge `fad00ab`；合并后回归通过 |
 | Batch-4 | ST5-S1 → S2 | `c808b46622d48f5677aec5033b98d715838fd4bf` | 010、011 | `feat/hungerg-batch4-stage5-integration` | PR #23 已合并；Merge `96bf194`；合并后回归通过 |
-| Batch-5 | ST6-S1 | `b03bc7066ca9f89e50913aa603f70af0e37ce837` | 012 | `feat/hungerg-batch5-stage6-integration` | 历史链与校验修复已集成；315 项全量回归通过；PR/CI/合并待执行 |
-| Batch-6 | ST7-S1 | `0a1b1995921059ebee57a9852abde9045f680f16` | 013 | 待创建 | 未开始 |
+| Batch-5 | ST6-S1 | `b03bc7066ca9f89e50913aa603f70af0e37ce837` | 012 | `feat/hungerg-batch5-stage6-integration` | PR #24 已合并；Merge `2a370c7`；合并后回归通过 |
+| Batch-6 | ST7-S1 | `0a1b1995921059ebee57a9852abde9045f680f16` | 013 | `feat/hungerg-batch6-stage7-integration` | 集成进行中；`pending_independent_review` |
 
 各来源尾提交均线性包含本批次此前切片；后续批次必须从当时最新 `origin/main` 新建独立工作树，按整批 `--no-ff` 合并，不改写来源历史。
 
@@ -152,7 +152,7 @@
 | ST6-S1 | `b03bc7066ca9f89e50913aa603f70af0e37ce837` |
 | 历史整批合并 | `3f10fbaeeeb975fb421b90eb79952c5d11574dbe`（父主线 `1671de7`，父来源 `b03bc70`） |
 | 集成修复 | `72064ac`（用量日期校验、并发评估与跨项目引用回归） |
-| PR / CI / 主线 Merge Commit | 待执行；`pending_independent_review` |
+| PR / CI / 主线 Merge Commit | PR [#24](https://github.com/hayden726020/Imperial-loop/pull/24)，head `bd2bce62444d7182f48eed9659e5429b2a94ac4f`，PR CI [`45733701007`](https://github.com/hayden726020/Imperial-loop/actions/runs/45733701007)，Merge `2a370c7c9a920aaf5906f69409c23ea558c0f6c2`；`pending_independent_review` |
 
 ### 5.2 本地验证 `[实测]`
 
@@ -178,7 +178,30 @@
 - `[待验证]` 用量写入时是否应额外校验当前 policy 状态、roster/account 历史状态与当前 allowed tiers，本轮不擅自扩大业务语义，保留集中独立复审。
 - `[待验证]` 组织权限、账号池审批、额度软硬熔断、审计隔离与跨物理机并发行为仍须集中独立复审；本机 SQLite 回归不能替代产品验收。
 
-## 6. 集中独立复审队列
+### 5.4 PR、CI 与合并后主线回归 `[实测]`
+
+| 项目 | 结果 |
+|---|---|
+| PR #24 合并状态 | `MERGED`；Merge `2a370c7c9a920aaf5906f69409c23ea558c0f6c2`；两个父提交为 `96bf194` 与 `bd2bce6` |
+| PR CI Run `45733701007` | `static-gate`、`gui-regression`、`control-plane-tests` 三项 success |
+| 主线 CI Run `45734134116` | 主线 head `2a370c7`；三项 Job 全部 success |
+| 合并后快速门禁 | Stage 0 PASS（164 份文本，DOCX 哈希未变）；Stage 1 TEST-01～09 PASS；unittest 25 tests OK，7.793s；CI 等价 Ruff 通过 |
+| 合并后迁移连续性 | 全新临时 SQLite `001–012` 与重复执行均得到 12 份迁移及 `012_org_governance_ledger` |
+| 合并后 Stage 1–6 全量回归 | 315 passed，233.04s |
+
+## 6. Batch-6 阶段 7 收口记录
+
+### 6.1 来源与状态
+
+| 项目 | SHA / 结果 |
+|---|---|
+| 起点主线 | `2a370c7c9a920aaf5906f69409c23ea558c0f6c2` |
+| ST7-S1 | `0a1b1995921059ebee57a9852abde9045f680f16` |
+| 迁移 | `013_knowledge_skill_ledger.sql` |
+| 合并前检查 | `git merge-tree --write-tree origin/main 0a1b199` 无冲突，tree `fa8c571e2bc6187ef463219f2d4c2e8890519081` |
+| 当前状态 | 历史链集成与版本级 Skill 引用校验进行中；`pending_independent_review` |
+
+## 7. 集中独立复审队列
 
 | 队列项 | 必审重点 | 状态 |
 |---|---|---|
@@ -193,7 +216,7 @@
 | Batch-5 / `72064ac` | 日期/跨项目校验、并发只读评估、历史状态与 tier 写入语义 | `pending_independent_review` |
 | Batch-6 | 知识/Skill 状态机、引用与版本、凭据过滤、激活/吊销 | `pending_independent_review` |
 
-### 6.1 只读风险审计与批次处置
+### 7.1 只读风险审计与批次处置
 
 `[实测]` 2026-11-25 对指定历史提交完成只读扫描：未编辑、提交或推送，未检查 ST8 工作树，未读取或输出凭据。新增行秘密模式扫描 0 命中，但不等同完整凭据审计；未发现 `shell=True`、提权、关闭审计、删除测试或新增 skip/xfail。
 
@@ -209,7 +232,7 @@
 
 `[实测]` 来源工作树基线回归：ST5 `33 passed in 29.65s`、ST6 `32 passed in 33.62s`、ST7 `31 passed in 34.50s`；该结果仅覆盖各来源切片自身测试，不代表合入最新主线后的回归。
 
-## 7. 恢复入口
+## 8. 恢复入口
 
 1. 从最新 `origin/main` 对账；若主线已变化，先停止并重新判断冲突。
 2. 按批次总览创建新的隔离工作树，保留 ST8 工作树与主工作区未跟踪文件。
