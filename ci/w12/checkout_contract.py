@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import sys
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
