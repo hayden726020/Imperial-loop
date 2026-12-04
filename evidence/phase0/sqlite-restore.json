@@ -1,0 +1,240 @@
+{
+  "task": "P0-SQLITE-RESTORE",
+  "status": "PASS",
+  "scope_note": "结论仅覆盖本次临时库演练，不代表运行态库或真实生产环境",
+  "time": {
+    "start_utc": "2026-11-26T15:21:23.120847+00:00",
+    "end_utc": "2026-11-26T15:21:24.923458+00:00",
+    "elapsed_ms": 1802.5
+  },
+  "environment": {
+    "python": "3.14.0",
+    "sqlite": "3.50.4",
+    "platform": "win32",
+    "migration_source": ".runtime/worktrees/v22-migration/migrations",
+    "migration_base_sha": "c121297d654e46410a8cf1edc229e01101989414",
+    "temp_root": "<redacted-tmp>/opencode",
+    "temp_case": "p0-sqlite-restore-e8hwtuwk",
+    "runtime_db_touched": false,
+    "remote_writes": false
+  },
+  "artifacts": {
+    "source_db": "source.db",
+    "backup_db": "backup.db",
+    "restored_db": "restored.db",
+    "main_only_copy": "naive-main-only.db",
+    "report": "report.json",
+    "probe_script": "p0_sqlite_restore_probe.py"
+  },
+  "migration_files": [
+    {
+      "file": "001_initial.sql",
+      "sha256": "46229244dbea461058cd7f16679b8c26b4106fc428938660332dad6ce1399d1e",
+      "bytes": 4448
+    },
+    {
+      "file": "002_ledger_v01.sql",
+      "sha256": "1d29d99031d92e51020226a869c7752681cb014cbb0ff1bc91f80146b1776994",
+      "bytes": 1288
+    },
+    {
+      "file": "003_worker_leases_v02.sql",
+      "sha256": "e4c25c95379bb88db8fc35c57178c7b3ab14c1526c37305d9f0d8221f1b02eea",
+      "bytes": 2315
+    },
+    {
+      "file": "004_xingbu_acceptance.sql",
+      "sha256": "9d64cdc6f25fc536c19a4ceed6a2b159433999ddd470e70179e971498cf3c68a",
+      "bytes": 2251
+    },
+    {
+      "file": "005_admission_dispatch.sql",
+      "sha256": "573985e197376bb69198fee6953046005f6e50041132d53f66648f706a710b38",
+      "bytes": 4906
+    },
+    {
+      "file": "006_git_merge_cabinet.sql",
+      "sha256": "0bfb6b35b50df59a5098987566fc7794baa7b4b38578cf08efbc6eb9fb832c11",
+      "bytes": 5195
+    },
+    {
+      "file": "007_worker_fencing_handoff.sql",
+      "sha256": "67373ca853d3808d1a6657455c42eb0c3b894b4316a5aec1724ae1568d9839b2",
+      "bytes": 2993
+    },
+    {
+      "file": "008_worker_pool_queue.sql",
+      "sha256": "724cba39fd0719e0829b5a33a1e96896547c668b019dd6fe27495e44ca00bea4",
+      "bytes": 1269
+    },
+    {
+      "file": "009_multimodule_ci_merge_tier.sql",
+      "sha256": "2c1e520b0b144c3da4c9b50708a17f69bef4a6cc68f894e2b6ded7d8ef620eb0",
+      "bytes": 5623
+    },
+    {
+      "file": "010_bug_lifecycle_ledger.sql",
+      "sha256": "fc9c6b0a64b3ea60baa49def634f7ee6f5b87db6e6df028bceae16f39f056857",
+      "bytes": 5455
+    },
+    {
+      "file": "011_release_rollback_ledger.sql",
+      "sha256": "edd4541a2b8f9b3c020240cc969d01f34628fd8a4086d4aeca9e155842cfb9cb",
+      "bytes": 6553
+    },
+    {
+      "file": "012_org_governance_ledger.sql",
+      "sha256": "c23b9380eda6b687f26af9bd2493e52d9c67f39a128cbdb5c8c60425fb0e29bc",
+      "bytes": 7860
+    },
+    {
+      "file": "013_knowledge_skill_ledger.sql",
+      "sha256": "192c9814275a5875978c792b3a90f1187a787485a2c7f9417a836f27dc7413a1",
+      "bytes": 8448
+    }
+  ],
+  "steps": [
+    {
+      "name": "migration-inputs",
+      "command": "read 13 SQL files from migrations/",
+      "exit_code": 0,
+      "detail": {
+        "count": 13,
+        "first": "001_initial.sql",
+        "last": "013_knowledge_skill_ledger.sql"
+      }
+    },
+    {
+      "name": "apply-migrations-001-013",
+      "command": "conn.executescript(001..013) on fresh temp DB; commit",
+      "exit_code": 0,
+      "detail": {
+        "expected_tables": 50,
+        "actual_tables": 51,
+        "missing": []
+      }
+    },
+    {
+      "name": "seed-fk-ledger",
+      "command": "insert synthetic FK-linked rows across 001/002/003/006 schema",
+      "exit_code": 0,
+      "detail": {
+        "rows_inserted": 12,
+        "foreign_key_violations": 0
+      }
+    },
+    {
+      "name": "wal-uncheckpointed-commit",
+      "command": "PRAGMA journal_mode=WAL; wal_autocheckpoint=0; INSERT marker; COMMIT",
+      "exit_code": 0,
+      "detail": {
+        "journal_mode": "wal",
+        "wal_file_bytes": 20632,
+        "marker": "WALCOMMIT-20261126T152123120847Z"
+      }
+    },
+    {
+      "name": "source-digest",
+      "command": "sha256 of ordered key-table rows on source AFTER WAL commit",
+      "exit_code": 0,
+      "detail": {
+        "sha256": "589d1d270b2ed27e1ba62bed4bb06c580f4ee3a2d7581ec2735dcaa24ae66298",
+        "row_counts": {
+          "projects": 1,
+          "agent_identities": 2,
+          "project_memberships": 1,
+          "tasks": 1,
+          "task_revisions": 1,
+          "execution_attempts": 1,
+          "execution_leases": 1,
+          "git_deliveries": 1,
+          "merge_records": 1,
+          "audit_events": 1
+        }
+      }
+    },
+    {
+      "name": "consistent-backup",
+      "command": "sqlite3.Connection.backup() from live WAL source -> backup.db",
+      "exit_code": 0,
+      "detail": {
+        "backup_bytes": 966656,
+        "marker_rows": 1
+      }
+    },
+    {
+      "name": "wal-differential",
+      "command": "copy main DB file only (no -wal); immutable=1 open; query marker",
+      "exit_code": 0,
+      "detail": {
+        "marker_rows_in_main_only_copy": 0,
+        "interpretation": "backup API captured committed WAL frames that a main-file-only copy misses"
+      }
+    },
+    {
+      "name": "restore-integrity",
+      "command": "copy backup.db -> restored.db; PRAGMA integrity_check + foreign_key_check",
+      "exit_code": 0,
+      "detail": {
+        "integrity_check": "ok",
+        "foreign_key_violations": 0
+      }
+    },
+    {
+      "name": "restored-migrations",
+      "command": "compare migration-created tables/triggers in restored DB",
+      "exit_code": 0,
+      "detail": {
+        "expected_tables": 50,
+        "restored_tables": 51,
+        "missing_tables": [],
+        "expected_triggers": 50,
+        "missing_triggers": []
+      }
+    },
+    {
+      "name": "key-record-comparison",
+      "command": "digest key tables on restored and compare with source; query WAL marker",
+      "exit_code": 0,
+      "detail": {
+        "source_digest": "589d1d270b2ed27e1ba62bed4bb06c580f4ee3a2d7581ec2735dcaa24ae66298",
+        "restored_digest": "589d1d270b2ed27e1ba62bed4bb06c580f4ee3a2d7581ec2735dcaa24ae66298",
+        "row_counts": {
+          "projects": 1,
+          "agent_identities": 2,
+          "project_memberships": 1,
+          "tasks": 1,
+          "task_revisions": 1,
+          "execution_attempts": 1,
+          "execution_leases": 1,
+          "git_deliveries": 1,
+          "merge_records": 1,
+          "audit_events": 1
+        },
+        "wal_marker_found": true
+      }
+    },
+    {
+      "name": "post-restore-ddl",
+      "command": "CREATE TABLE probe_restore_migration on restored target; commit",
+      "exit_code": 0,
+      "detail": {
+        "writable_after_restore": true
+      }
+    }
+  ],
+  "source_digest": "589d1d270b2ed27e1ba62bed4bb06c580f4ee3a2d7581ec2735dcaa24ae66298",
+  "source_row_counts": {
+    "projects": 1,
+    "agent_identities": 2,
+    "project_memberships": 1,
+    "tasks": 1,
+    "task_revisions": 1,
+    "execution_attempts": 1,
+    "execution_leases": 1,
+    "git_deliveries": 1,
+    "merge_records": 1,
+    "audit_events": 1
+  },
+  "wal_marker": "WALCOMMIT-20261126T152123120847Z"
+}

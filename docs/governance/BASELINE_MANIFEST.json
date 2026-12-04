@@ -1,0 +1,118 @@
+{
+    "schema_version":  1,
+    "owner_status":  "SIGNED",
+    "effective_date":  "2026-11-26",
+    "migration_base":  "c121297d654e46410a8cf1edc229e01101989414",
+    "files":  [
+                  {
+                      "kind":  "master_prd",
+                      "version":  "2.2",
+                      "status":  "ACTIVE",
+                      "path":  "Plan/Imperial_Harness_Master_PRD_V2.2(1).docx",
+                      "sha256":  "3cf502636c10945ae4e18a262571109e46c3d56a94d12f5959646412defc470d"
+                  },
+                  {
+                      "kind":  "engineering_roadmap",
+                      "version":  "2.2",
+                      "status":  "ACTIVE",
+                      "path":  "Plan/Imperial_Harness_Engineering_Roadmap_V2.2.docx",
+                      "sha256":  "cc635d4d53d101ef3f823a26943ebe0f060c0b6c920a2962e7723d78d02b90d9"
+                  },
+                  {
+                      "kind":  "autonomy_mandate",
+                      "version":  "3.1",
+                      "status":  "ACTIVE",
+                      "path":  "docs/governance/V3.1_AUTONOMY_MANDATE.md",
+                      "sha256":  "d6c787bdf308e9a2089e19e5304e80f645915ad5cc47febddcbfe7ae64d1c445"
+                  },
+                  {
+                      "kind":  "mandate_source",
+                      "version":  "3.1",
+                      "status":  "ACTIVE",
+                      "path":  "Plan/授权文件.txt",
+                      "sha256":  "29db2e43517ba9cbdd824d4050faf2a7f50c6503c8fd6906fc415ef3ac0099c7"
+                  },
+                  {
+                      "kind":  "architecture_delta",
+                      "version":  "ADR-08_FINAL",
+                      "status":  "ACTIVE",
+                      "path":  "docs/adr/ADR-08_FINAL.md",
+                      "sha256":  "21f7dafdaf7e96e355f54783f4dadc3da78c12c90b2342c31d90e365341febb3",
+                      "coverage_refs":  [
+                          "ADR-08 §0 补丁定位与全局约束",
+                          "ADR-08 §1 ARG-08.1 分级体系收敛",
+                          "ADR-08 §2 ARG-08.2 Router 自适应批处理与上下文隔离",
+                          "ADR-08 §3 ARG-08.3 Harness 原生自然平权协作",
+                          "ADR-08 §4 ARG-08.4/ARG-08.6 Human Simplicity 与渐进式 GUI",
+                          "ADR-08 §5 ARG-08.5 DSH 思想与轻量可组合架构",
+                          "ADR-08 §6 研发路线与增量执行纪律",
+                          "ADR-08 §7 归档与生效清单",
+                          "PRD §9 GUI-001～018 最终必交能力",
+                          "PRD §10 最终产品需求与目标验收",
+                          "PRD §11 CORE-016–020 编号建议（待全文发布确认）",
+                          "PRD §14 E2E-A–H 系统级验收",
+                          "Roadmap §02 Phase 2 契约增量",
+                          "Roadmap §03 Phase 3–5 契约增量",
+                          "Roadmap §04 Phase 6–7 契约增量",
+                          "V3.1 §9 阶段契约与技术探针",
+                          "V3.1 §19 Phase 0–7 验收边界"
+                      ]
+                  },
+                  {
+                      "kind":  "architecture_delta",
+                      "version":  "ADR-09_FINAL",
+                      "status":  "ACTIVE",
+                      "path":  "docs/adr/ADR-09_FINAL.md",
+                      "sha256":  "f297c655e7fde05c749f17240102da838c5d940c467ea1a3f06d9cee634f6459",
+                      "effective_date":  "2026-11-27",
+                      "coverage_refs":  [
+                          "ADR-09 §0 裁决定位与全局约束",
+                          "ADR-09 §1 阶段门禁归属调整",
+                          "ADR-09 §2 受影响文件与执行边界",
+                          "ADR-09 §3 归档与生效清单",
+                          "PRD §10 最终产品需求与目标验收",
+                          "Roadmap §04 Phase 6–7 契约增量",
+                          "V3.1 §17 支出及外部资源",
+                          "V3.1 §19 Phase 0–7 验收边界"
+                      ]
+                  },
+                  {
+                      "kind":  "master_prd",
+                      "version":  "1.0",
+                      "status":  "ARCHIVED",
+                      "path":  "Plan/朝廷式DSBot_Master_PRD_V1.0_已批准基线_五人团队版(1).docx",
+                      "sha256":  "4370f8c4c908906349ef523155b767b5dcf905113df9ff32c29e119d465918ed"
+                  },
+                  {
+                      "kind":  "discussion_baseline",
+                      "version":  "3.2",
+                      "status":  "ARCHIVED",
+                      "path":  "Plan/朝廷式DSBot_最终讨论方案_完整详细版_V3.2_含GUI设计(1).docx",
+                      "sha256":  "1c016a2d2a3b949da37d5670b9a303a52256bbea34d12356c955870a5b469e6b"
+                  },
+                  {
+                      "kind":  "stage_roadmap",
+                      "version":  "stage-2-9",
+                      "status":  "DEPRECATED",
+                      "path":  "docs/plans/stage2-9-roadmap.md",
+                      "sha256":  "2e8d4da6e96a2ccdcc68f9b393677501d50b2f04a7343cfc6d7d8e3db7fb43d2"
+                  },
+                  {
+                      "kind":  "stage_mandate",
+                      "version":  "stage-2-9",
+                      "status":  "DEPRECATED",
+                      "path":  "docs/standards/autonomous-stage2-9-supplement.md",
+                      "sha256":  "d03a7e5e49624ec73e96ec7c5184b86c4aa12481e4b24e932b21c79738a27831"
+                  }
+              ],
+    "frozen_phase_contracts":  [
+                               {
+                                   "path":  "docs/contracts/phase1-core-d3d4-contracts.md",
+                                   "sha256":  "c0dbec49337cf0fe5cd2109a52ad5e04d0eebccf92d41440f722099a9bd0b48d"
+                               },
+                               {
+                                   "path":  "docs/contracts/phase1-adr08-increments-contracts.md",
+                                   "sha256":  "9cfd3916d4f1502f96e8c36581fd7c9570d899474ef925e28597fc08f0d78baa"
+                               }
+                               ]
+}

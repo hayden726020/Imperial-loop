@@ -1,0 +1,101 @@
+# Phase 1 契约冻结准备
+
+状态：待 Phase 0 执行器、数据库证据（外部分支保护正式配置及真实正负向验收已按 [ADR-09_FINAL](../adr/ADR-09_FINAL.md) 后移 Phase 6，Phase 0 仅保留可行性调查+风险登记+临时研发隔离方案真实验证）。依据 [有效 PRD 与路线图](../governance/BASELINE_MANIFEST.json) 以及 [V3.1 第九章](../governance/V3.1_AUTONOMY_MANDATE.md)。大白龙不是大肥龙已静态核对旧实现，资源参数与接口细节等实测收敛后冻结。此表用于选择最小完整切片及负向验收。
+
+| 冻结项 | 复用与设计边界 | Phase 1 必须验证 |
+| --- | --- | --- |
+| Node、Daemon、Profile、Instance、Session | 复用 Worker 设备身份和 boot 代际；分别定义五种对象身份、关联、失联保护和重建 | 同节点多实例共存；守护进程换代后拒绝旧世代写入；轮转保留工作及授权关联 |
+| RBAC 与 Task Mandate | 复用身份、项目成员和拒绝审计；冻结所有者授权、项目 RBAC、Profile、任务限制的交集及撤销重验 | 越项目、无有效 Mandate、子任务扩大权限和授权撤销后继续执行均被拒绝 |
+| 多维预算 | 复用事务、幂等键、租约占槽及追加审计；冻结槽位、次数、可强制上界、精确 Token/金额、原子预留、父子归集、幂等结算和释放、未知用量占用、恢复与对账。执行器不可强制限制的调用保持阻断 | 两个并发申请竞争同一预算时整笔拒绝超限方；父子避免重复计费；重复回执幂等；确认停止后释放执行槽，未知消耗保留至可信对账 |
+| Task 生命周期 | 复用修订、事件和租约；冻结暂停、取消、修订失效和重启后协同 | 用新修订、取消和异常退出分别验证旧写拒绝及任务接力 |
+| Agent 生命周期 | 冻结创建、启动、运行、空闲、暂停、恢复、回收及失败状态，让 Daemon、Profile、Instance、Session 保持各自寿命 | 节点失联后停止分配，恢复重验授权与预算；失败轮转仍可查旧 Session 证据 |
+| 兼容迁移 | 保留已批准迁移和校验；冻结追加顺序、旧 ID/FK、运行中租约、客户端兼容及故障恢复策略 | 以临时库验证旧版本升级、失败中断和备份恢复，验证历史数据及保留的旧接口 |
+
+旧配额评估的并发测试允许两个竞争者都通过评估。原子预留需要可执行的事务契约及测试，保留旧评估接口原行为。[旧并发评估测试](../../tests/stage6_org_governance/test_org_governance.py)
+
+探针按 Roadmap 以 1–2 天作为候选时间盒，受阻时保留真实证据。证据就绪后由总管组织契约冻结，大白龙不是大肥龙负责 D3/D4 核心切片，Grok 独立复核。资源计划按可验证的并发、调用和模型许可逐切片记录。
+
+2026-11-27 所有者签发 [ADR-08_FINAL](../adr/ADR-08_FINAL.md)（[权威索引](../governance/BASELINE_MANIFEST.json) 第 9 条目 architecture_delta，ACTIVE）后，按其 §6 在契约冻结前同步补充下列 Phase 1 增量冻结项；既有六项冻结项与状态行不变，不推倒现有合规控制面资产。
+
+同日所有者签发 [ADR-09_FINAL](../adr/ADR-09_FINAL.md)（manifest kind architecture_delta，version ADR-09_FINAL，ACTIVE，条目生效日期 2026-11-27）：按其 §1.3，Phase 1–5 在安全隔离迁移环境正常推进，须确保研发 Agent 无法绕过隔离改正式分支（禁直推 `main`、禁强推、禁改写已推送历史）；按其 §1.1/§1.2，Phase 0 仅保留外部分支保护可行性调查、风险登记与临时研发隔离方案真实验证，正式配置及真实正负向验收后移 Phase 6 承接（见下表 Phase 6 行）；临时研发隔离方案真实验证仍为 Phase 0 待验证项，不以流程记录冒充强制隔离。
+
+| ADR-08 增量冻结项 | 复用与设计边界 | Phase 1 必须验证 |
+| --- | --- | --- |
+| T 停止准入与能力证据 | 取消固定 T1–T4 作为运行时准入与 GUI 强制标签（ADR §1.1）；准入由 Agent Profile、当前模型能力、可用工具、执行环境、已验证能力证据与当前任务授权共同决定；历史 T 字段停止参与新任务准入，不改已应用迁移（ADR §1.2） | 同一 Profile 切换模型、工具或执行环境后准入结果允许变化；缺能力证据时拒绝放行；历史数据库与回归保持兼容 |
+| P 三档与公平性 | P0–P3 收敛为 Urgent/Normal/Background（ADR §1.3）；Urgent 优先获得下一可用且合规的执行槽，不建设强制抢占、检查点迁移与恢复机制；Background 防止持续负载下永久饥饿；不得借优先级提升突破权限、预算与资源上限 | 加急任务优先获得下一可用槽且不中断运行中任务；Background 持续负载不永久饥饿；提权突破被拒绝 |
+| D/M/R 正交 | D1–D4（难度与模型/上下文预算）、M1–M3（合并风险）、R0–R3（构建发布风险）独立保留，不得合并（ADR §1.4）；准入与门禁由确定性策略与真实证据判定 | D1 简单修改可触发 M3 高风险合并判断；三维度互不吞并 |
+| 人类归属与授权分离 | initiator_id 永久可追溯、current_owner_id 默认发起人（ADR §3.2）；项目内有权成员自然接手与转接走同一确定性归属变更服务，原子更新加版本校验（ADR §3.3/3.4）；目标修订与主责归属解耦（ADR §3.5）；任何归属变化不得扩大 Task Mandate、工具、数据访问、预算、项目权限或 M3/R3 审批（ADR §3.8） | 默认主责正确；原主责离线不阻塞接手与转接；单纯归属变更不中断 Worker；并发接手无静默覆盖；归属变化不扩大任何权限 |
+| 无主任务策略与资源结算 | Agent 基于已授权事件主动立案允许 current_owner_id 为空，Task Mandate 封顶于项目级预授权自主策略，默认仅只读诊断、巡检与低风险修复（ADR §3.6）；阻塞、预算告警或需人工决策时路由团队群聊/待认领队列，超时自动挂起并安全停止；释放可回收执行槽与未消耗预算，已消耗额度正常结算，未知消耗保守占用至可靠对账 | 无主任务超出封顶策略被拒绝；阻塞正确路由与超时挂起；可回收资源释放、已消耗结算与未知保守占用正确 |
+| 5 类外部边界可替换接口 | 仅 Executor Adapters、Tools/MCP、Skills、Git/CI Adapter、LLM/Model Client 五类定义 Protocol/ABC 可替换边界（ADR §5.2）；内部核心模块保持标准包结构，禁止多余动态装配层与无意义接口转发层 | 五类外部边界按契约独立替换与测试；仓库无多余动态插件基础设施 |
+| 核心共享事务与失效阻断 | Ledger、RBAC/Mandate、Budget Engine、Lease/Fencing、Scheduler、Event Engine、Memory Engine、Watchdog、Merge Gate 共享同一数据库事务上下文（ADR §5.2）；身份、RBAC、原子预算、Lease/Fencing、账本一致性、执行点鉴权、Merge Gate 与审计为强制边界；核心强制服务初始化失败或缺失必须阻断相关运行（ADR §5.3） | 适配器替换不破坏权限、预算、Merge Gate 与核心数据库事务原子性；核心服务缺失时相关运行启动即阻断 |
+
+## 后续契约增量（Phase 2–8 契约入口）
+
+各 Phase 负责人在契约冻结时以下列裁决为入口。全部条目已由 ADR-08_FINAL 批准；阶段门禁归属增量由 [ADR-09_FINAL](../adr/ADR-09_FINAL.md)（2026-11-27 所有者裁决）批准，实现与验收状态按各切片另行登记，不在此写成已实现。
+
+| Phase | 契约入口（ADR-08_FINAL / ADR-09_FINAL 条款） | 冻结/实施/验收状态 |
+| --- | --- | --- |
+| Phase 2 | scope_key 映射独立 Router Session ID，不提前建设多租户上下文容器（ADR §2.3）；轻量 router_inbox 复用中央数据库，直接共享 Phase 3 事件表 event_id 主键与基础字段，支持持久入队、原子领取、去重、崩溃重领、幂等处理与作用域内顺序（ADR §2.4）；批处理保留每条消息独立事件身份、发送者、到达顺序、作用域、权限来源与引用关系（ADR §2.1）；暂停、取消、状态查询与合法接手走确定性控制快路径，不等待 Router 推理（ADR §2.5）；最小自然协作接口：归属变更复用同一确定性服务，GUI 直调 Harness（ADR §3.7）；GUI-P0 最小闭环与 1 条真实可试用 DeliverySummary（ADR §6）；复杂背压留给 Phase 3，全量视图留给 Phase 7 | 待契约冻结 |
+| Phase 3 | 在 router_inbox 基础上演进 Subscription、Pass-through 与背压，不建第二套消息系统，与 Phase 2 共用事件身份（ADR §2.4）；顺序与幂等机制、取消已受理/正在停止/执行已终止三态，及版本校验与 Lease/Fencing 阻断过期结果（ADR §2.7）；冲突事件先过滤越权再走确定性策略，任务取消优先于尚未生效的普通修订（ADR §2.6） | 待契约冻结 |
+| Phase 4 | Router Session 同步约束记忆召回权限、Reference Graph 引用访问与 Inline & Spill 内容读取权限，同域召回与引用不越作用域（ADR §2.3） | 待契约冻结 |
+| Phase 5 | 无主自治兜底：项目级自主策略封顶、阻塞路由团队群聊/待认领队列、超时挂起与资源结算（ADR §3.6 硬约束） | 待契约冻结 |
+| Phase 6 | 门禁：归属变化不得扩大 Mandate 与 M3/R3 审批（ADR-08 §3.8）；Lease/Fencing、Merge Gate 与账本事务为强制边界，适配器替换不得绕过、禁用或拆散核心原子事务（ADR-08 §5.3）；真实外部分支保护 + Merge Gate 验收为 Phase 6 退出前置，未通过不得进入 Phase 7（ADR-09 §1.2/§1.4，自 Phase 0 后移承接） | 待契约冻结 |
+| Phase 7 | 真实 DOM 全量验收：GUI-001–018 全部必交能力、E2E-GUI-A/B/C 与 E2E-H 工程级真实 DOM（ADR §4.6） | 待契约冻结 |
+| Phase 8 | 五人集中试用体验验收；Phase 7 不以前置试用反馈为条件，也不因此降低工程验收要求（ADR §4.6；V3.1 §19） | 待契约冻结 |
+
+### DeliverySummary 契约要点（Phase 2 起生效）
+
+- 结构化投影视图，不建第二套事实源；候选字段 delivery_id、artifact_ref/build_ref、source_revision、plain_summary、try_entry、unavailable_reason、risk_plain_warning、evidence_refs（ADR §4.4）。
+- plain_summary 生成必须绑定真实 diff_stat 与 evidence_refs；默认成果卡片旁始终并排展示 1 行客观机器状态角标（如变更文件数、自动检查/门禁通过状态），防止文字摘要报喜不报忧。
+- 风险状态、交付可用性、权限及门禁状态强制取自 Harness 权威数据，禁止模型自称可用或生成虚假预览链接。
+- 风险提示、操作确认与硬阻断三分离：风险提示展示当前风险、审批状态与限制，不要求查看时重复确认，且不得仅隐藏在高级详情；操作确认仅限有权用户实际发起高风险或不可逆审批时明确展示影响范围；硬阻断在无权、门禁未通过或安全条件不满足时确定性拒绝，不可通过普通确认绕过（ADR §4.5）。
+
+## 正式技术任务修订 TR-P1-MIGRATION-ASSERTIONS-001（待 Grok 核证后生效）
+
+2026-11-30 由总管依 [V3.1](../governance/V3.1_AUTONOMY_MANDATE.md) §1.2（第 29/31 行内部技术决策权）签发，登记于本既有准备计划，不新增治理文件；核证通过前不生效，不得据此修改任何测试文件。
+
+- **目标**：对 [phase1-core-d3d4-contracts](../contracts/phase1-core-d3d4-contracts.md) §5.1(5)（第 748 行"旧回归零修改"）给予唯一有界例外——既有 11 个 Stage 2–7 回归测试文件中的迁移总数期望与最新迁移版本期望，允许随后续纯追加迁移（首个为 `016` 预算迁移）机械同步更新。
+- **理由**：`014+` 纯追加迁移每新增一份，`health["migrations"]`、`schema_version` 及迁移清单枚举必然推进；无此例外则每次纯追加都与 §5.1(5) 字面冲突，`016` 预算切片将无合法可审查范围。例外仅覆盖计数/版本字面量推进，不授权任何业务断言修改。
+- **精确白名单（11 路径，相对仓库根，自当前工作树 `git diff` 实测核实，非简称拼凑）**：
+
+  1. `tests/stage2_cabinet/test_git_merge_cabinet.py`
+  2. `tests/stage2_mvp_e2e/test_stage2_mvp_abc.py`
+  3. `tests/stage2_xingbu/test_xingbu_acceptance.py`
+  4. `tests/stage3_worker_daemon/test_daemon_fencing.py`
+  5. `tests/stage3_worker_fencing/test_fencing_concurrency.py`
+  6. `tests/stage3_worker_pool_queue/test_worker_pool_queue.py`
+  7. `tests/stage4_multimodule_ci/test_multimodule_ci.py`
+  8. `tests/stage5_bug_lifecycle/test_bug_migrations.py`
+  9. `tests/stage5_release_rollback/test_migrations.py`
+  10. `tests/stage6_org_governance/test_migrations.py`
+  11. `tests/stage7_knowledge_skill/test_migrations.py`
+
+- **允许的改动形态（仅限下列三种字面量推进）**：`health["migrations"] == 15` 类计数断言推进到新总数；`schema_version == "015_phase1_rbac_mandates"` 类最新版本断言替换为新版本串；迁移清单枚举与反向源码扫描断言追加新版本行（含既有 `stems[-1]` 最新文件期望更新）。当前工作树中 `014`/`015` 合入对白名单 11 文件的既有改动（`== 13` → `== 15`、`"013_knowledge_skill_ledger"` → `"015_phase1_rbac_mandates"`）即属此形态；后续切片按同形态推进（如 `== 15` → `== 16`），禁止任何超出此形态的 diff。
+- **禁止改动**：白名单文件中的全部旧业务断言（表结构、触发器、状态机、原因码、鉴权与 403/404/409/422 语义等）；历史 `migrations/001`–`013` 的原字节及 `db.py` checksum 校验值；旧 ID、外键与既有触发器；两份冻结契约原字节（SHA-256 已登记 [BASELINE_MANIFEST](../governance/BASELINE_MANIFEST.json) `frozen_phase_contracts`）；不得援引本修订批量修改白名单之外的任何文件，禁止不核实路径直接批量 `15` 改 `16`。
+- **验证方式**：同树实际执行 `python -B scripts/stage1_checks.py`、`python -B scripts/verify_stage0.py`、`python -B -m unittest discover -s tests -v`、`git diff --check`；临时隔离库应用全部迁移并核对 `schema_migrations` 版本集合与 SHA-256 一致；除该切片自身新增文件外，白名单外 `git diff` 必须为空。
+- **回滚边界**：例外仅对单个纯追加迁移切片的断言同步有效，该切片验收后自动失效，下一次纯追加迁移须按本形态重新登记执行、不得援引扩张；验收发现白名单外漂移时整笔回滚该切片测试改动，本修订不提供追溯豁免。
+
+## 正式技术任务修订 TR-P1-MIGRATION-ASSERTIONS-002（待 Grok 核证后生效）
+
+2026-12-03 由总管依 [V3.1](../governance/V3.1_AUTONOMY_MANDATE.md) §1.2（第 29/31 行内部技术决策权）签发，登记于本既有准备计划，不新增治理文件；本修订在 Grok 核证通过前不生效，不得据此修改任何测试文件或落库 `017`。前任 `TR-P1-MIGRATION-ASSERTIONS-001` 已随 `016_phase1_budget_engine.sql` 验收通过自动失效，本修订是其单一后继，不改变其历史记录。
+
+- **目标**：对 [phase1-core-d3d4-contracts](../contracts/phase1-core-d3d4-contracts.md) §5.1(5)（第 748 行"旧回归零修改"）给予唯一有界例外——为单份纯追加迁移 `017_phase1_lifecycle_and_adr08.sql`（一次性统一收口核心契约第 4 节任务/Agent 生命周期增量列与索引、第 5.2 节 `P1-MIG-NEG-03` 相关表/列支持，以及 ADR-08 增量契约第 ①–⑤ 节全部 schema 变更，使 Phase 1 后续所有功能切片均无需再新增 `.sql` 迁移）同步更新白名单 11 份 Stage 2–7 测试文件的迁移计数与最新版本字面量：`16` → `17`、`"016_phase1_budget_engine"` → `"017_phase1_lifecycle_and_adr08"`。
+- **理由**：`014+` 纯追加迁移每新增一份，`health["migrations"]`、`schema_version` 及迁移清单枚举必然推进；无此例外则每次纯追加都与 §5.1(5) 字面冲突。本次以单一 `017` 切片统一收口剩余 Phase 1 schema，此后 Phase 1 功能切片不再新增迁移。例外仅覆盖计数/版本字面量推进，不授权任何业务断言修改。两份冻结契约原字节不改，实际迁移编号顺延为 `014`–`017` 纯追加演进。
+- **精确白名单（11 路径，相对仓库根）**：2026-12-03 只读检索实测 `016_phase1_budget_engine` / `migrations` 计数 `16` 断言精确落在下列 11 文件；`tests/stage2_*`–`tests/stage7_*` 中无第 12 个同类硬编码迁移数回归文件（`tests/stage2_admission`、`tests/stage1_worker`、`tests/stage1` 使用 `len(migration_files)` 动态口径，不在例外范围；`tests/test_phase1_budget.py`、`tests/test_phase1_migration_recovery.py` 属 Phase 1 自身套件，随切片按既有形态同步，不属本例外白名单）：
+
+  1. `tests/stage2_cabinet/test_git_merge_cabinet.py`
+  2. `tests/stage2_mvp_e2e/test_stage2_mvp_abc.py`
+  3. `tests/stage2_xingbu/test_xingbu_acceptance.py`
+  4. `tests/stage3_worker_daemon/test_daemon_fencing.py`
+  5. `tests/stage3_worker_fencing/test_fencing_concurrency.py`
+  6. `tests/stage3_worker_pool_queue/test_worker_pool_queue.py`
+  7. `tests/stage4_multimodule_ci/test_multimodule_ci.py`
+  8. `tests/stage5_bug_lifecycle/test_bug_migrations.py`
+  9. `tests/stage5_release_rollback/test_migrations.py`
+  10. `tests/stage6_org_governance/test_migrations.py`
+  11. `tests/stage7_knowledge_skill/test_migrations.py`
+
+- **允许的改动形态（仅限下列三种字面量推进）**：`health["migrations"] == 16` 类计数断言推进到 `17`；`schema_version == "016_phase1_budget_engine"` 类最新版本断言替换为 `"017_phase1_lifecycle_and_adr08"`；迁移清单枚举与反向源码扫描断言追加新版本行（含既有 `stems[-1]` 最新文件期望更新）。当前工作树中 `016` 合入对白名单 11 文件的既有改动（`== 15` → `== 16`、`"015_phase1_rbac_mandates"` → `"016_phase1_budget_engine"`）即属此形态；本切片按同形态推进（`== 16` → `== 17`、`"016_phase1_budget_engine"` → `"017_phase1_lifecycle_and_adr08"`），禁止任何超出此形态的 diff。
+- **禁止改动**：白名单文件中的全部旧业务断言（表结构、触发器、状态机、原因码、鉴权与 403/404/409/422 语义等）；历史 `migrations/001`–`016` 的原字节及 `db.py` checksum 校验值；旧 ID、外键与既有触发器；两份冻结契约原字节（SHA-256 已登记 [BASELINE_MANIFEST](../governance/BASELINE_MANIFEST.json) `frozen_phase_contracts`）；不得援引本修订批量修改白名单之外的任何文件，禁止不核实路径直接批量 `16` 改 `17`。
+- **验证方式**：同树实际执行 `python -B scripts/stage1_checks.py`、`python -B scripts/verify_stage0.py`、`python -B -m unittest discover -s tests -v`、`git diff --check`；临时隔离库应用全部迁移并核对 `schema_migrations` 版本集合与 SHA-256 一致；除该切片自身新增文件外，白名单外 `git diff` 必须为空。
+- **回滚边界**：例外仅对单个纯追加迁移切片的断言同步有效，该切片验收后自动失效，下一次纯追加迁移须按本形态重新登记执行、不得援引扩张；验收发现白名单外漂移时整笔回滚该切片测试改动，本修订不提供追溯豁免。本修订仅对 `017` 单一切片有效，不得用于任何其他迁移。
