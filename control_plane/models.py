@@ -1,4 +1,4 @@
-from sqlalchemy import JSON, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import JSON, ForeignKey, Index, Integer, String, UniqueConstraint, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -113,6 +113,36 @@ class Task(Base):
     acceptance_status: Mapped[str] = mapped_column(String, default="pending", nullable=False)
     created_by: Mapped[str | None] = mapped_column(String, nullable=True)
     owner_actor_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    paused_from_status: Mapped[str | None] = mapped_column(String, nullable=True)
+    pause_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    cancellation_state: Mapped[str] = mapped_column(
+        String, default="none", nullable=False
+    )
+    cancel_requested_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    cancel_terminated_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    cancel_side_effects_json: Mapped[str | None] = mapped_column(
+        String, nullable=True
+    )
+    priority_band: Mapped[str] = mapped_column(
+        String, default="normal", nullable=False
+    )
+    target_merge_risk: Mapped[str] = mapped_column(
+        String, default="M1", nullable=False
+    )
+    target_release_risk: Mapped[str] = mapped_column(
+        String, default="R0", nullable=False
+    )
+    initiator_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=True
+    )
+    current_owner_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=True
+    )
+    origin_type: Mapped[str] = mapped_column(
+        String, default="human", nullable=False
+    )
+    origin_ref: Mapped[str | None] = mapped_column(String, nullable=True)
+    owner_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     current_revision_id: Mapped[str | None] = mapped_column(String, nullable=True)
     current_revision_no: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
@@ -164,6 +194,12 @@ class ExecutionAttempt(Base):
     worker_instance_id: Mapped[str | None] = mapped_column(String, nullable=True)
     lease_epoch: Mapped[int | None] = mapped_column(Integer, nullable=True)
     fencing_token: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    agent_instance_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_instances.id"), nullable=True
+    )
+    session_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_sessions.id"), nullable=True
+    )
     status: Mapped[str] = mapped_column(String, default="pending", nullable=False)
     attempt_no: Mapped[int] = mapped_column(Integer, nullable=False)
     started_at: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -175,7 +211,21 @@ class ExecutionAttempt(Base):
 
 class ExecutionLease(Base):
     __tablename__ = "execution_leases"
-    __table_args__ = (UniqueConstraint("attempt_id"),)
+    __table_args__ = (
+        UniqueConstraint("attempt_id"),
+        Index(
+            "uq_active_lease_per_legacy_daemon",
+            "worker_instance_id",
+            unique=True,
+            sqlite_where=text("status = 'active' AND agent_instance_id IS NULL"),
+        ),
+        Index(
+            "uq_active_lease_per_agent_instance",
+            "agent_instance_id",
+            unique=True,
+            sqlite_where=text("status = 'active' AND agent_instance_id IS NOT NULL"),
+        ),
+    )
 
     lease_id: Mapped[str] = mapped_column(String, primary_key=True)
     task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
@@ -184,6 +234,18 @@ class ExecutionLease(Base):
     worker_id: Mapped[str] = mapped_column(ForeignKey("workers.id"), nullable=False)
     worker_instance_id: Mapped[str] = mapped_column(
         ForeignKey("worker_instances.instance_id"), nullable=False
+    )
+    agent_instance_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_instances.id"), nullable=True
+    )
+    session_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_sessions.id"), nullable=True
+    )
+    mandate_id: Mapped[str | None] = mapped_column(
+        ForeignKey("task_mandates.id"), nullable=True
+    )
+    budget_reservation_id: Mapped[str | None] = mapped_column(
+        ForeignKey("budget_reservations.id"), nullable=True
     )
     epoch: Mapped[int] = mapped_column(Integer, nullable=False)
     fencing_token: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -451,6 +513,12 @@ class WorkerPoolQueue(Base):
     revision_id: Mapped[str] = mapped_column(ForeignKey("task_revisions.id"), nullable=False)
     revision_no: Mapped[int] = mapped_column(Integer, nullable=False)
     priority: Mapped[str] = mapped_column(String, nullable=False)
+    priority_band: Mapped[str] = mapped_column(
+        String, default="normal", nullable=False
+    )
+    starvation_promoted: Mapped[int] = mapped_column(
+        Integer, default=0, nullable=False
+    )
     status: Mapped[str] = mapped_column(String, nullable=False)
     enqueued_at: Mapped[str] = mapped_column(String, nullable=False)
     claimed_lease_id: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -1064,3 +1132,535 @@ class KnowledgeSkillEvent(Base):
     )
     reason: Mapped[str] = mapped_column(String, default="", nullable=False)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class AgentProfile(Base):
+    __tablename__ = "agent_profiles"
+    __table_args__ = (UniqueConstraint("project_id", "profile_key"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    profile_key: Mapped[str] = mapped_column(String, nullable=False)
+    display_name: Mapped[str] = mapped_column(String, nullable=False)
+    role_kind: Mapped[str] = mapped_column(String, nullable=False)
+    agent_identity_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=True
+    )
+    roster_id: Mapped[str | None] = mapped_column(
+        ForeignKey("org_agent_rosters.id"), nullable=True
+    )
+    allowed_actions: Mapped[list] = mapped_column(
+        "allowed_actions_json", JSON, default=list, nullable=False
+    )
+    allowed_tools: Mapped[list] = mapped_column(
+        "allowed_tools_json", JSON, default=list, nullable=False
+    )
+    allowed_executors: Mapped[list] = mapped_column(
+        "allowed_executors_json", JSON, default=list, nullable=False
+    )
+    allowed_path_prefixes: Mapped[list] = mapped_column(
+        "allowed_path_prefixes_json", JSON, default=list, nullable=False
+    )
+    max_concurrent_instances: Mapped[int] = mapped_column(
+        Integer, default=1, nullable=False
+    )
+    status: Mapped[str] = mapped_column(String, default="active", nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class TaskMandate(Base):
+    __tablename__ = "task_mandates"
+    __table_args__ = (
+        Index(
+            "uq_active_root_mandate_per_task_rev",
+            "task_id",
+            "revision_id",
+            unique=True,
+            sqlite_where=text("parent_mandate_id IS NULL AND status = 'active'"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    revision_id: Mapped[str] = mapped_column(
+        ForeignKey("task_revisions.id"), nullable=False
+    )
+    parent_mandate_id: Mapped[str | None] = mapped_column(
+        ForeignKey("task_mandates.id"), nullable=True
+    )
+    root_mandate_id: Mapped[str] = mapped_column(
+        ForeignKey("task_mandates.id"), nullable=False
+    )
+    granted_by_actor_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    human_grantor_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    target_profile_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_profiles.id"), nullable=True
+    )
+    allowed_actions: Mapped[list] = mapped_column(
+        "allowed_actions_json", JSON, default=list, nullable=False
+    )
+    allowed_tools: Mapped[list] = mapped_column(
+        "allowed_tools_json", JSON, default=list, nullable=False
+    )
+    allowed_executors: Mapped[list] = mapped_column(
+        "allowed_executors_json", JSON, default=list, nullable=False
+    )
+    allowed_path_prefixes: Mapped[list] = mapped_column(
+        "allowed_path_prefixes_json", JSON, default=list, nullable=False
+    )
+    max_merge_risk: Mapped[str] = mapped_column(String, default="M1", nullable=False)
+    max_release_risk: Mapped[str] = mapped_column(String, default="R0", nullable=False)
+    budget_envelope: Mapped[dict] = mapped_column(
+        "budget_envelope_json", JSON, default=dict, nullable=False
+    )
+    status: Mapped[str] = mapped_column(String, default="active", nullable=False)
+    mandate_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    expires_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    revoked_by: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=True
+    )
+    revoked_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    revoke_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class MandateEvent(Base):
+    __tablename__ = "mandate_events"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    mandate_id: Mapped[str] = mapped_column(
+        ForeignKey("task_mandates.id"), nullable=False
+    )
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    event_type: Mapped[str] = mapped_column(String, nullable=False)
+    mandate_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    actor_id: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
+    payload: Mapped[dict] = mapped_column(
+        "payload_json", JSON, default=dict, nullable=False
+    )
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class AgentInstance(Base):
+    __tablename__ = "agent_instances"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    profile_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_profiles.id"), nullable=False
+    )
+    node_id: Mapped[str] = mapped_column(ForeignKey("workers.id"), nullable=False)
+    daemon_instance_id: Mapped[str] = mapped_column(
+        ForeignKey("worker_instances.instance_id"), nullable=False
+    )
+    parent_instance_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_instances.id"), nullable=True
+    )
+    bound_task_id: Mapped[str | None] = mapped_column(
+        ForeignKey("tasks.id"), nullable=True
+    )
+    bound_mandate_id: Mapped[str | None] = mapped_column(
+        ForeignKey("task_mandates.id"), nullable=True
+    )
+    current_session_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    lifecycle_status: Mapped[str] = mapped_column(
+        String, default="created", nullable=False
+    )
+    stop_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    started_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    last_active_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    ended_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class AgentSession(Base):
+    __tablename__ = "agent_sessions"
+    __table_args__ = (
+        UniqueConstraint("agent_instance_id", "seq_no"),
+        Index(
+            "uq_active_session_per_agent_instance",
+            "agent_instance_id",
+            unique=True,
+            sqlite_where=text("status = 'active'"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    agent_instance_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_instances.id"), nullable=False
+    )
+    profile_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_profiles.id"), nullable=False
+    )
+    task_id: Mapped[str | None] = mapped_column(ForeignKey("tasks.id"), nullable=True)
+    mandate_id: Mapped[str | None] = mapped_column(
+        ForeignKey("task_mandates.id"), nullable=True
+    )
+    seq_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    previous_session_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_sessions.id"), nullable=True
+    )
+    executor_kind: Mapped[str] = mapped_column(String, nullable=False)
+    external_thread_ref: Mapped[str | None] = mapped_column(String, nullable=True)
+    status: Mapped[str] = mapped_column(String, default="active", nullable=False)
+    handoff_ref: Mapped[str | None] = mapped_column(String, nullable=True)
+    evidence_summary: Mapped[dict] = mapped_column(
+        "evidence_summary_json", JSON, default=dict, nullable=False
+    )
+    opened_at: Mapped[str] = mapped_column(String, nullable=False)
+    closed_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    close_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class BudgetPool(Base):
+    __tablename__ = "budget_pools"
+    __table_args__ = (UniqueConstraint("project_id", "pool_key"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    pool_key: Mapped[str] = mapped_column(String, nullable=False)
+    account_entry_id: Mapped[str | None] = mapped_column(
+        ForeignKey("account_pool_entries.id"), nullable=True
+    )
+    max_concurrent_slots: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_calls: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_total_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_cost_micros: Mapped[int] = mapped_column(Integer, nullable=False)
+    enforce_token_cap: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    enforce_cost_cap: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    active_slots_held: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reserved_calls: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    settled_calls: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    conservative_held_calls: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reserved_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    settled_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    conservative_held_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reserved_cost_micros: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    settled_cost_micros: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    conservative_held_cost_micros: Mapped[int] = mapped_column(
+        Integer, default=0, nullable=False
+    )
+    status: Mapped[str] = mapped_column(String, default="active", nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class TaskBudgetEnvelope(Base):
+    __tablename__ = "task_budget_envelopes"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    pool_id: Mapped[str] = mapped_column(ForeignKey("budget_pools.id"), nullable=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False, unique=True)
+    mandate_id: Mapped[str] = mapped_column(
+        ForeignKey("task_mandates.id"), nullable=False
+    )
+    parent_envelope_id: Mapped[str | None] = mapped_column(
+        ForeignKey("task_budget_envelopes.id"), nullable=True
+    )
+    root_envelope_id: Mapped[str] = mapped_column(
+        ForeignKey("task_budget_envelopes.id"), nullable=False
+    )
+    max_concurrent_slots: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_calls: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_total_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_cost_micros: Mapped[int] = mapped_column(Integer, nullable=False)
+    active_slots_held: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reserved_calls: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    settled_calls: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    conservative_held_calls: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reserved_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    settled_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    conservative_held_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reserved_cost_micros: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    settled_cost_micros: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    conservative_held_cost_micros: Mapped[int] = mapped_column(
+        Integer, default=0, nullable=False
+    )
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class BudgetReservation(Base):
+    __tablename__ = "budget_reservations"
+    __table_args__ = (UniqueConstraint("project_id", "reserve_idempotency_key"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    pool_id: Mapped[str] = mapped_column(ForeignKey("budget_pools.id"), nullable=False)
+    envelope_id: Mapped[str] = mapped_column(
+        ForeignKey("task_budget_envelopes.id"), nullable=False
+    )
+    root_envelope_id: Mapped[str] = mapped_column(
+        ForeignKey("task_budget_envelopes.id"), nullable=False
+    )
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    mandate_id: Mapped[str] = mapped_column(
+        ForeignKey("task_mandates.id"), nullable=False
+    )
+    lease_id: Mapped[str | None] = mapped_column(
+        ForeignKey("execution_leases.lease_id"), nullable=True
+    )
+    attempt_id: Mapped[str | None] = mapped_column(
+        ForeignKey("execution_attempts.id"), nullable=True
+    )
+    agent_instance_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_instances.id"), nullable=True
+    )
+    session_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_sessions.id"), nullable=True
+    )
+    executor_kind: Mapped[str] = mapped_column(String, nullable=False)
+    bound_enforcement_mode: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    dispatch_committed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    active_slot_held: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    usage_kind: Mapped[str] = mapped_column(String, default="pending", nullable=False)
+    overrun_recorded: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reserved_slots: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reserved_calls: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reserved_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reserved_cost_micros: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    actual_calls: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    actual_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    actual_cost_micros: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    held_calls: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    held_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    held_cost_micros: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reserve_idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    settlement_idempotency_key: Mapped[str | None] = mapped_column(String, nullable=True)
+    reconciliation_evidence_ref: Mapped[str | None] = mapped_column(String, nullable=True)
+    reconciliation_evidence_sha256: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    settled_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class BudgetLedgerEvent(Base):
+    __tablename__ = "budget_ledger_events"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    reservation_id: Mapped[str | None] = mapped_column(
+        ForeignKey("budget_reservations.id"), nullable=True
+    )
+    project_id: Mapped[str] = mapped_column(String, nullable=False)
+    pool_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    envelope_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    event_kind: Mapped[str] = mapped_column(String, nullable=False)
+    before_json: Mapped[str] = mapped_column(String, default="{}", nullable=False)
+    after_json: Mapped[str] = mapped_column(String, default="{}", nullable=False)
+    payload_json: Mapped[str] = mapped_column(String, default="{}", nullable=False)
+    actor_type: Mapped[str] = mapped_column(String, nullable=False)
+    actor_id: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class CapabilityEvidenceRecord(Base):
+    __tablename__ = "capability_evidence_records"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id"), nullable=False
+    )
+    profile_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_profiles.id"), nullable=False
+    )
+    capability_key: Mapped[str] = mapped_column(String, nullable=False)
+    executor_kind: Mapped[str] = mapped_column(String, nullable=False)
+    model_id: Mapped[str] = mapped_column(String, nullable=False)
+    env_fingerprint: Mapped[str] = mapped_column(String, nullable=False)
+    verified_tools_json: Mapped[list] = mapped_column(
+        "verified_tools_json", JSON, default=list, nullable=False
+    )
+    safety_test_passed: Mapped[int] = mapped_column(Integer, nullable=False)
+    certification_event_id: Mapped[str | None] = mapped_column(
+        ForeignKey("org_certification_events.id"), nullable=True
+    )
+    evidence_ref: Mapped[str] = mapped_column(String, nullable=False)
+    evidence_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String, default="verified", nullable=False
+    )
+    verified_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    verified_at: Mapped[str] = mapped_column(String, nullable=False)
+    expires_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    revoked_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    revoke_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class RuntimeCapabilityAdmission(Base):
+    __tablename__ = "runtime_capability_admissions"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id"), nullable=False
+    )
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    revision_id: Mapped[str] = mapped_column(
+        ForeignKey("task_revisions.id"), nullable=False
+    )
+    profile_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_profiles.id"), nullable=False
+    )
+    agent_instance_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_instances.id"), nullable=False
+    )
+    mandate_id: Mapped[str] = mapped_column(
+        ForeignKey("task_mandates.id"), nullable=False
+    )
+    executor_kind: Mapped[str] = mapped_column(String, nullable=False)
+    model_id: Mapped[str] = mapped_column(String, nullable=False)
+    env_fingerprint: Mapped[str] = mapped_column(String, nullable=False)
+    required_capabilities_json: Mapped[list] = mapped_column(
+        "required_capabilities_json", JSON, default=list, nullable=False
+    )
+    matched_evidence_ids_json: Mapped[list] = mapped_column(
+        "matched_evidence_ids_json", JSON, default=list, nullable=False
+    )
+    verdict: Mapped[str] = mapped_column(String, nullable=False)
+    denial_code: Mapped[str | None] = mapped_column(String, nullable=True)
+    decision_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class SchedulerFairnessState(Base):
+    __tablename__ = "scheduler_fairness_states"
+
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id"), primary_key=True
+    )
+    consecutive_non_background_dispatches: Mapped[int] = mapped_column(
+        Integer, default=0, nullable=False
+    )
+    max_non_background_streak: Mapped[int] = mapped_column(
+        Integer, default=4, nullable=False
+    )
+    background_max_wait_seconds: Mapped[int] = mapped_column(
+        Integer, default=300, nullable=False
+    )
+    last_background_dispatched_at: Mapped[str | None] = mapped_column(
+        String, nullable=True
+    )
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class ProjectAutonomousPolicy(Base):
+    __tablename__ = "project_autonomous_policies"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id"), unique=True, nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        String, default="active", nullable=False
+    )
+    allowed_event_sources_json: Mapped[list] = mapped_column(
+        "allowed_event_sources_json", JSON, default=list, nullable=False
+    )
+    allowed_actions_json: Mapped[list] = mapped_column(
+        "allowed_actions_json",
+        JSON,
+        default=lambda: ["task.read", "revision.read", "ci.check.read"],
+        nullable=False,
+    )
+    allowed_tools_json: Mapped[list] = mapped_column(
+        "allowed_tools_json", JSON, default=lambda: ["read_file"], nullable=False
+    )
+    allowed_executors_json: Mapped[list] = mapped_column(
+        "allowed_executors_json",
+        JSON,
+        default=lambda: ["local_deterministic"],
+        nullable=False,
+    )
+    allowed_path_prefixes_json: Mapped[list] = mapped_column(
+        "allowed_path_prefixes_json", JSON, default=list, nullable=False
+    )
+    max_difficulty: Mapped[str] = mapped_column(
+        String, default="D2", nullable=False
+    )
+    max_merge_risk: Mapped[str] = mapped_column(
+        String, default="M1", nullable=False
+    )
+    max_release_risk: Mapped[str] = mapped_column(
+        String, default="R0", nullable=False
+    )
+    max_concurrent_slots: Mapped[int] = mapped_column(
+        Integer, default=1, nullable=False
+    )
+    max_calls: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_total_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_cost_micros: Mapped[int] = mapped_column(
+        Integer, default=0, nullable=False
+    )
+    escalation_timeout_seconds: Mapped[int] = mapped_column(
+        Integer, default=900, nullable=False
+    )
+    approved_by_human_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False
+    )
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class UnownedClaimQueue(Base):
+    __tablename__ = "unowned_claim_queue"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id"), nullable=False
+    )
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    revision_id: Mapped[str] = mapped_column(
+        ForeignKey("task_revisions.id"), nullable=False
+    )
+    escalation_reason: Mapped[str] = mapped_column(String, nullable=False)
+    cabinet_report_id: Mapped[str] = mapped_column(
+        ForeignKey("cabinet_reports.id"), nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        String, default="awaiting_claim", nullable=False
+    )
+    escalated_at: Mapped[str] = mapped_column(String, nullable=False)
+    timeout_at: Mapped[str] = mapped_column(String, nullable=False)
+    suspended_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    claimed_by: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=True
+    )
+    claimed_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    resource_settlement_json: Mapped[dict] = mapped_column(
+        "resource_settlement_json", JSON, default=dict, nullable=False
+    )
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)

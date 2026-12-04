@@ -1,24 +1,39 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import math
 import re
 import secrets
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select, update
+from sqlalchemy import create_engine, event, func, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from .db import Database
+from .kernel_guard import (
+    DEFAULT_REQUIRED_COMPONENTS,
+    MandatoryKernelGuard,
+    build_default_kernel_components,
+)
 from .models import (
     AcceptanceReview,
+    AccountPoolEntry,
     AdmissionDecision,
     AgentIdentity,
+    AgentInstance,
+    AgentProfile,
+    AgentSession,
     AuditEvent,
+    BudgetLedgerEvent,
+    BudgetPool,
+    BudgetReservation,
+    CapabilityEvidenceRecord,
     CiCheckResult,
     DeliveryModuleSnapshot,
     ExecutionAttempt,
@@ -26,14 +41,21 @@ from .models import (
     GitDelivery,
     IdempotencyKey,
     LeaseHandoff,
+    MandateEvent,
     MergeApproval,
+    MergeRecord,
+    OrgAgentRoster,
     Project,
     ProjectMembership,
     ProjectModuleRule,
     ReviewLayerResult,
+    RuntimeCapabilityAdmission,
+    SchedulerFairnessState,
     SubPrdAdmission,
     Task,
+    TaskBudgetEnvelope,
     TaskEvent,
+    TaskMandate,
     TaskRevision,
     Worker,
     WorkerHeartbeat,
@@ -49,6 +71,27 @@ class DomainError(Exception):
         self.message = message
         self.status_code = status_code
         self.details = details
+
+
+_PROCESS_EXECUTION_KEY = secrets.token_bytes(32)
+
+
+def sign_execution_token(payload: dict) -> str:
+    """签发进程内不可伪造的执行令牌（HMAC-SHA256）。
+
+    密钥仅存活于当前进程内存，重启后旧令牌自然失效；伪造者不持有密钥时
+    无法构造可通过校验的令牌。用于 ``AuthorizedToolCall`` 等受控边界凭证。
+    """
+    message = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), default=str
+    ).encode("utf-8")
+    return hmac.new(_PROCESS_EXECUTION_KEY, message, hashlib.sha256).hexdigest()
+
+
+def verify_execution_token(token: str, payload: dict) -> bool:
+    if not isinstance(token, str) or not token:
+        return False
+    return hmac.compare_digest(sign_execution_token(payload), token)
 
 
 @dataclass(frozen=True)
@@ -98,6 +141,9 @@ ACTION_ROLES = {
     "task.list": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "task.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "task.update": {SUPREME, DEVELOPER},
+    "task.pause": {SUPREME, DEVELOPER},
+    "task.resume": {SUPREME, DEVELOPER},
+    "task.cancel": {SUPREME, DEVELOPER},
     "revision.create": {SUPREME, DEVELOPER},
     "revision.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "attempt.create": {SUPREME, AGENT, WORKER},
@@ -134,6 +180,12 @@ ACTION_ROLES = {
     "subprd.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "dispatch.gate.check": {SUPREME, DEVELOPER, TESTER},
     "git.delivery.create": {SUPREME, DEVELOPER, AGENT},
+    "capability.evidence.record": {SUPREME, DEVELOPER, AGENT},
+    "capability.evidence.revoke": {SUPREME, DEVELOPER},
+    "capability.admission.evaluate": {SUPREME, DEVELOPER, AGENT},
+    "task.priority.band.set": {SUPREME, DEVELOPER},
+    "scheduler.fairness.configure": {SUPREME, DEVELOPER},
+    "dmr.evaluate": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "git.delivery.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "merge.record.create": {SUPREME, AGENT},
     "merge.record.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
@@ -167,6 +219,25 @@ ACTION_ROLES = {
     "skill.submit": {SUPREME, AGENT},
     "skill.review": {SUPREME},
     "skill.events.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "agent.profile.create": {SUPREME, DEVELOPER, AGENT},
+    "agent.instance.spawn": {SUPREME, DEVELOPER, AGENT, WORKER},
+    "agent.instance.rebuild": {SUPREME, DEVELOPER, AGENT, WORKER},
+    "agent.instance.transition": {SUPREME, DEVELOPER, AGENT, WORKER},
+    "agent.session.open": {SUPREME, DEVELOPER, AGENT, WORKER},
+    "agent.session.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "agent.session.rotate": {SUPREME, DEVELOPER, AGENT, WORKER},
+    "mandate.issue": {SUPREME, DEVELOPER, TESTER},
+    "mandate.derive": {SUPREME, DEVELOPER, AGENT},
+    "mandate.revoke": {SUPREME, DEVELOPER},
+    "budget.pool.create": {SUPREME, DEVELOPER},
+    "budget.envelope.allocate": {SUPREME, DEVELOPER, AGENT},
+    "budget.reserve": {SUPREME, DEVELOPER, AGENT, WORKER},
+    "budget.dispatch": {SUPREME, DEVELOPER, AGENT, WORKER},
+    "budget.settle": {SUPREME, DEVELOPER, AGENT, WORKER},
+    "budget.release": {SUPREME, DEVELOPER, AGENT, WORKER},
+    "budget.hold_unknown": {SUPREME, DEVELOPER, AGENT, WORKER},
+    "budget.reconcile": {SUPREME, DEVELOPER, TESTER, AGENT},
+    "budget.recover": {SUPREME, DEVELOPER, AGENT},
     "audit.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
 }
 
@@ -370,6 +441,25 @@ HANDOFF_REASONS = frozenset(
 
 QUEUE_PRIORITIES = frozenset({"P0", "P1", "P2", "P3"})
 
+AGENT_PROFILE_ROLE_KINDS = frozenset(
+    {"planner", "coder", "reviewer", "tester", "patrol", "router", "custom"}
+)
+AGENT_INSTANCE_TERMINAL_STATUSES = frozenset({"stopped", "failed", "recycled"})
+AGENT_INSTANCE_TRANSITIONS = {
+    "created": frozenset({"starting", "stopped", "failed", "recycled"}),
+    "starting": frozenset({"running", "idle", "failed", "stopped"}),
+    "running": frozenset({"idle", "paused", "stopped", "failed"}),
+    "idle": frozenset({"running", "paused", "stopped", "recycled"}),
+    "paused": frozenset({"resuming", "stopped", "failed", "recycled"}),
+    "resuming": frozenset({"running", "idle", "failed", "stopped"}),
+    "stopped": frozenset({"recycled"}),
+    "failed": frozenset({"recycled"}),
+    "recycled": frozenset(),
+}
+AGENT_INSTANCE_SLOT_STATUSES = frozenset(
+    {"created", "starting", "running", "idle", "resuming"}
+)
+
 QUEUE_SKIP_CODES = frozenset(
     {
         "lease_conflict",
@@ -382,6 +472,69 @@ QUEUE_SKIP_CODES = frozenset(
         "worker_offline",
     }
 )
+
+
+PRIORITY_BANDS = ("urgent", "normal", "background")
+PRIORITY_BAND_ORDER = {"urgent": 0, "normal": 1, "background": 2}
+PRIORITY_BAND_TO_LEGACY = {"urgent": "P0", "normal": "P2", "background": "P3"}
+LEGACY_TO_PRIORITY_BAND = {
+    "P0": "urgent",
+    "P1": "normal",
+    "P2": "normal",
+    "P3": "background",
+}
+DMR_DIFFICULTIES = frozenset({"D1", "D2", "D3", "D4"})
+DMR_MERGE_RISKS = frozenset({"M1", "M2", "M3"})
+DMR_RELEASE_RISKS = frozenset({"R0", "R1", "R2", "R3"})
+DMR_MERGE_ORDER = {"M0": 0, "M1": 1, "M2": 2, "M3": 3}
+
+
+def _validate_dmr_fields(
+    *,
+    difficulty: str | None = None,
+    target_merge_risk: str | None = None,
+    target_release_risk: str | None = None,
+    merge_level: str | None = None,
+    release_level: str | None = None,
+) -> None:
+    if merge_level is not None or release_level is not None:
+        raise DomainError(
+            "dmr_dimension_conflation_rejected",
+            "a single merge/release field must not override D/M/R dimensions",
+            422,
+        )
+    if difficulty is not None and difficulty not in DMR_DIFFICULTIES:
+        if difficulty in DMR_MERGE_RISKS or difficulty in DMR_RELEASE_RISKS:
+            raise DomainError(
+                "dmr_dimension_conflation_rejected",
+                "difficulty must not carry merge or release enums",
+                422,
+            )
+        raise DomainError("invalid_difficulty", "difficulty must be D1-D4", 422)
+    if target_merge_risk is not None and target_merge_risk not in DMR_MERGE_RISKS:
+        if (
+            target_merge_risk in DMR_DIFFICULTIES
+            or target_merge_risk in DMR_RELEASE_RISKS
+        ):
+            raise DomainError(
+                "dmr_dimension_conflation_rejected",
+                "target_merge_risk must not carry difficulty or release enums",
+                422,
+            )
+        raise DomainError("invalid_merge_risk", "target_merge_risk must be M1-M3", 422)
+    if target_release_risk is not None and target_release_risk not in DMR_RELEASE_RISKS:
+        if (
+            target_release_risk in DMR_DIFFICULTIES
+            or target_release_risk in DMR_MERGE_RISKS
+        ):
+            raise DomainError(
+                "dmr_dimension_conflation_rejected",
+                "target_release_risk must not carry difficulty or merge enums",
+                422,
+            )
+        raise DomainError(
+            "invalid_release_risk", "target_release_risk must be R0-R3", 422
+        )
 
 
 def now() -> str:
@@ -483,6 +636,10 @@ def _lease(row: ExecutionLease) -> dict:
         "attempt_id": row.attempt_id,
         "worker_id": row.worker_id,
         "worker_instance_id": row.worker_instance_id,
+        "agent_instance_id": row.agent_instance_id,
+        "session_id": row.session_id,
+        "mandate_id": row.mandate_id,
+        "budget_reservation_id": row.budget_reservation_id,
         "epoch": row.epoch,
         "fencing_token": row.fencing_token,
         "status": row.status,
@@ -513,6 +670,20 @@ def _task(row: Task) -> dict:
         "acceptance_status": row.acceptance_status,
         "created_by": row.created_by,
         "owner_actor_id": row.owner_actor_id,
+        "paused_from_status": row.paused_from_status,
+        "pause_reason": row.pause_reason,
+        "cancellation_state": row.cancellation_state,
+        "cancel_requested_at": row.cancel_requested_at,
+        "cancel_terminated_at": row.cancel_terminated_at,
+        "cancel_side_effects_json": row.cancel_side_effects_json,
+        "priority_band": row.priority_band,
+        "target_merge_risk": row.target_merge_risk,
+        "target_release_risk": row.target_release_risk,
+        "initiator_id": row.initiator_id,
+        "current_owner_id": row.current_owner_id,
+        "origin_type": row.origin_type,
+        "origin_ref": row.origin_ref,
+        "owner_version": row.owner_version,
         "current_revision_id": row.current_revision_id,
         "current_revision_no": row.current_revision_no,
         "version": row.version,
@@ -556,6 +727,8 @@ def _attempt(row: ExecutionAttempt) -> dict:
         "worker_id": row.worker_id,
         "agent_id": row.agent_id,
         "lease_id": row.lease_id,
+        "agent_instance_id": row.agent_instance_id,
+        "session_id": row.session_id,
         "lease_epoch": row.lease_epoch,
         "fencing_token": row.fencing_token,
         "status": row.status,
@@ -563,6 +736,116 @@ def _attempt(row: ExecutionAttempt) -> dict:
         "started_at": row.started_at,
         "finished_at": row.finished_at,
         "evidence": row.evidence,
+        "created_at": row.created_at,
+    }
+
+
+def _agent_profile(row: AgentProfile) -> dict:
+    return {
+        "id": row.id,
+        "project_id": row.project_id,
+        "profile_key": row.profile_key,
+        "display_name": row.display_name,
+        "role_kind": row.role_kind,
+        "agent_identity_id": row.agent_identity_id,
+        "roster_id": row.roster_id,
+        "allowed_actions": list(row.allowed_actions),
+        "allowed_tools": list(row.allowed_tools),
+        "allowed_executors": list(row.allowed_executors),
+        "allowed_path_prefixes": list(row.allowed_path_prefixes),
+        "max_concurrent_instances": row.max_concurrent_instances,
+        "status": row.status,
+        "created_by": row.created_by,
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
+        "version": row.version,
+    }
+
+
+def _agent_instance(row: AgentInstance) -> dict:
+    return {
+        "id": row.id,
+        "project_id": row.project_id,
+        "profile_id": row.profile_id,
+        "node_id": row.node_id,
+        "daemon_instance_id": row.daemon_instance_id,
+        "parent_instance_id": row.parent_instance_id,
+        "bound_task_id": row.bound_task_id,
+        "bound_mandate_id": row.bound_mandate_id,
+        "current_session_id": row.current_session_id,
+        "lifecycle_status": row.lifecycle_status,
+        "stop_reason": row.stop_reason,
+        "started_at": row.started_at,
+        "last_active_at": row.last_active_at,
+        "ended_at": row.ended_at,
+        "created_by": row.created_by,
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
+        "version": row.version,
+    }
+
+
+def _agent_session(row: AgentSession) -> dict:
+    return {
+        "id": row.id,
+        "project_id": row.project_id,
+        "agent_instance_id": row.agent_instance_id,
+        "profile_id": row.profile_id,
+        "task_id": row.task_id,
+        "mandate_id": row.mandate_id,
+        "seq_no": row.seq_no,
+        "previous_session_id": row.previous_session_id,
+        "executor_kind": row.executor_kind,
+        "external_thread_ref": row.external_thread_ref,
+        "status": row.status,
+        "handoff_ref": row.handoff_ref,
+        "evidence_summary": dict(row.evidence_summary or {}),
+        "opened_at": row.opened_at,
+        "closed_at": row.closed_at,
+        "close_reason": row.close_reason,
+        "version": row.version,
+    }
+
+
+def _mandate(row: TaskMandate) -> dict:
+    return {
+        "id": row.id,
+        "project_id": row.project_id,
+        "task_id": row.task_id,
+        "revision_id": row.revision_id,
+        "parent_mandate_id": row.parent_mandate_id,
+        "root_mandate_id": row.root_mandate_id,
+        "granted_by_actor_id": row.granted_by_actor_id,
+        "human_grantor_id": row.human_grantor_id,
+        "target_profile_id": row.target_profile_id,
+        "allowed_actions": list(row.allowed_actions),
+        "allowed_tools": list(row.allowed_tools),
+        "allowed_executors": list(row.allowed_executors),
+        "allowed_path_prefixes": list(row.allowed_path_prefixes),
+        "max_merge_risk": row.max_merge_risk,
+        "max_release_risk": row.max_release_risk,
+        "budget_envelope": dict(row.budget_envelope or {}),
+        "status": row.status,
+        "mandate_version": row.mandate_version,
+        "expires_at": row.expires_at,
+        "revoked_by": row.revoked_by,
+        "revoked_at": row.revoked_at,
+        "revoke_reason": row.revoke_reason,
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
+    }
+
+
+def _mandate_event(row: MandateEvent) -> dict:
+    return {
+        "id": row.id,
+        "project_id": row.project_id,
+        "mandate_id": row.mandate_id,
+        "task_id": row.task_id,
+        "event_type": row.event_type,
+        "mandate_version": row.mandate_version,
+        "actor_id": row.actor_id,
+        "payload": dict(row.payload or {}),
         "created_at": row.created_at,
     }
 
@@ -987,6 +1270,80 @@ class LedgerService:
         self.database = database
         self.offline_seconds = float(offline_seconds)
         self.lease_ttl_seconds = int(lease_ttl_seconds)
+        self.adapters = None
+        self._kernel_guard = None
+
+    def _ensure_runtime_bindings(self):
+        """惰性装配默认合规适配器注册表与强制内核守卫。
+
+        ``create_app`` 会以已校验的自定义 ``adapters`` 与守卫通过
+        ``bind_runtime`` 覆盖这里构建的默认本地确定性实现。
+        """
+        if self.adapters is None:
+            from .adapters.boundaries import build_default_adapter_registry
+
+            self.adapters = build_default_adapter_registry(self)
+        if self._kernel_guard is None:
+            self._kernel_guard = MandatoryKernelGuard(
+                self.database,
+                components=build_default_kernel_components(self.database),
+                adapters=self.adapters,
+            )
+        return self.adapters, self._kernel_guard
+
+    def bind_runtime(self, *, adapters=None, kernel_guard=None):
+        if adapters is not None:
+            self.adapters = adapters
+        if kernel_guard is not None:
+            self._kernel_guard = kernel_guard
+        return self
+
+    def _verify_kernel_gate(self) -> None:
+        """关键派发/合并入口首次写库前的强制内核核验；不合规即 Fail-Closed。"""
+        _, guard = self._ensure_runtime_bindings()
+        guard.adapters = self.adapters
+        guard.verify_ready()
+
+    @contextmanager
+    def _immediate_write_session(self):
+        """Yield a session whose transaction acquires the database write lock
+        before any read. For SQLite this issues ``BEGIN IMMEDIATE`` so that the
+        read of the parent's current allocation followed by the child insert is
+        atomic across independent connections, service instances and processes
+        sharing the same database file; the lock is held before the parent
+        mandate row and running allocations are read."""
+        url = self.database.url
+        if not url.startswith("sqlite") or ":memory:" in url or url in (
+            "sqlite:",
+            "sqlite://",
+        ):
+            with self.database.session() as session, session.begin():
+                yield session
+            return
+        engine = create_engine(url, connect_args={"check_same_thread": False})
+
+        @event.listens_for(engine, "connect")
+        def _connect(dbapi_connection, _record):
+            dbapi_connection.isolation_level = None
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA busy_timeout=15000")
+            cursor.close()
+
+        @event.listens_for(engine, "begin")
+        def _begin(connection):
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+        factory = sessionmaker(bind=engine, expire_on_commit=False)
+        session = factory()
+        try:
+            with session.begin():
+                yield session
+        finally:
+            session.close()
+            engine.dispose()
 
     def _idempotent(self, session: Session, scope: str, key: str | None, payload: dict, action):
         if not key or not key.strip():
@@ -1050,7 +1407,7 @@ class LedgerService:
         )
 
     def _deny(self, actor: ActorContext | None, action: str, project_id: str | None, reason: str):
-        with self.database.session() as session, session.begin():
+        with self.database.session(allow_reentrant=True) as session, session.begin():
             self._audit(
                 session,
                 actor_type=actor.actor_type if actor else "anonymous",
@@ -1064,7 +1421,7 @@ class LedgerService:
         raise DomainError("forbidden", "actor is not permitted for this operation", 403)
 
     def _deny_auth(self, reason: str):
-        with self.database.session() as session, session.begin():
+        with self.database.session(allow_reentrant=True) as session, session.begin():
             self._audit(
                 session,
                 actor_type="anonymous",
@@ -1656,6 +2013,121 @@ class LedgerService:
             },
         )
 
+    def _legacy_lease_gate(
+        self, session: Session, lease: ExecutionLease | None
+    ) -> None:
+        """§5.1.4 双轨门禁：旧活跃租约不得进入新 Runtime 执行链路。"""
+        if lease is None or lease.status != "active":
+            return
+        if lease.mandate_id is None or lease.budget_reservation_id is None:
+            raise DomainError(
+                "legacy_lease_upgrade_required",
+                "legacy lease requires a bound Task Mandate and budget reservation",
+                409,
+            )
+
+    def _active_lease_for_instance(
+        self, session: Session, agent_instance_id: str
+    ) -> ExecutionLease | None:
+        return session.execute(
+            select(ExecutionLease).where(
+                ExecutionLease.agent_instance_id == agent_instance_id,
+                ExecutionLease.status == "active",
+            )
+        ).scalar_one_or_none()
+
+    def _active_lease_for_session(
+        self, session: Session, session_id: str
+    ) -> ExecutionLease | None:
+        return session.execute(
+            select(ExecutionLease).where(
+                ExecutionLease.session_id == session_id,
+                ExecutionLease.status == "active",
+            )
+        ).scalar_one_or_none()
+
+    def _task_dispatch_gate(self, task: Task) -> None:
+        """§4.1.1：暂停/取消态禁止获租、入队与派发。"""
+        if task.cancellation_state != "none" or task.lifecycle_status in {
+            "cancelling",
+            "cancelled",
+        }:
+            raise DomainError(
+                "task_cancelled_or_stopping",
+                "task is cancelling or cancelled",
+                409,
+            )
+        if task.lifecycle_status == "paused":
+            raise DomainError("task_paused", "task is paused", 409)
+
+    def _task_writeback_gate(self, task: Task) -> None:
+        """§4.1.1/§4.1.1(3)：暂停与取消三态阻断旧执行结果写回。"""
+        self._task_dispatch_gate(task)
+
+    def _max_fencing_token(self, session: Session, task_id: str) -> int:
+        value = session.execute(
+            select(func.max(ExecutionLease.fencing_token)).where(
+                ExecutionLease.task_id == task_id
+            )
+        ).scalar()
+        return int(value or 0)
+
+    def _hold_reservation_conservative(
+        self, session: Session, reservation: BudgetReservation, *, reason: str
+    ) -> None:
+        """把已派发未终结的预留转为 conservative_held，避免未知用量被释放。"""
+        if reservation.status != "reserved":
+            return
+        pool = session.get(BudgetPool, reservation.pool_id)
+        envelope = session.get(TaskBudgetEnvelope, reservation.envelope_id)
+        if pool is None or envelope is None:
+            return
+        chain = self._lock_budget_chain(session, pool, envelope)
+        ts = now()
+        held_calls = reservation.reserved_calls
+        held_tokens = reservation.reserved_tokens
+        held_cost_micros = reservation.reserved_cost_micros
+        pool.active_slots_held -= reservation.reserved_slots
+        pool.reserved_calls -= reservation.reserved_calls
+        pool.reserved_tokens -= reservation.reserved_tokens
+        pool.reserved_cost_micros -= reservation.reserved_cost_micros
+        pool.conservative_held_calls += held_calls
+        pool.conservative_held_tokens += held_tokens
+        pool.conservative_held_cost_micros += held_cost_micros
+        pool.version += 1
+        pool.updated_at = ts
+        for env_row in chain:
+            env_row.active_slots_held -= reservation.reserved_slots
+            env_row.reserved_calls -= reservation.reserved_calls
+            env_row.reserved_tokens -= reservation.reserved_tokens
+            env_row.reserved_cost_micros -= reservation.reserved_cost_micros
+            env_row.conservative_held_calls += held_calls
+            env_row.conservative_held_tokens += held_tokens
+            env_row.conservative_held_cost_micros += held_cost_micros
+            env_row.version += 1
+            env_row.updated_at = ts
+        reservation.held_calls = held_calls
+        reservation.held_tokens = held_tokens
+        reservation.held_cost_micros = held_cost_micros
+        reservation.usage_kind = "unknown"
+        reservation.status = "conservative_held"
+        reservation.active_slot_held = 0
+        reservation.updated_at = ts
+        reservation.version += 1
+        self._budget_ledger(
+            session,
+            event_kind="hold_unknown",
+            reservation_id=reservation.id,
+            project_id=reservation.project_id,
+            pool_id=reservation.pool_id,
+            envelope_id=reservation.envelope_id,
+            actor_type="system",
+            actor_id="system",
+            before=None,
+            after=self._budget_snapshot(pool),
+            payload={"reason": reason},
+        )
+
     def _reclaim_lease(
         self,
         session: Session,
@@ -1773,6 +2245,50 @@ class LedgerService:
             },
         )
 
+    def _fail_daemon_agent_instances(
+        self, session: Session, daemon_instance_id: str, *, stop_reason: str
+    ) -> None:
+        timestamp = now()
+        active_agent_instances = session.execute(
+            select(AgentInstance).where(
+                AgentInstance.daemon_instance_id == daemon_instance_id,
+                AgentInstance.lifecycle_status.notin_(
+                    AGENT_INSTANCE_TERMINAL_STATUSES
+                ),
+            )
+        ).scalars().all()
+        for inst in active_agent_instances:
+            active_sessions = session.execute(
+                select(AgentSession).where(
+                    AgentSession.agent_instance_id == inst.id,
+                    AgentSession.status == "active",
+                )
+            ).scalars().all()
+            for sess in active_sessions:
+                sess.status = "aborted"
+                sess.closed_at = timestamp
+                sess.close_reason = stop_reason
+                sess.version += 1
+            inst.lifecycle_status = "failed"
+            inst.stop_reason = stop_reason
+            inst.current_session_id = None
+            inst.ended_at = timestamp
+            inst.updated_at = timestamp
+            inst.version += 1
+            self._audit(
+                session,
+                actor_type="system",
+                actor_id="system",
+                action="agent.instance.failed",
+                object_type="agent_instance",
+                object_id=inst.id,
+                project_id=inst.project_id,
+                payload={
+                    "daemon_instance_id": daemon_instance_id,
+                    "stop_reason": stop_reason,
+                },
+            )
+
     def _revoke_active_leases(
         self, session: Session, *, task_id: str | None = None,
         instance_id: str | None = None, reason: str,
@@ -1832,6 +2348,9 @@ class LedgerService:
                 self._revoke_active_leases(
                     session, instance_id=instance.instance_id, reason="worker_offline"
                 )
+                self._fail_daemon_agent_instances(
+                    session, instance.instance_id, stop_reason="node_offline"
+                )
         leases = session.execute(
             select(ExecutionLease).where(ExecutionLease.status == "active")
         ).scalars().all()
@@ -1853,7 +2372,7 @@ class LedgerService:
         code: str,
         project_id: str | None = None,
     ) -> None:
-        with self.database.session() as session, session.begin():
+        with self.database.session(allow_reentrant=True) as session, session.begin():
             self._audit(
                 session,
                 actor_type=actor.actor_type,
@@ -2095,6 +2614,9 @@ class LedgerService:
                     self._revoke_active_leases(
                         session, instance_id=old.instance_id, reason="new_boot"
                     )
+                    self._fail_daemon_agent_instances(
+                        session, old.instance_id, stop_reason="daemon_new_boot"
+                    )
                     self._audit(
                         session,
                         actor_type="system",
@@ -2197,6 +2719,16 @@ class LedgerService:
 
                 def action():
                     if instance.status in {"revoked", "offline"}:
+                        has_bound_agents = (
+                            session.execute(
+                                select(AgentInstance.id)
+                                .where(AgentInstance.daemon_instance_id == instance_id)
+                                .limit(1)
+                            ).first()
+                            is not None
+                        )
+                        if has_bound_agents:
+                            self._assert_not_superseded(session, instance)
                         raise DomainError("worker_offline", "worker instance is offline or revoked")
                     if instance.status == "paused":
                         raise DomainError("worker_paused", "worker instance is paused")
@@ -2332,6 +2864,10 @@ class LedgerService:
                         self._revoke_active_leases(
                             session, instance_id=instance_id, reason=f"worker_{target}"
                         )
+                        if target == "offline":
+                            self._fail_daemon_agent_instances(
+                                session, instance_id, stop_reason="node_offline"
+                            )
                     self._audit(
                         session,
                         actor_type=actor.actor_type,
@@ -2391,6 +2927,8 @@ class LedgerService:
         revision_id: str,
         ttl_seconds: int | None,
         idempotency_key: str | None,
+        agent_instance_id: str | None = None,
+        session_id: str | None = None,
     ) -> dict:
         payload = {
             "task_id": task_id,
@@ -2400,6 +2938,10 @@ class LedgerService:
             "ttl_seconds": ttl_seconds,
             "actor_id": actor.actor_id,
         }
+        if agent_instance_id is not None:
+            payload["agent_instance_id"] = agent_instance_id
+        if session_id is not None:
+            payload["session_id"] = session_id
         self._sweep_committed()
         try:
             with self.database.session() as session, session.begin():
@@ -2421,6 +2963,8 @@ class LedgerService:
                         revision_id=revision_id,
                         ttl_seconds=ttl_seconds,
                         idempotency_key=idempotency_key,
+                        agent_instance_id=agent_instance_id,
+                        session_id=session_id,
                     )
                 return self._idempotent(
                     session, f"lease.acquire:{task_id}", idempotency_key, payload, action
@@ -2446,13 +2990,40 @@ class LedgerService:
         revision_id: str,
         ttl_seconds: int | None,
         idempotency_key: str | None,
+        agent_instance_id: str | None = None,
+        session_id: str | None = None,
+        mandate_id: str | None = None,
+        budget_reservation_id: str | None = None,
     ) -> dict:
         task = self._require(session, Task, task_id, "task")
+        self._task_dispatch_gate(task)
         revision = self._require(session, TaskRevision, revision_id, "revision")
         worker = self._require(session, Worker, worker_id, "worker")
         instance = self._require(session, WorkerInstance, worker_instance_id, "worker instance")
         self._check_worker_owner(session, actor, worker)
+        if agent_instance_id is not None:
+            agent_inst = self._require_agent_instance(session, agent_instance_id)
+            if (
+                agent_inst.project_id != task.project_id
+                or agent_inst.node_id != worker.id
+                or agent_inst.daemon_instance_id != instance.instance_id
+            ):
+                raise DomainError(
+                    "invalid_daemon_binding",
+                    "agent_instance_id does not match project, node_id, or daemon_instance_id",
+                    422,
+                )
+        else:
+            agent_inst = None
+            if session_id is not None:
+                raise DomainError(
+                    "invalid_daemon_binding",
+                    "session_id requires a valid agent_instance_id",
+                    422,
+                )
         if instance.worker_id != worker.id or instance.status != "online":
+            if agent_inst is not None:
+                self._assert_not_superseded(session, instance)
             raise DomainError("worker_offline", "worker instance is not online")
         self._assert_not_superseded(session, instance)
         if revision.task_id != task_id or revision_id != task.current_revision_id:
@@ -2467,14 +3038,68 @@ class LedgerService:
         ).scalar_one_or_none()
         if active is not None:
             raise DomainError("lease_conflict", "task already has an active lease")
-        active_instance = session.execute(
-            select(ExecutionLease).where(
-                ExecutionLease.worker_instance_id == worker_instance_id,
-                ExecutionLease.status == "active",
+        resolved_session_id = None
+        if agent_inst is None:
+            active_instance = session.execute(
+                select(ExecutionLease).where(
+                    ExecutionLease.worker_instance_id == worker_instance_id,
+                    ExecutionLease.status == "active",
+                    ExecutionLease.agent_instance_id.is_(None),
+                )
+            ).scalar_one_or_none()
+            if active_instance is not None:
+                raise DomainError("lease_conflict", "instance already has an active lease")
+        else:
+            if (
+                agent_inst.lifecycle_status in AGENT_INSTANCE_TERMINAL_STATUSES
+                or agent_inst.lifecycle_status == "paused"
+            ):
+                raise DomainError(
+                    "agent_instance_not_active",
+                    "agent instance is not in an active state",
+                    409,
+                )
+            if (
+                agent_inst.bound_task_id is not None
+                and agent_inst.bound_task_id != task_id
+            ):
+                raise DomainError(
+                    "lease_conflict", "agent instance is bound to another task", 409
+                )
+            active_agent_lease = session.execute(
+                select(ExecutionLease).where(
+                    ExecutionLease.agent_instance_id == agent_inst.id,
+                    ExecutionLease.status == "active",
+                )
+            ).scalar_one_or_none()
+            if active_agent_lease is not None:
+                raise DomainError(
+                    "lease_conflict", "agent instance already has an active lease"
+                )
+            resolved_session_id = (
+                session_id if session_id is not None else agent_inst.current_session_id
             )
-        ).scalar_one_or_none()
-        if active_instance is not None:
-            raise DomainError("lease_conflict", "instance already has an active lease")
+            if resolved_session_id is not None:
+                sess = session.get(AgentSession, resolved_session_id)
+                if sess is None:
+                    raise DomainError(
+                        "not_found", f"agent session not found: {resolved_session_id}", 404
+                    )
+                if sess.agent_instance_id != agent_inst.id:
+                    raise DomainError(
+                        "invalid_daemon_binding",
+                        "session does not belong to agent_instance_id",
+                        422,
+                    )
+                if sess.status != "active" or (
+                    agent_inst.current_session_id is not None
+                    and sess.id != agent_inst.current_session_id
+                ):
+                    raise DomainError(
+                        "stale_session",
+                        "session is not the current active session",
+                        409,
+                    )
         limits = self._effective_limits(worker.resource_limits, instance.resource_limits)
         if set(RESOURCE_LIMIT_UNITS) - set(limits):
             raise DomainError("resource_exceeded", "worker resource configuration is incomplete")
@@ -2484,7 +3109,7 @@ class LedgerService:
                 ExecutionLease.status == "active",
             )
         ).scalar_one()
-        if limits["slots"] < 1 or occupied >= worker.resource_limits["slots"]:
+        if limits["slots"] < 1 or occupied >= limits["slots"]:
             raise DomainError("resource_slot_exceeded", "no authorized execution slot available")
         if self._limit_violations(instance.last_metrics, limits):
             raise DomainError("resource_exceeded", "latest host metrics do not permit admission")
@@ -2509,6 +3134,8 @@ class LedgerService:
             agent_id=actor.actor_id,
             lease_id=lease_id,
             worker_instance_id=worker_instance_id,
+            agent_instance_id=agent_inst.id if agent_inst is not None else None,
+            session_id=resolved_session_id,
             lease_epoch=epoch,
             fencing_token=epoch,
             status="pending",
@@ -2530,6 +3157,10 @@ class LedgerService:
             attempt_id=attempt_id,
             worker_id=worker_id,
             worker_instance_id=worker_instance_id,
+            agent_instance_id=agent_inst.id if agent_inst is not None else None,
+            session_id=resolved_session_id,
+            mandate_id=mandate_id,
+            budget_reservation_id=budget_reservation_id,
             epoch=epoch,
             fencing_token=epoch,
             status="active",
@@ -2543,6 +3174,15 @@ class LedgerService:
             version=1,
         )
         session.add(lease)
+        if agent_inst is not None:
+            ts = now()
+            if agent_inst.bound_task_id is None:
+                agent_inst.bound_task_id = task_id
+            agent_inst.lifecycle_status = "running"
+            agent_inst.started_at = agent_inst.started_at or ts
+            agent_inst.last_active_at = ts
+            agent_inst.updated_at = ts
+            agent_inst.version += 1
         self._audit(
             session,
             actor_type=actor.actor_type,
@@ -2551,7 +3191,17 @@ class LedgerService:
             object_type="lease",
             object_id=lease_id,
             project_id=task.project_id,
-            payload={"task_id": task_id, "epoch": epoch, "fencing_token": epoch, "instance_id": worker_instance_id},
+            payload={
+                "task_id": task_id,
+                "epoch": epoch,
+                "fencing_token": epoch,
+                "instance_id": worker_instance_id,
+                **(
+                    {"agent_instance_id": agent_inst.id}
+                    if agent_inst is not None
+                    else {}
+                ),
+            },
         )
         session.flush()
         self._record_handoff(session, task, actor, lease)
@@ -2831,6 +3481,7 @@ class LedgerService:
 
                 def action():
                     refreshed = self._require(session, Task, task_id, "task")
+                    self._task_dispatch_gate(refreshed)
                     if expected_revision_no != refreshed.current_revision_no:
                         raise DomainError("stale_revision", "expected revision is stale")
                     if (
@@ -2864,6 +3515,7 @@ class LedgerService:
                     chosen = priority or refreshed.priority
                     if chosen not in QUEUE_PRIORITIES:
                         raise DomainError("invalid_queue_priority", "priority must be P0-P3", 422)
+                    band = LEGACY_TO_PRIORITY_BAND.get(chosen, refreshed.priority_band)
                     duplicate = session.execute(
                         select(WorkerPoolQueue).where(
                             WorkerPoolQueue.task_id == task_id,
@@ -2879,6 +3531,8 @@ class LedgerService:
                         revision_id=refreshed.current_revision_id,
                         revision_no=refreshed.current_revision_no,
                         priority=chosen,
+                        priority_band=band,
+                        starvation_promoted=0,
                         status="queued",
                         enqueued_at=now(),
                         claimed_lease_id=None,
@@ -2899,7 +3553,7 @@ class LedgerService:
                         object_type="worker_pool_queue",
                         object_id=row.id,
                         project_id=refreshed.project_id,
-                        payload={"task_id": task_id, "priority": chosen},
+                        payload={"task_id": task_id, "priority": chosen, "priority_band": band},
                     )
                     self._task_event(
                         session,
@@ -2921,6 +3575,795 @@ class LedgerService:
         except DomainError as exc:
             self._record_rejection(actor, "worker.queue.manage", "task", task_id, exc.code)
             raise
+
+    def _evidence_view(self, row: CapabilityEvidenceRecord) -> dict:
+        return {
+            "id": row.id,
+            "project_id": row.project_id,
+            "profile_id": row.profile_id,
+            "capability_key": row.capability_key,
+            "executor_kind": row.executor_kind,
+            "model_id": row.model_id,
+            "env_fingerprint": row.env_fingerprint,
+            "verified_tools": list(row.verified_tools_json or []),
+            "safety_test_passed": int(row.safety_test_passed),
+            "status": row.status,
+            "verified_at": row.verified_at,
+            "expires_at": row.expires_at,
+            "revoked_at": row.revoked_at,
+            "version": row.version,
+        }
+
+    def record_capability_evidence(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        profile_id: str,
+        capability_key: str,
+        executor_kind: str,
+        model_id: str,
+        env_fingerprint: str,
+        verified_tools: list[str],
+        safety_test_passed: bool,
+        evidence_ref: str,
+        evidence_sha256: str,
+        certification_event_id: str | None = None,
+        expires_at: str | None = None,
+        idempotency_key: str | None,
+    ) -> dict:
+        key = capability_key.strip() if isinstance(capability_key, str) else ""
+        if not 2 <= len(key) <= 64:
+            raise DomainError("validation_error", "capability_key is invalid", 422)
+        if not isinstance(model_id, str) or not 1 <= len(model_id.strip()) <= 128:
+            raise DomainError("validation_error", "model_id is invalid", 422)
+        if not isinstance(env_fingerprint, str) or not 2 <= len(env_fingerprint.strip()) <= 128:
+            raise DomainError("validation_error", "env_fingerprint is invalid", 422)
+        if not isinstance(evidence_ref, str) or not evidence_ref.strip():
+            raise DomainError("validation_error", "evidence_ref is required", 422)
+        if not isinstance(evidence_sha256, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", evidence_sha256
+        ):
+            raise DomainError("validation_error", "evidence_sha256 is invalid", 422)
+        payload = {
+            "project_id": project_id,
+            "profile_id": profile_id,
+            "capability_key": key,
+            "executor_kind": executor_kind,
+            "model_id": model_id.strip(),
+            "env_fingerprint": env_fingerprint.strip(),
+            "verified_tools": list(verified_tools or []),
+            "safety_test_passed": bool(safety_test_passed),
+            "evidence_ref": evidence_ref.strip(),
+            "evidence_sha256": evidence_sha256,
+            "certification_event_id": certification_event_id,
+            "expires_at": expires_at,
+            "actor_id": actor.actor_id,
+        }
+        with self.database.session() as session, session.begin():
+            self._require(session, Project, project_id, "project")
+            self._authorize(session, actor, "capability.evidence.record", project_id)
+
+            def action():
+                profile = self._require(session, AgentProfile, profile_id, "agent profile")
+                if profile.project_id != project_id:
+                    raise DomainError(
+                        "capability_factor_mismatch",
+                        "profile does not belong to the project",
+                        409,
+                    )
+                row = CapabilityEvidenceRecord(
+                    id=new_id("CEV"),
+                    project_id=project_id,
+                    profile_id=profile_id,
+                    capability_key=key,
+                    executor_kind=executor_kind,
+                    model_id=model_id.strip(),
+                    env_fingerprint=env_fingerprint.strip(),
+                    verified_tools_json=list(verified_tools or []),
+                    safety_test_passed=1 if safety_test_passed else 0,
+                    certification_event_id=certification_event_id,
+                    evidence_ref=evidence_ref.strip(),
+                    evidence_sha256=evidence_sha256,
+                    status="verified",
+                    verified_by=actor.actor_id,
+                    verified_at=now(),
+                    expires_at=expires_at,
+                    revoked_at=None,
+                    revoke_reason=None,
+                    version=1,
+                )
+                session.add(row)
+                session.flush()
+                self._audit(
+                    session,
+                    actor_type=actor.actor_type,
+                    actor_id=actor.actor_id,
+                    action="capability.evidence.recorded",
+                    object_type="capability_evidence",
+                    object_id=row.id,
+                    project_id=project_id,
+                    payload={"profile_id": profile_id, "capability_key": key},
+                )
+                return {"evidence": self._evidence_view(row)}
+
+            return self._idempotent(
+                session, f"capability.evidence.record:{project_id}", idempotency_key, payload, action
+            )
+
+    def revoke_capability_evidence(
+        self,
+        actor: ActorContext,
+        evidence_id: str,
+        *,
+        expected_version: int,
+        reason: str,
+        idempotency_key: str | None,
+    ) -> dict:
+        if not isinstance(reason, str) or not reason.strip():
+            raise DomainError("validation_error", "reason is required", 422)
+        payload = {
+            "evidence_id": evidence_id,
+            "expected_version": expected_version,
+            "reason": reason.strip(),
+            "actor_id": actor.actor_id,
+        }
+        with self.database.session() as session, session.begin():
+            row_probe = self._require(
+                session, CapabilityEvidenceRecord, evidence_id, "capability evidence"
+            )
+            self._authorize(
+                session, actor, "capability.evidence.revoke", row_probe.project_id
+            )
+
+            def action():
+                row = self._require(
+                    session, CapabilityEvidenceRecord, evidence_id, "capability evidence"
+                )
+                if row.version != expected_version:
+                    raise DomainError(
+                        "version_conflict", "capability evidence version changed", 409
+                    )
+                if row.status != "revoked":
+                    row.status = "revoked"
+                    row.revoked_at = now()
+                    row.revoke_reason = reason.strip()
+                    row.version += 1
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="capability.evidence.revoked",
+                        object_type="capability_evidence",
+                        object_id=evidence_id,
+                        project_id=row.project_id,
+                        payload={"reason": reason.strip()},
+                    )
+                session.flush()
+                return {"evidence": self._evidence_view(row)}
+
+            return self._idempotent(
+                session,
+                f"capability.evidence.revoke:{evidence_id}",
+                idempotency_key,
+                payload,
+                action,
+            )
+
+    def _claim_candidate_binding(
+        self,
+        session: Session,
+        *,
+        task: Task,
+        revision_id: str,
+        project_id: str,
+        profile_id: str | None,
+        mandate_id: str | None,
+        agent_instance_id: str | None,
+        executor_kind: str | None,
+    ) -> dict | None:
+        """解析候选任务的 Mandate / Agent 实例 / Profile / 活跃会话绑定。
+
+        任一层解析失败或与显式参数不一致即视为不合规候选，返回 ``None``，
+        绝不放行获租。"""
+        if mandate_id is not None:
+            mandate = session.get(TaskMandate, mandate_id)
+            if (
+                mandate is None
+                or mandate.task_id != task.id
+                or mandate.revision_id != revision_id
+                or mandate.status != "active"
+            ):
+                return None
+        else:
+            mandate = session.execute(
+                select(TaskMandate)
+                .where(
+                    TaskMandate.task_id == task.id,
+                    TaskMandate.revision_id == revision_id,
+                    TaskMandate.status == "active",
+                )
+                .order_by(TaskMandate.created_at.desc(), TaskMandate.id.desc())
+            ).scalars().first()
+        if mandate is None:
+            return None
+        if (
+            profile_id is not None
+            and mandate.target_profile_id is not None
+            and mandate.target_profile_id != profile_id
+        ):
+            return None
+        if agent_instance_id is not None:
+            instance = session.get(AgentInstance, agent_instance_id)
+            if (
+                instance is None
+                or instance.project_id != project_id
+                or instance.bound_task_id != task.id
+            ):
+                return None
+        else:
+            instance = session.execute(
+                select(AgentInstance)
+                .where(
+                    AgentInstance.project_id == project_id,
+                    AgentInstance.bound_task_id == task.id,
+                )
+                .order_by(AgentInstance.created_at.desc(), AgentInstance.id.desc())
+            ).scalars().first()
+        if instance is None:
+            return None
+        profile = session.get(AgentProfile, instance.profile_id)
+        if (
+            profile is None
+            or profile.project_id != project_id
+            or profile.status != "active"
+        ):
+            return None
+        if profile_id is not None and profile.id != profile_id:
+            return None
+        if instance.bound_mandate_id not in (None, mandate.id):
+            return None
+        if (
+            mandate.target_profile_id is not None
+            and mandate.target_profile_id != profile.id
+        ):
+            return None
+        session_row = session.execute(
+            select(AgentSession)
+            .where(
+                AgentSession.agent_instance_id == instance.id,
+                AgentSession.status == "active",
+            )
+            .order_by(AgentSession.seq_no.desc())
+        ).scalars().first()
+        if session_row is None:
+            return None
+        if session_row.task_id not in (None, task.id):
+            return None
+        if session_row.mandate_id not in (None, mandate.id):
+            return None
+        resolved_executor = executor_kind or session_row.executor_kind
+        if resolved_executor != session_row.executor_kind:
+            return None
+        envelope = session.execute(
+            select(TaskBudgetEnvelope).where(TaskBudgetEnvelope.task_id == task.id)
+        ).scalars().first()
+        if envelope is None or envelope.mandate_id != mandate.id:
+            return None
+        return {
+            "profile_id": profile.id,
+            "mandate_id": mandate.id,
+            "mandate_version": mandate.mandate_version,
+            "agent_instance_id": instance.id,
+            "session_id": session_row.id,
+            "executor_kind": resolved_executor,
+            "envelope_id": envelope.id,
+            "envelope": envelope,
+        }
+
+    def _candidate_budget_available(self, session: Session, binding: dict) -> bool:
+        """候选任务预算池与信封余量预检（只读，不写任何预留残留）。"""
+        envelope = binding["envelope"]
+        pool = session.get(BudgetPool, envelope.pool_id)
+        if pool is None or pool.status != "active":
+            return False
+        chain = self._envelope_chain(session, envelope)
+        token_cap = bool(pool.enforce_token_cap)
+        cost_cap = bool(pool.enforce_cost_cap)
+        for row in [pool, *chain]:
+            if row.active_slots_held + 1 > row.max_concurrent_slots:
+                return False
+            occupied_calls = (
+                row.reserved_calls
+                + row.settled_calls
+                + row.conservative_held_calls
+            )
+            if occupied_calls + 1 > row.max_calls:
+                return False
+            if token_cap:
+                occupied_tokens = (
+                    row.reserved_tokens
+                    + row.settled_tokens
+                    + row.conservative_held_tokens
+                )
+                if occupied_tokens + 1 > row.max_total_tokens:
+                    return False
+            if cost_cap:
+                occupied_cost = (
+                    row.reserved_cost_micros
+                    + row.settled_cost_micros
+                    + row.conservative_held_cost_micros
+                )
+                if occupied_cost + 1 > row.max_cost_micros:
+                    return False
+        return True
+
+    def _persist_capability_denials(self, decisions: list[dict]) -> None:
+        """在主事务之外用独立短事务持久化 denied 准入审计，保证回滚不丢失。"""
+        for item in decisions:
+            try:
+                with self.database.session() as session:
+                    task = session.get(Task, item["task_id"])
+                    if task is None:
+                        continue
+                    self._write_capability_admission(
+                        task=task,
+                        revision_id=item["revision_id"],
+                        profile_id=item["profile_id"],
+                        agent_instance_id=item["agent_instance_id"],
+                        mandate_id=item["mandate_id"],
+                        executor_kind=item["executor_kind"],
+                        model_id=item["model_id"],
+                        env_fingerprint=item["env_fingerprint"],
+                        required_capabilities=item["required_capabilities"],
+                        decision=item["decision"],
+                        actor=item["actor"],
+                    )
+            except Exception:
+                continue
+
+    def _decide_capability(
+        self,
+        session: Session,
+        *,
+        actor: ActorContext,
+        task: Task,
+        revision_id: str,
+        profile_id: str,
+        mandate_id: str,
+        node_id: str,
+        daemon_instance_id: str,
+        executor_kind: str,
+        model_id: str,
+        model_capabilities: list[str],
+        available_tools: list[str],
+        env_fingerprint: str,
+        required_capabilities: list[str],
+        required_tools: list[str] | None,
+        agent_instance_id: str | None,
+    ) -> dict:
+        profile = session.get(AgentProfile, profile_id)
+        if (
+            profile is None
+            or profile.project_id != task.project_id
+            or profile.status != "active"
+        ):
+            return {"verdict": "denied", "code": "capability_factor_mismatch", "matched": []}
+        mandate = session.get(TaskMandate, mandate_id)
+        if (
+            mandate is None
+            or mandate.task_id != task.id
+            or mandate.revision_id != revision_id
+            or mandate.status != "active"
+        ):
+            return {"verdict": "denied", "code": "mandate_required", "matched": []}
+        profile_actions = set(profile.allowed_actions or [])
+        mandate_actions = set(mandate.allowed_actions or [])
+        if (
+            profile_actions
+            and mandate_actions
+            and not (profile_actions & mandate_actions)
+        ):
+            return {"verdict": "denied", "code": "capability_factor_mismatch", "matched": []}
+        if profile.allowed_executors and executor_kind not in profile.allowed_executors:
+            return {"verdict": "denied", "code": "capability_factor_mismatch", "matched": []}
+        if mandate.allowed_executors and executor_kind not in mandate.allowed_executors:
+            return {"verdict": "denied", "code": "capability_factor_mismatch", "matched": []}
+        required = list(required_capabilities or [])
+        if not set(required) <= set(model_capabilities or []):
+            return {"verdict": "denied", "code": "capability_factor_mismatch", "matched": []}
+        required_tools_set = set(required_tools or [])
+        profile_tools = set(profile.allowed_tools or [])
+        if not required_tools_set <= set(available_tools or []) or not required_tools_set <= profile_tools:
+            return {"verdict": "denied", "code": "capability_factor_mismatch", "matched": []}
+        node = session.get(Worker, node_id)
+        instance = session.get(WorkerInstance, daemon_instance_id)
+        if (
+            node is None
+            or instance is None
+            or instance.worker_id != node.id
+            or instance.status != "online"
+        ):
+            return {"verdict": "denied", "code": "capability_factor_mismatch", "matched": []}
+        matched: list[str] = []
+        for capability in required:
+            rows = session.execute(
+                select(CapabilityEvidenceRecord).where(
+                    CapabilityEvidenceRecord.project_id == task.project_id,
+                    CapabilityEvidenceRecord.profile_id == profile_id,
+                    CapabilityEvidenceRecord.capability_key == capability,
+                    CapabilityEvidenceRecord.executor_kind == executor_kind,
+                    CapabilityEvidenceRecord.model_id == model_id,
+                    CapabilityEvidenceRecord.env_fingerprint == env_fingerprint,
+                )
+            ).scalars().all()
+            if not rows:
+                return {"verdict": "denied", "code": "capability_evidence_missing", "matched": []}
+            now_dt = datetime.now(timezone.utc)
+            valid = []
+            revoked_or_expired = False
+            for row in rows:
+                if row.status in {"revoked", "expired"}:
+                    revoked_or_expired = True
+                    continue
+                expires = self._parse_time(row.expires_at)
+                if expires is not None and expires <= now_dt:
+                    revoked_or_expired = True
+                    continue
+                if int(row.safety_test_passed) == 1:
+                    valid.append(row)
+            if not valid:
+                if revoked_or_expired:
+                    return {
+                        "verdict": "denied",
+                        "code": "capability_evidence_revoked_or_expired",
+                        "matched": [],
+                    }
+                return {"verdict": "denied", "code": "capability_evidence_missing", "matched": []}
+            matched.append(valid[0].id)
+        return {"verdict": "admitted", "code": None, "matched": matched}
+
+    def _write_capability_admission(
+        self,
+        *,
+        task: Task,
+        revision_id: str,
+        profile_id: str,
+        agent_instance_id: str,
+        mandate_id: str,
+        executor_kind: str,
+        model_id: str,
+        env_fingerprint: str,
+        required_capabilities: list[str],
+        decision: dict,
+        actor: ActorContext,
+    ) -> None:
+        fingerprint = {
+            "task_id": task.id,
+            "revision_id": revision_id,
+            "profile_id": profile_id,
+            "agent_instance_id": agent_instance_id,
+            "mandate_id": mandate_id,
+            "executor_kind": executor_kind,
+            "model_id": model_id,
+            "env_fingerprint": env_fingerprint,
+            "required_capabilities": list(required_capabilities or []),
+            "verdict": decision["verdict"],
+            "denial_code": decision["code"],
+            "matched_evidence_ids": decision["matched"],
+        }
+        digest = hashlib.sha256(
+            json.dumps(fingerprint, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        with self.database.session() as session, session.begin():
+            session.add(
+                RuntimeCapabilityAdmission(
+                    id=new_id("RCA"),
+                    project_id=task.project_id,
+                    task_id=task.id,
+                    revision_id=revision_id,
+                    profile_id=profile_id,
+                    agent_instance_id=agent_instance_id,
+                    mandate_id=mandate_id,
+                    executor_kind=executor_kind,
+                    model_id=model_id,
+                    env_fingerprint=env_fingerprint,
+                    required_capabilities_json=list(required_capabilities or []),
+                    matched_evidence_ids_json=list(decision["matched"]),
+                    verdict=decision["verdict"],
+                    denial_code=decision["code"],
+                    decision_sha256=digest,
+                    created_by=actor.actor_id,
+                    created_at=now(),
+                )
+            )
+
+    def evaluate_capability_admission(
+        self,
+        actor: ActorContext,
+        *,
+        task_id: str,
+        revision_id: str,
+        profile_id: str,
+        mandate_id: str,
+        node_id: str,
+        daemon_instance_id: str,
+        executor_kind: str,
+        model_id: str,
+        model_capabilities: list[str],
+        available_tools: list[str],
+        env_fingerprint: str,
+        required_capabilities: list[str],
+        required_tools: list[str] | None = None,
+        agent_instance_id: str | None = None,
+        legacy_tier_override: str | None = None,
+        idempotency_key: str | None,
+    ) -> dict:
+        if legacy_tier_override is not None and str(legacy_tier_override).strip():
+            raise DomainError(
+                "legacy_t_tier_admission_forbidden",
+                "legacy T1-T4 tier cannot be used for admission",
+                422,
+            )
+        with self.database.session() as session:
+            task = self._require(session, Task, task_id, "task")
+            self._authorize(
+                session, actor, "capability.admission.evaluate", task.project_id
+            )
+            resolved_instance = agent_instance_id
+            if resolved_instance is None:
+                resolved_instance = session.execute(
+                    select(AgentInstance.id).where(
+                        AgentInstance.bound_task_id == task_id,
+                        AgentInstance.project_id == task.project_id,
+                    )
+                ).scalars().first()
+            if resolved_instance is None:
+                raise DomainError(
+                    "validation_error", "agent_instance_id is required", 422
+                )
+            decision = self._decide_capability(
+                session,
+                actor=actor,
+                task=task,
+                revision_id=revision_id,
+                profile_id=profile_id,
+                mandate_id=mandate_id,
+                node_id=node_id,
+                daemon_instance_id=daemon_instance_id,
+                executor_kind=executor_kind,
+                model_id=model_id,
+                model_capabilities=list(model_capabilities or []),
+                available_tools=list(available_tools or []),
+                env_fingerprint=env_fingerprint,
+                required_capabilities=list(required_capabilities or []),
+                required_tools=required_tools,
+                agent_instance_id=resolved_instance,
+            )
+        self._write_capability_admission(
+            task=task,
+            revision_id=revision_id,
+            profile_id=profile_id,
+            agent_instance_id=resolved_instance,
+            mandate_id=mandate_id,
+            executor_kind=executor_kind,
+            model_id=model_id,
+            env_fingerprint=env_fingerprint,
+            required_capabilities=list(required_capabilities or []),
+            decision=decision,
+            actor=actor,
+        )
+        if decision["verdict"] == "denied":
+            status = 403 if decision["code"] == "mandate_required" else 409
+            raise DomainError(
+                decision["code"], "capability admission denied", status
+            )
+        return {
+            "verdict": "admitted",
+            "denial_code": None,
+            "matched_evidence_ids": decision["matched"],
+            "required_capabilities": list(required_capabilities or []),
+        }
+
+    def _queue_wait_seconds(self, row: WorkerPoolQueue) -> float:
+        parsed = self._parse_time(row.enqueued_at)
+        if parsed is None:
+            return 0.0
+        return max(0.0, (datetime.now(timezone.utc) - parsed).total_seconds())
+
+    def _fairness_state(self, session: Session, project_id: str) -> SchedulerFairnessState:
+        row = session.get(SchedulerFairnessState, project_id)
+        if row is None:
+            row = SchedulerFairnessState(
+                project_id=project_id,
+                consecutive_non_background_dispatches=0,
+                max_non_background_streak=4,
+                background_max_wait_seconds=300,
+                last_background_dispatched_at=None,
+                updated_at=now(),
+                version=1,
+            )
+            session.add(row)
+            session.flush()
+        return row
+
+    def configure_scheduler_fairness(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        max_non_background_streak: int,
+        background_max_wait_seconds: int,
+        expected_version: int,
+        idempotency_key: str | None,
+    ) -> dict:
+        if (
+            isinstance(max_non_background_streak, bool)
+            or not isinstance(max_non_background_streak, int)
+            or max_non_background_streak < 1
+        ):
+            raise DomainError(
+                "validation_error", "max_non_background_streak is invalid", 422
+            )
+        if (
+            isinstance(background_max_wait_seconds, bool)
+            or not isinstance(background_max_wait_seconds, int)
+            or background_max_wait_seconds < 1
+        ):
+            raise DomainError(
+                "validation_error", "background_max_wait_seconds is invalid", 422
+            )
+        payload = {
+            "project_id": project_id,
+            "max_non_background_streak": max_non_background_streak,
+            "background_max_wait_seconds": background_max_wait_seconds,
+            "expected_version": expected_version,
+            "actor_id": actor.actor_id,
+        }
+        with self.database.session() as session, session.begin():
+            self._require(session, Project, project_id, "project")
+            self._authorize(session, actor, "scheduler.fairness.configure", project_id)
+
+            def action():
+                row = session.get(SchedulerFairnessState, project_id)
+                if row is None:
+                    if expected_version != 0:
+                        raise DomainError("version_conflict", "fairness state not found", 409)
+                    row = SchedulerFairnessState(
+                        project_id=project_id,
+                        consecutive_non_background_dispatches=0,
+                        max_non_background_streak=max_non_background_streak,
+                        background_max_wait_seconds=background_max_wait_seconds,
+                        last_background_dispatched_at=None,
+                        updated_at=now(),
+                        version=1,
+                    )
+                    session.add(row)
+                else:
+                    if row.version != expected_version:
+                        raise DomainError("version_conflict", "fairness version changed", 409)
+                    row.max_non_background_streak = max_non_background_streak
+                    row.background_max_wait_seconds = background_max_wait_seconds
+                    row.version += 1
+                    row.updated_at = now()
+                session.flush()
+                return {
+                    "fairness": {
+                        "project_id": row.project_id,
+                        "consecutive_non_background_dispatches": row.consecutive_non_background_dispatches,
+                        "max_non_background_streak": row.max_non_background_streak,
+                        "background_max_wait_seconds": row.background_max_wait_seconds,
+                        "version": row.version,
+                    }
+                }
+
+            return self._idempotent(
+                session,
+                f"scheduler.fairness.configure:{project_id}",
+                idempotency_key,
+                payload,
+                action,
+            )
+
+    def enqueue_worker_queue(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        expected_revision_no: int,
+        priority_band: str,
+        idempotency_key: str | None,
+    ) -> dict:
+        if priority_band not in PRIORITY_BAND_ORDER:
+            raise DomainError("invalid_priority_band", "priority_band is invalid", 422)
+        return self.enqueue_task(
+            actor,
+            task_id,
+            expected_revision_no=expected_revision_no,
+            priority=PRIORITY_BAND_TO_LEGACY[priority_band],
+            idempotency_key=idempotency_key,
+        )
+
+    def set_task_priority_band(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        priority_band: str,
+        expected_version: int,
+        preempt_running: bool = False,
+        idempotency_key: str | None,
+    ) -> dict:
+        if priority_band not in PRIORITY_BAND_ORDER:
+            raise DomainError("invalid_priority_band", "priority_band is invalid", 422)
+        if preempt_running:
+            raise DomainError(
+                "priority_preemption_not_supported",
+                "priority change must not preempt a running task",
+                409,
+            )
+        payload = {
+            "task_id": task_id,
+            "priority_band": priority_band,
+            "expected_version": expected_version,
+            "preempt_running": preempt_running,
+            "actor_id": actor.actor_id,
+        }
+        with self.database.session() as session, session.begin():
+            task_probe = self._require(session, Task, task_id, "task")
+            self._authorize(session, actor, "task.priority.band.set", task_probe.project_id)
+
+            def action():
+                task = self._require(session, Task, task_id, "task")
+                if task.version != expected_version:
+                    raise DomainError("version_conflict", "task version changed", 409)
+                task.priority_band = priority_band
+                task.priority = PRIORITY_BAND_TO_LEGACY[priority_band]
+                rows = session.execute(
+                    select(WorkerPoolQueue).where(
+                        WorkerPoolQueue.task_id == task_id,
+                        WorkerPoolQueue.status == "queued",
+                    )
+                ).scalars().all()
+                for row in rows:
+                    row.priority_band = priority_band
+                    row.priority = PRIORITY_BAND_TO_LEGACY[priority_band]
+                    row.version += 1
+                task.version += 1
+                task.updated_at = now()
+                self._task_event(
+                    session,
+                    task_id=task_id,
+                    event_type="task.priority_band_changed",
+                    actor_id=actor.actor_id,
+                    payload={
+                        "priority_band": priority_band,
+                        "queued_entries": len(rows),
+                    },
+                )
+                self._audit(
+                    session,
+                    actor_type=actor.actor_type,
+                    actor_id=actor.actor_id,
+                    action="task.priority_band.changed",
+                    object_type="task",
+                    object_id=task_id,
+                    project_id=task.project_id,
+                    payload={"priority_band": priority_band},
+                )
+                session.flush()
+                return {
+                    "task": _task(task),
+                    "updated_queue_entries": len(rows),
+                }
+
+            return self._idempotent(
+                session,
+                f"task.priority_band:{task_id}",
+                idempotency_key,
+                payload,
+                action,
+            )
 
     def cancel_queue_entry(
         self, actor: ActorContext, entry_id: str, *, idempotency_key: str | None = None
@@ -3089,6 +4532,1262 @@ class LedgerService:
                 actor, "worker.pool.claim", project_id, "worker must be a project worker member"
             )
 
+    # ------------------------------------------------------------------
+    # ADR-08 §7 核心共享事务原语与强制内核守卫
+    # ------------------------------------------------------------------
+    def kernel_components(self) -> dict:
+        return build_default_kernel_components(self.database)
+
+    def verify_mandatory_kernel(
+        self,
+        *,
+        required_components=DEFAULT_REQUIRED_COMPONENTS,
+        components=None,
+        security_flags=None,
+        adapters=None,
+    ) -> dict:
+        guard = MandatoryKernelGuard(
+            self.database,
+            components=components
+            if components is not None
+            else build_default_kernel_components(self.database),
+            adapters=adapters,
+            security_flags=security_flags,
+        )
+        return guard.verify_ready(required_components=required_components)
+
+    def _invoke_executor_capability(self, executor_kind: str | None) -> None:
+        """在 T1 写事务释放后调用外部执行器能力探测（不持 SQLite 写锁）。"""
+        adapters = self.adapters
+        if adapters is None:
+            return
+        executors = adapters.executors
+        executor = executors.get(executor_kind) if executor_kind else None
+        if executor is None:
+            executor = next(iter(executors.values()))
+        executor.probe_capabilities()
+
+    def _claim_t2_violation(
+        self, session: Session, task, lease, captured: dict
+    ) -> tuple[str | None, int]:
+        """T2 复核认领意向：revision/epoch/fencing/Mandate 仍有效才允许跃迁。"""
+        if task is None:
+            return "not_found", 404
+        if task.lifecycle_status not in {"ready", "running"}:
+            return "invalid_lease", 409
+        if task.current_revision_id != captured["revision_id"]:
+            return "revision_mismatch", 409
+        if lease is None or lease.status != "active":
+            return "lease_revoked", 409
+        if int(lease.epoch) != int(captured["epoch"]) or int(
+            lease.fencing_token
+        ) != int(captured["fencing_token"]):
+            return "stale_fencing_token", 409
+        budget = captured.get("budget") or {}
+        mandate_id = budget.get("mandate_id")
+        if mandate_id is not None:
+            mandate = session.get(TaskMandate, mandate_id)
+            if mandate is None:
+                return "mandate_revoked", 403
+            if mandate.status == "revoked":
+                return "mandate_revoked", 403
+            if mandate.status == "expired":
+                return "mandate_expired", 403
+            if mandate.status != "active":
+                return "mandate_superseded", 409
+            expected = budget.get("expected_mandate_version")
+            if expected is not None and int(mandate.mandate_version) != int(expected):
+                return "mandate_superseded", 409
+        return None, 200
+
+    def _compensate_claim(self, session: Session, captured: dict, reason: str) -> None:
+        """T2 复核失败时撤销租约、回退队列并释放预算，保证账本不撕裂。"""
+        lease = session.get(ExecutionLease, captured["lease_id"])
+        if lease is not None and lease.status == "active":
+            lease.status = "revoked"
+            lease.revoked_at = now()
+            lease.revoked_reason = reason
+            lease.version += 1
+        row = session.get(WorkerPoolQueue, captured["entry_id"])
+        if row is not None and row.status == "claimed":
+            row.status = "queued"
+            row.claimed_lease_id = None
+            row.claimed_by_worker_id = None
+            row.requeue_count += 1
+            row.last_requeue_reason = reason
+            row.last_requeue_at = now()
+            row.version += 1
+        reservation_id = captured.get("reservation_id")
+        if reservation_id is None:
+            return
+        res = session.get(BudgetReservation, reservation_id)
+        if res is None or res.status != "reserved":
+            return
+        pool = session.get(BudgetPool, res.pool_id)
+        envelope = session.get(TaskBudgetEnvelope, res.envelope_id)
+        if pool is None or envelope is None:
+            return
+        chain = self._lock_budget_chain(session, pool, envelope)
+        ts = now()
+        pool.active_slots_held -= res.reserved_slots
+        pool.reserved_calls -= res.reserved_calls
+        pool.reserved_tokens -= res.reserved_tokens
+        pool.reserved_cost_micros -= res.reserved_cost_micros
+        pool.version += 1
+        pool.updated_at = ts
+        for env_row in chain:
+            env_row.active_slots_held -= res.reserved_slots
+            env_row.reserved_calls -= res.reserved_calls
+            env_row.reserved_tokens -= res.reserved_tokens
+            env_row.reserved_cost_micros -= res.reserved_cost_micros
+            env_row.version += 1
+            env_row.updated_at = ts
+        res.status = "released"
+        res.active_slot_held = 0
+        res.usage_kind = "unknown"
+        res.updated_at = ts
+        res.version += 1
+        self._budget_ledger(
+            session,
+            event_kind="release",
+            reservation_id=res.id,
+            project_id=res.project_id,
+            pool_id=res.pool_id,
+            envelope_id=res.envelope_id,
+            actor_type="system",
+            actor_id="system",
+            before=None,
+            after=self._budget_snapshot(pool),
+            payload={"reason": reason},
+        )
+        session.flush()
+
+    def _drop_idempotency(
+        self, session: Session, scope: str, key: str | None
+    ) -> None:
+        if not key or not key.strip():
+            return
+        row = session.execute(
+            select(IdempotencyKey).where(
+                IdempotencyKey.scope == scope, IdempotencyKey.key == key
+            )
+        ).scalar_one_or_none()
+        if row is not None:
+            session.delete(row)
+
+    def _update_idempotent_response(
+        self, session: Session, scope: str, key: str | None, result: dict
+    ) -> None:
+        if not key or not key.strip():
+            return
+        row = session.execute(
+            select(IdempotencyKey).where(
+                IdempotencyKey.scope == scope, IdempotencyKey.key == key
+            )
+        ).scalar_one_or_none()
+        if row is not None:
+            row.response_json = json.dumps(result, ensure_ascii=False)
+            session.flush()
+
+    def _active_task_mandate(
+        self, session: Session, task: Task
+    ) -> TaskMandate | None:
+        return session.execute(
+            select(TaskMandate)
+            .where(
+                TaskMandate.task_id == task.id,
+                TaskMandate.revision_id == task.current_revision_id,
+                TaskMandate.status == "active",
+            )
+            .order_by(TaskMandate.created_at, TaskMandate.id)
+            .limit(1)
+        ).scalar_one_or_none()
+
+    def _merge_t2_violation(
+        self, session: Session, task, delivery, captured: dict
+    ) -> tuple[str | None, int]:
+        """T2 复核合并意向：revision/base/head 与 Mandate 仍有效才允许跃迁。"""
+        if task is None:
+            return "not_found", 404
+        if task.lifecycle_status not in {"test_passed", "merge_pending"}:
+            return "merge_gate_not_ready", 409
+        if (
+            task.current_revision_id != captured["revision_id"]
+            or int(task.current_revision_no) != int(captured["revision_no"])
+        ):
+            return "stale_revision", 409
+        if delivery is None or delivery.task_id != task.id:
+            return "not_found", 404
+        if delivery.revision_id != captured["revision_id"]:
+            return "delivery_mismatch", 409
+        if delivery.head_sha != captured["head_sha"]:
+            return "head_sha_mismatch", 409
+        if delivery.base_sha != captured["base_sha"]:
+            return "base_sha_mismatch", 409
+        mandate_id = captured.get("mandate_id")
+        if mandate_id is not None:
+            mandate = session.get(TaskMandate, mandate_id)
+            if mandate is None or mandate.status == "revoked":
+                return "mandate_revoked", 403
+            if mandate.status == "expired":
+                return "mandate_expired", 403
+            if mandate.status != "active":
+                return "mandate_superseded", 409
+            if int(mandate.mandate_version) != int(captured["mandate_version"]):
+                return "mandate_superseded", 409
+        return None, 200
+
+    def _call_git_ci_merge(self, captured: dict, payload: dict) -> str | None:
+        """在 T1 写事务释放后调用外部 Git/CI 适配器，期间不持有 SQLite 写锁。"""
+        adapters = self.adapters
+        if adapters is None:
+            return None
+        git_ci = adapters.git_ci
+        repo_path = payload.get("repo_path") or captured.get("repo_path")
+        target_branch = payload.get("target_branch") or captured.get("target_branch")
+        head_ref = captured["head_sha"]
+        check = git_ci.check_merge_clean(repo_path, target_branch, head_ref)
+        if not isinstance(check, dict) or check.get("clean") is not True:
+            raise DomainError(
+                "merge_conflict", "git merge is not clean", 409
+            )
+        merged = git_ci.execute_controlled_merge(
+            repo_path,
+            target_branch,
+            head_ref,
+            expected_base_sha=captured["base_sha"],
+            message=f"Merge task {captured['task_id']}",
+        )
+        if isinstance(merged, dict) and merged.get("merge_sha"):
+            return str(merged["merge_sha"])
+        return None
+
+    def _reserve_budget_locked(
+        self,
+        session: Session,
+        actor: ActorContext,
+        *,
+        envelope_id: str,
+        mandate_id: str,
+        expected_mandate_version: int,
+        agent_instance_id: str,
+        session_id: str,
+        executor_kind: str,
+        bound_enforcement_mode: str,
+        bound_tokens: int,
+        slots: int = 1,
+        calls: int = 1,
+        bound_cost_micros: int = 0,
+        lease_id: str | None = None,
+        attempt_id: str | None = None,
+        idempotency_key: str | None = None,
+        dry_run: bool = False,
+    ) -> dict:
+        """在既有活跃 ``Session`` 内完成多维原子预算预留（复合事务内层原语）。
+
+        ``dry_run=True`` 只执行全部前置校验与维度余量检查，不写任何预算增量，
+        用于队列候选资格预检。"""
+        envelope = self._require(
+            session, TaskBudgetEnvelope, envelope_id, "task budget envelope"
+        )
+        self._authorize(session, actor, "budget.reserve", envelope.project_id)
+        pool = self._require(session, BudgetPool, envelope.pool_id, "budget pool")
+        if pool.status != "active":
+            raise DomainError("budget_pool_not_active", "budget pool is not active", 409)
+        mandate = self._require(session, TaskMandate, mandate_id, "task mandate")
+        if mandate.project_id != envelope.project_id:
+            raise DomainError(
+                "cross_project_mandate_denied",
+                "mandate project does not match envelope project",
+                403,
+            )
+        if mandate.task_id != envelope.task_id:
+            raise DomainError(
+                "mandate_scope_exceeded",
+                "mandate does not belong to envelope task",
+                403,
+            )
+        if mandate.status == "revoked":
+            raise DomainError("mandate_revoked", "task mandate has been revoked", 403)
+        if mandate.status == "expired":
+            raise DomainError("mandate_expired", "task mandate has expired", 403)
+        if mandate.status != "active":
+            raise DomainError("mandate_superseded", "task mandate is not active", 409)
+        if mandate.mandate_version != expected_mandate_version:
+            raise DomainError(
+                "mandate_superseded",
+                "mandate version does not match expected version",
+                409,
+            )
+        if mandate.allowed_executors and executor_kind not in mandate.allowed_executors:
+            raise DomainError(
+                "mandate_scope_exceeded",
+                "executor_kind is not permitted by mandate",
+                403,
+            )
+        if bound_enforcement_mode not in self.BOUND_ENFORCEMENT_MODES:
+            raise DomainError(
+                "validation_error", "invalid bound_enforcement_mode", 422
+            )
+        self._budget_int(slots, "slots", minimum=1)
+        self._budget_int(calls, "calls", minimum=1)
+        self._budget_int(bound_tokens, "bound_tokens")
+        self._budget_int(bound_cost_micros, "bound_cost_micros")
+        if pool.enforce_token_cap and (
+            bound_enforcement_mode == "unenforceable" or bound_tokens <= 0
+        ):
+            raise DomainError(
+                "budget_bound_unenforceable",
+                "executor channel cannot enforce the declared token bound",
+                409,
+            )
+        instance = self._require(session, AgentInstance, agent_instance_id, "agent instance")
+        if instance.project_id != envelope.project_id:
+            raise DomainError(
+                "cross_project_reservation_denied",
+                "agent instance belongs to another project",
+                403,
+            )
+        agent_session = self._require(session, AgentSession, session_id, "agent session")
+        if agent_session.agent_instance_id != instance.id:
+            raise DomainError(
+                "validation_error", "session does not belong to agent instance", 422
+            )
+        if lease_id is not None:
+            lease = self._require(session, ExecutionLease, lease_id, "execution lease")
+            if lease.task_id != envelope.task_id:
+                raise DomainError(
+                    "validation_error", "lease does not belong to envelope task", 422
+                )
+        if attempt_id is not None:
+            attempt = self._require(session, ExecutionAttempt, attempt_id, "execution attempt")
+            if attempt.task_id != envelope.task_id:
+                raise DomainError(
+                    "validation_error", "attempt does not belong to envelope task", 422
+                )
+        chain = self._lock_budget_chain(session, pool, envelope)
+        if chain[0].id != envelope.root_envelope_id:
+            raise DomainError(
+                "validation_error", "envelope root chain is inconsistent", 422
+            )
+        dimension_requests = {
+            "slots": slots,
+            "calls": calls,
+            "tokens": bound_tokens,
+            "cost_micros": bound_cost_micros,
+        }
+        self._budget_check_dimensions(
+            pool,
+            dimension_requests=dimension_requests,
+            token_cap_enabled=bool(pool.enforce_token_cap),
+            cost_cap_enabled=bool(pool.enforce_cost_cap),
+            error_code="budget_exceeded",
+            entity_kind="budget_pool",
+        )
+        for env_row in chain:
+            self._budget_check_dimensions(
+                env_row,
+                dimension_requests=dimension_requests,
+                token_cap_enabled=bool(pool.enforce_token_cap),
+                cost_cap_enabled=bool(pool.enforce_cost_cap),
+                error_code="parent_budget_exceeded",
+                entity_kind="task_budget_envelope",
+            )
+        if dry_run:
+            return {"reservation": None, "pool": self._budget_pool_view(pool)}
+        before_pool = self._budget_snapshot(pool)
+        ts = now()
+        self._budget_apply_reserve_delta(
+            pool, slots=slots, calls=calls, tokens=bound_tokens, cost=bound_cost_micros
+        )
+        pool.updated_at = ts
+        for env_row in chain:
+            self._budget_apply_reserve_delta(
+                env_row,
+                slots=slots,
+                calls=calls,
+                tokens=bound_tokens,
+                cost=bound_cost_micros,
+            )
+            env_row.updated_at = ts
+        reservation = BudgetReservation(
+            id=new_id("BRV"),
+            project_id=envelope.project_id,
+            pool_id=pool.id,
+            envelope_id=envelope.id,
+            root_envelope_id=envelope.root_envelope_id,
+            task_id=envelope.task_id,
+            mandate_id=mandate.id,
+            lease_id=lease_id,
+            attempt_id=attempt_id,
+            agent_instance_id=agent_instance_id,
+            session_id=session_id,
+            executor_kind=executor_kind,
+            bound_enforcement_mode=bound_enforcement_mode,
+            status="reserved",
+            dispatch_committed=0,
+            active_slot_held=1,
+            usage_kind="pending",
+            overrun_recorded=0,
+            reserved_slots=slots,
+            reserved_calls=calls,
+            reserved_tokens=bound_tokens,
+            reserved_cost_micros=bound_cost_micros,
+            reserve_idempotency_key=idempotency_key or new_id("BRK"),
+            created_at=ts,
+            updated_at=ts,
+            version=1,
+        )
+        session.add(reservation)
+        session.flush()
+        self._budget_ledger(
+            session,
+            event_kind="reserve",
+            reservation_id=reservation.id,
+            project_id=envelope.project_id,
+            pool_id=pool.id,
+            envelope_id=envelope.id,
+            actor_type=actor.actor_type,
+            actor_id=actor.actor_id,
+            before={"pool": before_pool},
+            after={"pool": self._budget_snapshot(pool)},
+            payload={
+                "slots": slots,
+                "calls": calls,
+                "bound_tokens": bound_tokens,
+                "bound_cost_micros": bound_cost_micros,
+            },
+        )
+        self._audit(
+            session,
+            actor_type=actor.actor_type,
+            actor_id=actor.actor_id,
+            action="budget.reserve",
+            object_type="budget_reservation",
+            object_id=reservation.id,
+            project_id=envelope.project_id,
+            payload={
+                "pool_id": pool.id,
+                "envelope_id": envelope.id,
+                "bound_tokens": bound_tokens,
+            },
+        )
+        return {
+            "reservation": self._budget_reservation_view(reservation),
+            "pool": self._budget_pool_view(pool),
+        }
+
+    def claim_next_v2(
+        self,
+        actor: ActorContext,
+        instance_id: str | None = None,
+        *,
+        project_id: str,
+        ttl_seconds: int | None,
+        max_candidates: int | None,
+        idempotency_key: str | None,
+        budget: dict | None = None,
+        node_id: str | None = None,
+        daemon_instance_id: str | None = None,
+        agent_instance_id: str | None = None,
+        profile_id: str | None = None,
+        mandate_id: str | None = None,
+        executor_kind: str | None = None,
+        model_id: str | None = None,
+        model_capabilities: list[str] | None = None,
+        available_tools: list[str] | None = None,
+        env_fingerprint: str | None = None,
+        required_capabilities: list[str] | None = None,
+        required_tools: list[str] | None = None,
+        priority_band: str | None = None,
+    ) -> dict:
+        """两阶段复合认领：T1 提交认领意向并释放写锁 → 外部执行器能力探测
+        → 锁外 T2 复核 revision/epoch/fencing/Mandate 后提交成功跃迁。"""
+        self._verify_kernel_gate()
+        resolved_instance = instance_id or daemon_instance_id
+        if not resolved_instance:
+            raise DomainError("validation_error", "worker instance is required", 422)
+        instance_id = resolved_instance
+        captured: dict = {}
+        denied_decisions: list[dict] = []
+        payload = {
+            "instance_id": instance_id,
+            "project_id": project_id,
+            "ttl_seconds": ttl_seconds,
+            "max_candidates": max_candidates,
+            "budget": budget,
+            "node_id": node_id,
+            "agent_instance_id": agent_instance_id,
+            "profile_id": profile_id,
+            "mandate_id": mandate_id,
+            "executor_kind": executor_kind,
+            "model_id": model_id,
+            "model_capabilities": model_capabilities,
+            "available_tools": available_tools,
+            "env_fingerprint": env_fingerprint,
+            "required_capabilities": required_capabilities,
+            "required_tools": required_tools,
+            "priority_band": priority_band,
+            "actor_id": actor.actor_id,
+        }
+        self._sweep_committed()
+        try:
+            with self.database.core_transaction():
+                with self.database.session() as session, session.begin():
+                    instance = self._require(
+                        session, WorkerInstance, instance_id, "worker instance"
+                    )
+                    self._require(session, Project, project_id, "project")
+                    self._authorize(session, actor, "worker.pool.claim", project_id)
+                    worker = self._require(session, Worker, instance.worker_id, "worker")
+                    self._check_worker_owner(session, actor, worker)
+                    self._require_project_worker(session, actor, project_id)
+                    session.execute(
+                        update(Worker)
+                        .where(Worker.id == worker.id)
+                        .values(version=Worker.version)
+                    )
+
+                    def action():
+                        self._assert_not_superseded(session, instance)
+                        if instance.status == "paused":
+                            raise DomainError("worker_paused", "worker instance is paused")
+                        if instance.status == "resource_exceeded":
+                            raise DomainError(
+                                "worker_resource_limit_exceeded",
+                                "worker instance is over limits",
+                            )
+                        if instance.status != "online" or not self._instance_fresh(instance):
+                            raise DomainError(
+                                "worker_unavailable", "worker instance is unavailable"
+                            )
+                        limits = self._effective_limits(
+                            worker.resource_limits, instance.resource_limits
+                        )
+                        if not set(RESOURCE_LIMIT_UNITS) <= set(limits):
+                            raise DomainError(
+                                "worker_resource_limit_exceeded",
+                                "worker resource configuration is incomplete",
+                            )
+                        if self._limit_violations(instance.last_metrics, limits):
+                            raise DomainError(
+                                "worker_resource_limit_exceeded",
+                                "latest host metrics do not permit admission",
+                            )
+                        occupied = session.execute(
+                            select(func.count())
+                            .select_from(ExecutionLease)
+                            .where(
+                                ExecutionLease.worker_id == worker.id,
+                                ExecutionLease.status == "active",
+                            )
+                        ).scalar_one()
+                        if limits["slots"] < 1 or occupied >= worker.resource_limits["slots"]:
+                            raise DomainError(
+                                "resource_slot_exceeded", "no execution slot available"
+                            )
+                        rows = session.execute(
+                            select(WorkerPoolQueue)
+                            .where(
+                                WorkerPoolQueue.project_id == project_id,
+                                WorkerPoolQueue.status == "queued",
+                            )
+                            .order_by(
+                                WorkerPoolQueue.enqueued_at,
+                                WorkerPoolQueue.id,
+                            )
+                        ).scalars().all()
+                        fairness = self._fairness_state(session, project_id)
+                        v2_mode = bool(
+                            required_capabilities
+                            or node_id
+                            or daemon_instance_id
+                            or agent_instance_id
+                            or profile_id
+                            or mandate_id
+                            or executor_kind
+                            or model_id
+                            or env_fingerprint
+                            or priority_band
+                            or required_tools
+                        )
+                        if not v2_mode and max_candidates:
+                            rows = rows[:max_candidates]
+                        bindings: dict[str, dict] = {}
+                        eligible: list[WorkerPoolQueue] = []
+                        for row in rows:
+                            task = session.get(Task, row.task_id)
+                            if task is None or task.lifecycle_status != "ready":
+                                continue
+                            if task.current_revision_id != row.revision_id:
+                                continue
+                            if not v2_mode:
+                                eligible.append(row)
+                                continue
+                            binding = self._claim_candidate_binding(
+                                session,
+                                task=task,
+                                revision_id=row.revision_id,
+                                project_id=project_id,
+                                profile_id=profile_id,
+                                mandate_id=mandate_id,
+                                agent_instance_id=agent_instance_id,
+                                executor_kind=executor_kind,
+                            )
+                            if binding is None:
+                                continue
+                            if model_id is None or env_fingerprint is None:
+                                continue
+                            required_caps = list(required_capabilities or [])
+                            decision = self._decide_capability(
+                                session,
+                                actor=actor,
+                                task=task,
+                                revision_id=row.revision_id,
+                                profile_id=binding["profile_id"],
+                                mandate_id=binding["mandate_id"],
+                                node_id=node_id or worker.id,
+                                daemon_instance_id=instance_id,
+                                executor_kind=binding["executor_kind"],
+                                model_id=model_id,
+                                model_capabilities=list(model_capabilities or []),
+                                available_tools=list(available_tools or []),
+                                env_fingerprint=env_fingerprint,
+                                required_capabilities=required_caps,
+                                required_tools=required_tools,
+                                agent_instance_id=binding["agent_instance_id"],
+                            )
+                            if decision["verdict"] != "admitted":
+                                denied_decisions.append(
+                                    {
+                                        "task_id": task.id,
+                                        "revision_id": row.revision_id,
+                                        "profile_id": binding["profile_id"],
+                                        "agent_instance_id": binding[
+                                            "agent_instance_id"
+                                        ],
+                                        "mandate_id": binding["mandate_id"],
+                                        "executor_kind": binding["executor_kind"],
+                                        "model_id": model_id,
+                                        "env_fingerprint": env_fingerprint,
+                                        "required_capabilities": required_caps,
+                                        "decision": decision,
+                                        "actor": actor,
+                                    }
+                                )
+                                continue
+                            if budget is not None:
+                                try:
+                                    self._reserve_budget_locked(
+                                        session,
+                                        actor,
+                                        envelope_id=binding["envelope_id"],
+                                        mandate_id=binding["mandate_id"],
+                                        expected_mandate_version=binding[
+                                            "mandate_version"
+                                        ],
+                                        agent_instance_id=binding["agent_instance_id"],
+                                        session_id=binding["session_id"],
+                                        executor_kind=binding["executor_kind"],
+                                        bound_enforcement_mode=budget.get(
+                                            "bound_enforcement_mode", "native_hard_cap"
+                                        ),
+                                        bound_tokens=budget.get("bound_tokens", 1),
+                                        slots=budget.get("slots", 1),
+                                        calls=budget.get("calls", 1),
+                                        bound_cost_micros=budget.get(
+                                            "bound_cost_micros", 0
+                                        ),
+                                        dry_run=True,
+                                    )
+                                except DomainError as exc:
+                                    if exc.code in {
+                                        "budget_exceeded",
+                                        "parent_budget_exceeded",
+                                        "budget_conservative_hold_blocked",
+                                    }:
+                                        continue
+                                    raise
+                            elif not self._candidate_budget_available(session, binding):
+                                continue
+                            bindings[row.id] = binding
+                            eligible.append(row)
+                        if not eligible:
+                            raise DomainError(
+                                "no_eligible_queued_task",
+                                "no eligible queued task",
+                                409,
+                            )
+                        oldest_background = next(
+                            (row for row in eligible if row.priority_band == "background"),
+                            None,
+                        )
+                        promote_background = False
+                        if oldest_background is not None:
+                            waited = self._queue_wait_seconds(oldest_background)
+                            promote_background = (
+                                fairness.consecutive_non_background_dispatches
+                                >= fairness.max_non_background_streak
+                                or waited >= fairness.background_max_wait_seconds
+                            )
+                        while eligible:
+                            if promote_background and oldest_background in eligible:
+                                row = oldest_background
+                                promoted = True
+                            else:
+                                row = min(
+                                    eligible,
+                                    key=lambda item: (
+                                        PRIORITY_BAND_ORDER.get(item.priority_band, 1),
+                                        item.enqueued_at,
+                                        item.id,
+                                    ),
+                                )
+                                promoted = False
+                            binding = bindings.get(row.id)
+                            try:
+                                bundle = self._acquire_lease_locked(
+                                    session,
+                                    actor,
+                                    row.task_id,
+                                    worker_id=worker.id,
+                                    worker_instance_id=instance_id,
+                                    revision_id=row.revision_id,
+                                    ttl_seconds=ttl_seconds,
+                                    idempotency_key=f"{idempotency_key or 'queue'}:{row.id}",
+                                    agent_instance_id=(
+                                        binding["agent_instance_id"]
+                                        if binding is not None
+                                        else (budget or {}).get("agent_instance_id")
+                                    ),
+                                    session_id=(
+                                        binding["session_id"]
+                                        if binding is not None
+                                        else (budget or {}).get("session_id")
+                                    ),
+                                    mandate_id=(
+                                        binding["mandate_id"]
+                                        if binding is not None
+                                        else (budget or {}).get("mandate_id")
+                                    ),
+                                )
+                            except DomainError as exc:
+                                if exc.code in QUEUE_SKIP_CODES:
+                                    eligible.remove(row)
+                                    if row is oldest_background:
+                                        oldest_background = next(
+                                            (
+                                                item
+                                                for item in eligible
+                                                if item.priority_band == "background"
+                                            ),
+                                            None,
+                                        )
+                                        if oldest_background is None:
+                                            promote_background = False
+                                        else:
+                                            promote_background = (
+                                                fairness.consecutive_non_background_dispatches
+                                                >= fairness.max_non_background_streak
+                                                or self._queue_wait_seconds(
+                                                    oldest_background
+                                                )
+                                                >= fairness.background_max_wait_seconds
+                                            )
+                                    continue
+                                raise
+                            row.status = "claimed"
+                            row.claimed_lease_id = bundle["lease"]["lease_id"]
+                            row.claimed_by_worker_id = worker.id
+                            row.version += 1
+                            if row.priority_band == "background":
+                                if promoted:
+                                    row.starvation_promoted = 1
+                                fairness.consecutive_non_background_dispatches = 0
+                                fairness.last_background_dispatched_at = now()
+                            else:
+                                fairness.consecutive_non_background_dispatches += 1
+                            fairness.version += 1
+                            fairness.updated_at = now()
+                            reservation = None
+                            if budget is not None:
+                                if binding is not None:
+                                    reserve_budget = {
+                                        "envelope_id": binding["envelope_id"],
+                                        "mandate_id": binding["mandate_id"],
+                                        "expected_mandate_version": binding[
+                                            "mandate_version"
+                                        ],
+                                        "agent_instance_id": binding[
+                                            "agent_instance_id"
+                                        ],
+                                        "session_id": binding["session_id"],
+                                        "executor_kind": binding["executor_kind"],
+                                        "bound_enforcement_mode": budget.get(
+                                            "bound_enforcement_mode", "native_hard_cap"
+                                        ),
+                                        "bound_tokens": budget.get("bound_tokens", 1),
+                                        "slots": budget.get("slots", 1),
+                                        "calls": budget.get("calls", 1),
+                                        "bound_cost_micros": budget.get(
+                                            "bound_cost_micros", 0
+                                        ),
+                                    }
+                                else:
+                                    reserve_budget = dict(budget)
+                                reservation = self._reserve_budget_locked(
+                                    session,
+                                    actor,
+                                    lease_id=bundle["lease"]["lease_id"],
+                                    attempt_id=bundle["attempt"]["id"],
+                                    **reserve_budget,
+                                )
+                                lease_row = session.get(
+                                    ExecutionLease, bundle["lease"]["lease_id"]
+                                )
+                                if lease_row is not None and reservation is not None:
+                                    lease_row.budget_reservation_id = reservation[
+                                        "reservation"
+                                    ]["id"]
+                                    lease_row.mandate_id = reserve_budget.get(
+                                        "mandate_id"
+                                    )
+                            self._audit(
+                                session,
+                                actor_type=actor.actor_type,
+                                actor_id=actor.actor_id,
+                                action="worker.pool.claim.intent",
+                                object_type="worker_pool_queue",
+                                object_id=row.id,
+                                project_id=project_id,
+                                payload={
+                                    "task_id": row.task_id,
+                                    "lease_id": row.claimed_lease_id,
+                                    "fencing_token": bundle["lease"]["fencing_token"],
+                                    "budget_reservation_id": (
+                                        reservation["reservation"]["id"]
+                                        if reservation
+                                        else None
+                                    ),
+                                },
+                            )
+                            captured.update(
+                                {
+                                    "task_id": row.task_id,
+                                    "lease_id": bundle["lease"]["lease_id"],
+                                    "attempt_id": bundle["attempt"]["id"],
+                                    "revision_id": row.revision_id,
+                                    "epoch": bundle["lease"]["fencing_token"],
+                                    "fencing_token": bundle["lease"]["fencing_token"],
+                                    "entry_id": row.id,
+                                    "reservation_id": (
+                                        reservation["reservation"]["id"]
+                                        if reservation
+                                        else None
+                                    ),
+                                    "budget": dict(budget) if budget else None,
+                                }
+                            )
+                            session.flush()
+                            return {
+                                "claimed": {
+                                    "lease": bundle["lease"],
+                                    "attempt": bundle["attempt"],
+                                    "entry": self._queue_entry(row),
+                                    "budget": reservation,
+                                },
+                                "reason": None,
+                            }
+                        raise DomainError(
+                            "no_eligible_queued_task",
+                            "no eligible queued task",
+                            409,
+                        )
+
+                    scope = (
+                        f"worker.pool.claim.v2:{project_id}:{worker.id}:{instance_id}"
+                    )
+                    result = self._idempotent(
+                        session,
+                        scope,
+                        idempotency_key,
+                        payload,
+                        action,
+                    )
+            if result.get("claimed") is not None and captured:
+                try:
+                    self._invoke_executor_capability(
+                        (captured.get("budget") or {}).get("executor_kind")
+                    )
+                except Exception:
+                    with self.database.core_transaction():
+                        with self.database.session() as session, session.begin():
+                            self._compensate_claim(
+                                session, captured, "executor_capability_failed"
+                            )
+                            self._audit(
+                                session,
+                                actor_type=actor.actor_type,
+                                actor_id=actor.actor_id,
+                                action="worker.pool.claim.executor_failed",
+                                object_type="worker_pool_queue",
+                                object_id=captured["entry_id"],
+                                project_id=project_id,
+                                payload={"reason": "executor_capability_failed"},
+                            )
+                            self._drop_idempotency(
+                                session, scope, idempotency_key
+                            )
+                    raise
+                failure = None
+                with self.database.core_transaction():
+                    with self.database.session() as session, session.begin():
+                        task = session.get(Task, captured["task_id"])
+                        lease = session.get(ExecutionLease, captured["lease_id"])
+                        code, status_code = self._claim_t2_violation(
+                            session, task, lease, captured
+                        )
+                        if code is not None:
+                            self._compensate_claim(session, captured, code)
+                            self._audit(
+                                session,
+                                actor_type=actor.actor_type,
+                                actor_id=actor.actor_id,
+                                action="worker.pool.claim.conservative_held",
+                                object_type="worker_pool_queue",
+                                object_id=captured["entry_id"],
+                                project_id=project_id,
+                                payload={"reason": code},
+                            )
+                            self._drop_idempotency(
+                                session, scope, idempotency_key
+                            )
+                            failure = DomainError(
+                                code, f"claim recheck failed: {code}", status_code
+                            )
+                        else:
+                            self._audit(
+                                session,
+                                actor_type=actor.actor_type,
+                                actor_id=actor.actor_id,
+                                action="worker.pool.claimed",
+                                object_type="worker_pool_queue",
+                                object_id=captured["entry_id"],
+                                project_id=project_id,
+                                payload={
+                                    "task_id": captured["task_id"],
+                                    "lease_id": captured["lease_id"],
+                                    "fencing_token": captured["fencing_token"],
+                                    "budget_reservation_id": captured["reservation_id"],
+                                },
+                            )
+                            self._task_event(
+                                session,
+                                task_id=captured["task_id"],
+                                event_type="worker.pool.claimed",
+                                actor_id=actor.actor_id,
+                                payload={
+                                    "entry_id": captured["entry_id"],
+                                    "lease_id": captured["lease_id"],
+                                },
+                            )
+                            session.flush()
+                if failure is not None:
+                    self._record_rejection(
+                        actor,
+                        "worker.pool.claim",
+                        "worker_instance",
+                        instance_id,
+                        failure.code,
+                    )
+                    raise failure
+            return result
+        except IntegrityError as exc:
+            raise DomainError("lease_conflict", "concurrent composite claim") from exc
+        except OperationalError as exc:
+            if "database is locked" in str(exc).lower():
+                raise DomainError("lease_conflict", "concurrent composite claim") from exc
+            raise
+        except DomainError as exc:
+            self._record_rejection(
+                actor, "worker.pool.claim", "worker_instance", instance_id, exc.code
+            )
+            raise
+
+        finally:
+            self._persist_capability_denials(denied_decisions)
+
+    def register_controlled_merge_v2(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        """两阶段复合受控合并：T1 提交合并意向并释放写锁 → 外部 Git/CI
+        适配器调用（期间不持 SQLite 写事务）→ T2 新事务复核 revision/base/
+        head/Mandate 后原子写 merge_records、tasks 与审计；复核失败进入
+        conservative_held 且不写成功跃迁。"""
+        self._verify_kernel_gate()
+        captured: dict = {}
+        request_payload = {
+            "task_id": task_id,
+            "actor_id": actor.actor_id,
+            "payload": payload,
+        }
+        try:
+            with self.database.core_transaction():
+                with self.database.session() as session, session.begin():
+                    task = self._require(session, Task, task_id, "task")
+                    self._authorize(session, actor, "merge.record.create", task.project_id)
+                    scope = (
+                        f"merge.record.v2:{task.project_id}:{actor.actor_id}:{task_id}"
+                    )
+                    captured["scope"] = scope
+
+                    def action():
+                        if task.lifecycle_status not in {"test_passed", "merge_pending"}:
+                            raise DomainError(
+                                "merge_gate_not_ready",
+                                "task is not in a mergeable state (Merge Gate)",
+                                409,
+                            )
+                        if (
+                            payload.get("expected_revision_no") != task.current_revision_no
+                            or not task.current_revision_id
+                        ):
+                            raise DomainError(
+                                "stale_revision", "revision is not current", 409
+                            )
+                        delivery = session.get(GitDelivery, payload.get("delivery_id"))
+                        if delivery is None or delivery.task_id != task_id:
+                            raise DomainError("not_found", "delivery not found", 404)
+                        if delivery.revision_id != task.current_revision_id:
+                            raise DomainError(
+                                "delivery_mismatch", "delivery revision is not current", 409
+                            )
+                        if payload.get("head_sha") != delivery.head_sha:
+                            raise DomainError(
+                                "head_sha_mismatch", "head_sha does not match delivery", 409
+                            )
+                        if payload.get("expected_base_sha") != delivery.base_sha:
+                            raise DomainError(
+                                "base_sha_mismatch", "base_sha does not match delivery", 409
+                            )
+                        if payload.get("xingbu_verdict") != "passed":
+                            raise DomainError(
+                                "merge_gate_rejected",
+                                "Merge Gate verdict is not passed",
+                                403,
+                            )
+                        ci_summary = payload.get("ci_check_summary")
+                        if not isinstance(ci_summary, str) or not ci_summary.strip():
+                            raise DomainError(
+                                "validation_error", "ci_check_summary is required", 422
+                            )
+                        level = payload.get("merge_level")
+                        if level not in {"M1", "M2", "M3"}:
+                            raise DomainError(
+                                "validation_error", "merge_level is invalid", 422
+                            )
+                        approval_ref = payload.get("m3_approval_ref")
+                        if level == "M3":
+                            if not isinstance(approval_ref, str) or not approval_ref.strip():
+                                raise DomainError(
+                                    "validation_error", "M3 approval_ref is required", 422
+                                )
+                            approval_ref = approval_ref.strip()
+                        else:
+                            approval_ref = None
+                        merge_sha = payload.get("merge_sha")
+                        mandate = self._active_task_mandate(session, task)
+                        captured.update(
+                            {
+                                "task_id": task_id,
+                                "project_id": task.project_id,
+                                "delivery_id": delivery.id,
+                                "revision_id": task.current_revision_id,
+                                "revision_no": task.current_revision_no,
+                                "base_sha": delivery.base_sha,
+                                "head_sha": delivery.head_sha,
+                                "target_branch": payload.get("target_branch")
+                                or delivery.branch_name,
+                                "repo_path": delivery.worktree_ref,
+                                "merge_sha": merge_sha,
+                                "merge_level": level,
+                                "approval_ref": approval_ref,
+                                "ci_summary": ci_summary,
+                                "mandate_id": (
+                                    mandate.id if mandate is not None else None
+                                ),
+                                "mandate_version": (
+                                    mandate.mandate_version
+                                    if mandate is not None
+                                    else None
+                                ),
+                            }
+                        )
+                        self._audit(
+                            session,
+                            actor_type=actor.actor_type,
+                            actor_id=actor.actor_id,
+                            action="merge.record.intent",
+                            object_type="merge_record",
+                            object_id=f"intent:{delivery.id}",
+                            project_id=task.project_id,
+                            payload={
+                                "task_id": task_id,
+                                "delivery_id": delivery.id,
+                                "revision_no": task.current_revision_no,
+                                "base_sha": delivery.base_sha,
+                                "head_sha": delivery.head_sha,
+                                "merge_level": level,
+                                "mandate_id": (
+                                    mandate.id if mandate is not None else None
+                                ),
+                            },
+                        )
+                        session.flush()
+                        return {
+                            "merge_pending": True,
+                            "task_id": task_id,
+                            "delivery_id": delivery.id,
+                            "revision_no": task.current_revision_no,
+                        }
+
+                    result = self._idempotent(
+                        session,
+                        scope,
+                        idempotency_key,
+                        request_payload,
+                        action,
+                    )
+            if not result.get("merge_pending"):
+                return result
+            external_failure = None
+            external_merge_sha = None
+            try:
+                external_merge_sha = self._call_git_ci_merge(captured, payload)
+            except DomainError as exc:
+                external_failure = exc
+            except Exception as exc:
+                external_failure = DomainError(
+                    "merge_gate_rejected",
+                    f"external merge adapter failed: {exc}",
+                    503,
+                )
+            failure = None
+            with self.database.core_transaction():
+                with self.database.session() as session, session.begin():
+                    task = session.get(Task, captured["task_id"])
+                    delivery = session.get(GitDelivery, captured["delivery_id"])
+                    if external_failure is not None:
+                        code, status_code = (
+                            external_failure.code,
+                            external_failure.status_code,
+                        )
+                    else:
+                        code, status_code = self._merge_t2_violation(
+                            session, task, delivery, captured
+                        )
+                    if code is not None:
+                        self._audit(
+                            session,
+                            actor_type=actor.actor_type,
+                            actor_id=actor.actor_id,
+                            action="merge.record.conservative_held",
+                            object_type="merge_record",
+                            object_id=captured["delivery_id"],
+                            project_id=captured["project_id"],
+                            payload={"reason": code},
+                        )
+                        self._drop_idempotency(
+                            session, captured["scope"], idempotency_key
+                        )
+                        failure = external_failure or DomainError(
+                            code,
+                            f"merge recheck failed: {code}",
+                            status_code,
+                        )
+                    else:
+                        record = MergeRecord(
+                            id=new_id("MRG"),
+                            project_id=task.project_id,
+                            task_id=task_id,
+                            revision_id=captured["revision_id"],
+                            revision_no=captured["revision_no"],
+                            delivery_id=delivery.id,
+                            merge_level=captured["merge_level"],
+                            target_branch=captured["target_branch"],
+                            expected_base_sha=captured["base_sha"],
+                            head_sha=captured["head_sha"],
+                            merge_sha=external_merge_sha or payload.get("merge_sha"),
+                            xingbu_review_ref=payload.get("xingbu_review_ref"),
+                            xingbu_verdict="passed",
+                            ci_check_summary=captured["ci_summary"],
+                            m3_approval_ref=captured["approval_ref"],
+                            merged_by=actor.actor_id,
+                            merge_sha256=payload.get("merge_sha256"),
+                            idempotency_key=idempotency_key or "",
+                            created_at=now(),
+                        )
+                        session.add(record)
+                        session.flush()
+                        task.lifecycle_status = "merged"
+                        task.merge_status = "merged"
+                        task.updated_at = now()
+                        task.version += 1
+                        self._audit(
+                            session,
+                            actor_type=actor.actor_type,
+                            actor_id=actor.actor_id,
+                            action="merge.recorded",
+                            object_type="merge_record",
+                            object_id=record.id,
+                            project_id=task.project_id,
+                            payload={
+                                "task_id": task_id,
+                                "delivery_id": delivery.id,
+                                "merge_level": captured["merge_level"],
+                            },
+                        )
+                        self._task_event(
+                            session,
+                            task_id=task_id,
+                            event_type="merge.recorded",
+                            actor_id=actor.actor_id,
+                            payload={"merge_record_id": record.id},
+                        )
+                        session.flush()
+                        result = {
+                            "merge": {
+                                "merge_id": record.id,
+                                "task_id": record.task_id,
+                                "revision_id": record.revision_id,
+                                "delivery_id": record.delivery_id,
+                                "merge_level": record.merge_level,
+                                "merge_sha": record.merge_sha,
+                            },
+                            "task": _task(task),
+                        }
+                        self._update_idempotent_response(
+                            session, captured["scope"], idempotency_key, result
+                        )
+            if failure is not None:
+                self._record_rejection(
+                    actor, "merge.record.create", "task", task_id, failure.code
+                )
+                raise failure
+            return result
+        except IntegrityError as exc:
+            raise DomainError("conflict", "merge record conflicts", 409) from exc
+        except DomainError as exc:
+            self._record_rejection(
+                actor, "merge.record.create", "task", task_id, exc.code
+            )
+            raise
+
     def claim_next(
         self,
         actor: ActorContext,
@@ -3099,6 +5798,7 @@ class LedgerService:
         max_candidates: int | None,
         idempotency_key: str | None,
     ) -> dict:
+        self._verify_kernel_gate()
         payload = {
             "instance_id": instance_id,
             "project_id": project_id,
@@ -3356,6 +6056,22 @@ class LedgerService:
         self._revoke_active_leases(
             session, task_id=task.id, reason="revision_superseded"
         )
+        superseded = session.execute(
+            select(TaskMandate).where(
+                TaskMandate.task_id == task.id,
+                TaskMandate.revision_id == task.current_revision_id,
+                TaskMandate.status == "active",
+            )
+        ).scalars().all()
+        for mandate in superseded:
+            mandate.status = "superseded"
+            mandate.updated_at = now()
+        self._cancel_queued_for_task(
+            session,
+            task,
+            reason="revision_superseded",
+            actor_id=actor.actor_id,
+        )
         new_no = expected_revision_no + 1
         revision = TaskRevision(
             id=new_id("REV"),
@@ -3433,8 +6149,21 @@ class LedgerService:
         difficulty: str,
         acceptance_criteria: list[str],
         constraints: list[str],
+        target_merge_risk: str | None = None,
+        target_release_risk: str | None = None,
+        merge_level: str | None = None,
+        release_level: str | None = None,
         idempotency_key: str | None,
     ) -> dict:
+        merge_risk = target_merge_risk or "M1"
+        release_risk = target_release_risk or "R0"
+        _validate_dmr_fields(
+            difficulty=difficulty,
+            target_merge_risk=merge_risk,
+            target_release_risk=release_risk,
+            merge_level=merge_level,
+            release_level=release_level,
+        )
         payload = {
             "project_id": project_id,
             "title": title,
@@ -3443,6 +6172,8 @@ class LedgerService:
             "difficulty": difficulty,
             "acceptance_criteria": acceptance_criteria,
             "constraints": constraints,
+            "target_merge_risk": merge_risk,
+            "target_release_risk": release_risk,
             "created_by": actor.actor_id,
         }
         with self.database.session() as session, session.begin():
@@ -3457,6 +6188,9 @@ class LedgerService:
                     goal=goal,
                     priority=priority,
                     difficulty=difficulty,
+                    priority_band=LEGACY_TO_PRIORITY_BAND.get(priority, "normal"),
+                    target_merge_risk=merge_risk,
+                    target_release_risk=release_risk,
                     lifecycle_status="draft",
                     execution_status="pending",
                     test_status="pending",
@@ -3647,8 +6381,19 @@ class LedgerService:
         difficulty: str | None,
         acceptance_criteria: list[str] | None,
         constraints: list[str] | None,
+        target_merge_risk: str | None = None,
+        target_release_risk: str | None = None,
+        merge_level: str | None = None,
+        release_level: str | None = None,
         idempotency_key: str | None,
     ) -> dict:
+        _validate_dmr_fields(
+            difficulty=difficulty,
+            target_merge_risk=target_merge_risk,
+            target_release_risk=target_release_risk,
+            merge_level=merge_level,
+            release_level=release_level,
+        )
         payload = {
             "task_id": task_id,
             "expected_revision_no": expected_revision_no,
@@ -3658,6 +6403,8 @@ class LedgerService:
             "difficulty": difficulty,
             "acceptance_criteria": acceptance_criteria,
             "constraints": constraints,
+            "target_merge_risk": target_merge_risk,
+            "target_release_risk": target_release_risk,
             "actor_id": actor.actor_id,
         }
         try:
@@ -3672,7 +6419,7 @@ class LedgerService:
                         raise DomainError(
                             "revision_conflict", "current revision changed before this request"
                         )
-                    return self._new_revision(
+                    result = self._new_revision(
                         session,
                         actor,
                         task,
@@ -3689,6 +6436,17 @@ class LedgerService:
                         constraints=constraints if constraints is not None else current.constraints,
                         idempotency_key=idempotency_key,
                     )
+                    refreshed = self._require(session, Task, task_id, "task")
+                    if target_merge_risk is not None:
+                        refreshed.target_merge_risk = target_merge_risk
+                    if target_release_risk is not None:
+                        refreshed.target_release_risk = target_release_risk
+                    if priority is not None:
+                        refreshed.priority_band = LEGACY_TO_PRIORITY_BAND.get(
+                            priority, refreshed.priority_band
+                        )
+                    session.flush()
+                    return {"revision": result["revision"], "task": _task(refreshed)}
                 return self._idempotent(
                     session, f"task.patch:{task_id}", idempotency_key, payload, action
                 )
@@ -3703,6 +6461,570 @@ class LedgerService:
                 select(TaskEvent).where(TaskEvent.task_id == task_id).order_by(TaskEvent.id)
             ).scalars().all()
             return [_event(row) for row in rows]
+
+    def pause_task(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        expected_version: int,
+        reason: str,
+        idempotency_key: str | None,
+    ) -> dict:
+        """§4.1.1 暂停：同事务撤活跃租约、取消排队，并记录暂停前状态。"""
+        if not isinstance(reason, str) or not reason.strip():
+            raise DomainError("validation_error", "reason is required", 422)
+        payload = {
+            "task_id": task_id,
+            "expected_version": expected_version,
+            "reason": reason.strip(),
+            "actor_id": actor.actor_id,
+        }
+        try:
+            with self.database.session() as session, session.begin():
+                task_probe = self._require(session, Task, task_id, "task")
+                self._authorize(session, actor, "task.pause", task_probe.project_id)
+
+                def action():
+                    task = self._require(session, Task, task_id, "task")
+                    if task.version != expected_version:
+                        raise DomainError(
+                            "version_conflict", "task version changed before this request"
+                        )
+                    if task.cancellation_state != "none":
+                        raise DomainError(
+                            "task_cancelled_or_stopping",
+                            "task is cancelling or cancelled",
+                            409,
+                        )
+                    if task.lifecycle_status not in {"ready", "running", "blocked"}:
+                        raise DomainError(
+                            "invalid_transition",
+                            f"task cannot be paused from {task.lifecycle_status}",
+                            409,
+                        )
+                    previous = task.lifecycle_status
+                    self._revoke_active_leases(
+                        session, task_id=task_id, reason="task_paused"
+                    )
+                    self._cancel_queued_for_task(
+                        session,
+                        task,
+                        reason="task_paused",
+                        actor_id=actor.actor_id,
+                    )
+                    task.paused_from_status = previous
+                    task.pause_reason = reason.strip()
+                    task.lifecycle_status = "paused"
+                    task.version += 1
+                    task.updated_at = now()
+                    self._task_event(
+                        session,
+                        task_id=task_id,
+                        event_type="task.paused",
+                        actor_id=actor.actor_id,
+                        payload={"from": previous, "reason": reason.strip()},
+                    )
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="task.paused",
+                        object_type="task",
+                        object_id=task_id,
+                        project_id=task.project_id,
+                        payload={"from": previous, "reason": reason.strip()},
+                    )
+                    session.flush()
+                    return {"task": _task(task)}
+
+                return self._idempotent(
+                    session, f"task.pause:{task_id}", idempotency_key, payload, action
+                )
+        except DomainError as exc:
+            self._record_rejection(actor, "task.pause", "task", task_id, exc.code)
+            raise
+
+    def resume_task(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        expected_version: int,
+        mandate_id: str,
+        idempotency_key: str | None,
+    ) -> dict:
+        """§4.1.1 恢复：仅 paused -> ready，并同事务重验 Mandate 与预算余量。"""
+        payload = {
+            "task_id": task_id,
+            "expected_version": expected_version,
+            "mandate_id": mandate_id,
+            "actor_id": actor.actor_id,
+        }
+        try:
+            with self.database.session() as session, session.begin():
+                task_probe = self._require(session, Task, task_id, "task")
+                self._authorize(session, actor, "task.resume", task_probe.project_id)
+
+                def action():
+                    task = self._require(session, Task, task_id, "task")
+                    if task.version != expected_version:
+                        raise DomainError(
+                            "version_conflict", "task version changed before this request"
+                        )
+                    if task.lifecycle_status != "paused":
+                        raise DomainError(
+                            "invalid_transition",
+                            f"task cannot be resumed from {task.lifecycle_status}",
+                            409,
+                        )
+                    self._verify_active_mandate(
+                        session,
+                        mandate_id,
+                        project_id=task.project_id,
+                        task=task,
+                        profile_id=self._resume_profile_id(
+                            session, task, mandate_id
+                        ),
+                    )
+                    envelope = session.execute(
+                        select(TaskBudgetEnvelope).where(
+                            TaskBudgetEnvelope.task_id == task.id
+                        )
+                    ).scalar_one_or_none()
+                    if envelope is not None:
+                        calls_used = (
+                            envelope.reserved_calls
+                            + envelope.settled_calls
+                            + envelope.conservative_held_calls
+                        )
+                        tokens_used = (
+                            envelope.reserved_tokens
+                            + envelope.settled_tokens
+                            + envelope.conservative_held_tokens
+                        )
+                        if (
+                            calls_used >= envelope.max_calls
+                            or tokens_used >= envelope.max_total_tokens
+                        ):
+                            raise DomainError(
+                                "budget_exceeded",
+                                "task budget has no remaining capacity",
+                                409,
+                            )
+                    task.lifecycle_status = "ready"
+                    task.execution_status = "pending"
+                    task.paused_from_status = None
+                    task.pause_reason = None
+                    task.version += 1
+                    task.updated_at = now()
+                    self._task_event(
+                        session,
+                        task_id=task_id,
+                        event_type="task.resumed",
+                        actor_id=actor.actor_id,
+                        payload={"mandate_id": mandate_id},
+                    )
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="task.resumed",
+                        object_type="task",
+                        object_id=task_id,
+                        project_id=task.project_id,
+                        payload={"mandate_id": mandate_id},
+                    )
+                    session.flush()
+                    return {"task": _task(task)}
+
+                return self._idempotent(
+                    session, f"task.resume:{task_id}", idempotency_key, payload, action
+                )
+        except DomainError as exc:
+            self._record_rejection(actor, "task.resume", "task", task_id, exc.code)
+            raise
+
+    def _resume_profile_id(
+        self, session: Session, task: Task, mandate_id: str
+    ) -> str:
+        mandate = session.get(TaskMandate, mandate_id)
+        if mandate is not None and mandate.target_profile_id:
+            return mandate.target_profile_id
+        profile = session.execute(
+            select(AgentProfile)
+            .where(AgentProfile.project_id == task.project_id)
+            .order_by(AgentProfile.created_at, AgentProfile.id)
+        ).scalars().first()
+        return profile.id if profile is not None else ""
+
+    def request_task_cancel(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        expected_version: int,
+        reason: str,
+        idempotency_key: str | None,
+    ) -> dict:
+        """§4.1.1(2) 取消三态：无外部进程直接终结；否则进入 cancelling。"""
+        if not isinstance(reason, str) or not reason.strip():
+            raise DomainError("validation_error", "reason is required", 422)
+        payload = {
+            "task_id": task_id,
+            "expected_version": expected_version,
+            "reason": reason.strip(),
+            "actor_id": actor.actor_id,
+        }
+        try:
+            with self.database.session() as session, session.begin():
+                task_probe = self._require(session, Task, task_id, "task")
+                self._authorize(session, actor, "task.cancel", task_probe.project_id)
+
+                def action():
+                    task = self._require(session, Task, task_id, "task")
+                    if task.version != expected_version:
+                        raise DomainError(
+                            "version_conflict", "task version changed before this request"
+                        )
+                    if (
+                        task.cancellation_state
+                        in {"cancel_requested", "stopping", "terminated"}
+                        or task.lifecycle_status in {"cancelling", "cancelled"}
+                    ):
+                        return {"task": _task(task)}
+                    active = session.execute(
+                        select(ExecutionLease.lease_id).where(
+                            ExecutionLease.task_id == task_id,
+                            ExecutionLease.status == "active",
+                        )
+                    ).first()
+                    dispatch_open = session.execute(
+                        select(BudgetReservation.id).where(
+                            BudgetReservation.task_id == task_id,
+                            BudgetReservation.status == "reserved",
+                            BudgetReservation.dispatch_committed == 1,
+                        )
+                    ).first()
+                    timestamp = now()
+                    self._revoke_active_leases(
+                        session, task_id=task_id, reason="task_cancel_requested"
+                    )
+                    self._cancel_queued_for_task(
+                        session,
+                        task,
+                        reason="task_cancel_requested",
+                        actor_id=actor.actor_id,
+                    )
+                    if active is None and dispatch_open is None:
+                        task.cancellation_state = "terminated"
+                        task.lifecycle_status = "cancelled"
+                        task.execution_status = "cancelled"
+                        task.cancel_terminated_at = timestamp
+                    else:
+                        if task.cancellation_state == "none":
+                            task.cancellation_state = "cancel_requested"
+                        task.lifecycle_status = "cancelling"
+                        task.cancel_requested_at = task.cancel_requested_at or timestamp
+                    task.version += 1
+                    task.updated_at = timestamp
+                    self._task_event(
+                        session,
+                        task_id=task_id,
+                        event_type="task.cancel_requested",
+                        actor_id=actor.actor_id,
+                        payload={
+                            "state": task.cancellation_state,
+                            "reason": reason.strip(),
+                            "active_lease": active is not None,
+                            "dispatch_committed": dispatch_open is not None,
+                        },
+                    )
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="task.cancel_requested",
+                        object_type="task",
+                        object_id=task_id,
+                        project_id=task.project_id,
+                        payload={
+                            "state": task.cancellation_state,
+                            "reason": reason.strip(),
+                        },
+                    )
+                    session.flush()
+                    return {"task": _task(task)}
+
+                return self._idempotent(
+                    session,
+                    f"task.cancel:{task_id}",
+                    idempotency_key,
+                    payload,
+                    action,
+                )
+        except DomainError as exc:
+            self._record_rejection(actor, "task.cancel", "task", task_id, exc.code)
+            raise
+
+    def confirm_task_cancel_terminated(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        expected_version: int,
+        terminated_pids: list[int],
+        residual_pids: list[int],
+        irreversible_side_effects: list[dict] | None = None,
+        idempotency_key: str | None,
+    ) -> dict:
+        """§4.1.1(2) 终止核验：残留 PID 非空严禁谎报 terminated。"""
+        if residual_pids:
+            raise DomainError(
+                "cancel_termination_unverified",
+                "residual processes are still alive",
+                422,
+            )
+        payload = {
+            "task_id": task_id,
+            "expected_version": expected_version,
+            "terminated_pids": terminated_pids,
+            "residual_pids": residual_pids,
+            "irreversible_side_effects": irreversible_side_effects,
+            "actor_id": actor.actor_id,
+        }
+        try:
+            with self.database.session() as session, session.begin():
+                task_probe = self._require(session, Task, task_id, "task")
+                self._authorize(session, actor, "task.cancel", task_probe.project_id)
+
+                def action():
+                    task = self._require(session, Task, task_id, "task")
+                    if task.version != expected_version:
+                        raise DomainError(
+                            "version_conflict", "task version changed before this request"
+                        )
+                    if task.cancellation_state == "terminated":
+                        return {"task": _task(task)}
+                    if task.cancellation_state not in {"cancel_requested", "stopping"}:
+                        raise DomainError(
+                            "invalid_transition",
+                            "task is not pending cancellation",
+                            409,
+                        )
+                    reservations = session.execute(
+                        select(BudgetReservation).where(
+                            BudgetReservation.task_id == task_id,
+                            BudgetReservation.status == "reserved",
+                            BudgetReservation.dispatch_committed == 1,
+                        )
+                    ).scalars().all()
+                    for reservation in reservations:
+                        self._hold_reservation_conservative(
+                            session, reservation, reason="cancel_terminated"
+                        )
+                    timestamp = now()
+                    task.cancel_side_effects_json = json.dumps(
+                        irreversible_side_effects or [], ensure_ascii=False
+                    )
+                    task.cancel_terminated_at = timestamp
+                    task.cancellation_state = "terminated"
+                    task.lifecycle_status = "cancelled"
+                    task.execution_status = "cancelled"
+                    task.version += 1
+                    task.updated_at = timestamp
+                    self._task_event(
+                        session,
+                        task_id=task_id,
+                        event_type="task.cancel_terminated",
+                        actor_id=actor.actor_id,
+                        payload={
+                            "terminated_pids": terminated_pids,
+                            "irreversible_side_effects": irreversible_side_effects
+                            or [],
+                        },
+                    )
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="task.cancel_terminated",
+                        object_type="task",
+                        object_id=task_id,
+                        project_id=task.project_id,
+                        payload={"terminated_pids": terminated_pids},
+                    )
+                    session.flush()
+                    return {"task": _task(task)}
+
+                return self._idempotent(
+                    session,
+                    f"task.cancel.confirm:{task_id}",
+                    idempotency_key,
+                    payload,
+                    action,
+                )
+        except DomainError as exc:
+            self._record_rejection(
+                actor, "task.cancel.confirm", "task", task_id, exc.code
+            )
+            raise
+
+    def transition_agent_instance(
+        self,
+        actor: ActorContext,
+        agent_instance_id: str,
+        *,
+        target_status: str,
+        expected_version: int,
+        reason: str = "",
+        mandate_id: str | None = None,
+        idempotency_key: str | None,
+    ) -> dict:
+        """§4.2.1 Agent Instance 九态确定性状态机。"""
+        payload = {
+            "agent_instance_id": agent_instance_id,
+            "target_status": target_status,
+            "expected_version": expected_version,
+            "reason": reason,
+            "mandate_id": mandate_id,
+            "actor_id": actor.actor_id,
+        }
+        try:
+            with self.database.session() as session, session.begin():
+                inst_probe = self._require_agent_instance(session, agent_instance_id)
+                self._authorize(
+                    session, actor, "agent.instance.transition", inst_probe.project_id
+                )
+
+                def action():
+                    inst = self._require_agent_instance(session, agent_instance_id)
+                    if inst.version != expected_version:
+                        raise DomainError(
+                            "version_conflict",
+                            "agent instance version changed before this request",
+                        )
+                    allowed = AGENT_INSTANCE_TRANSITIONS.get(
+                        inst.lifecycle_status, frozenset()
+                    )
+                    if target_status not in allowed:
+                        raise DomainError(
+                            "invalid_agent_lifecycle_transition",
+                            f"transition {inst.lifecycle_status} -> {target_status} is not allowed",
+                            409,
+                        )
+                    if target_status == "resuming" or (
+                        inst.lifecycle_status == "resuming"
+                        and target_status in {"running", "idle"}
+                    ):
+                        worker = self._require(
+                            session, Worker, inst.node_id, "worker"
+                        )
+                        daemon = self._require(
+                            session,
+                            WorkerInstance,
+                            inst.daemon_instance_id,
+                            "worker instance",
+                        )
+                        if daemon.status != "online" or worker.status != "online":
+                            raise DomainError(
+                                "worker_offline", "node or daemon is not online", 409
+                            )
+                        self._assert_not_superseded(session, daemon)
+                        effective_mandate = mandate_id or inst.bound_mandate_id
+                        bound_task = (
+                            session.get(Task, inst.bound_task_id)
+                            if inst.bound_task_id is not None
+                            else None
+                        )
+                        self._verify_active_mandate(
+                            session,
+                            effective_mandate,
+                            project_id=inst.project_id,
+                            task=bound_task,
+                            profile_id=inst.profile_id,
+                        )
+                        if bound_task is not None:
+                            envelope = session.execute(
+                                select(TaskBudgetEnvelope).where(
+                                    TaskBudgetEnvelope.task_id == bound_task.id
+                                )
+                            ).scalar_one_or_none()
+                            if envelope is not None and (
+                                envelope.reserved_tokens
+                                + envelope.settled_tokens
+                                + envelope.conservative_held_tokens
+                                >= envelope.max_total_tokens
+                            ):
+                                raise DomainError(
+                                    "budget_exceeded",
+                                    "task budget has no remaining capacity",
+                                    409,
+                                )
+                    timestamp = now()
+                    if target_status == "failed":
+                        active_leases = session.execute(
+                            select(ExecutionLease).where(
+                                ExecutionLease.agent_instance_id == inst.id,
+                                ExecutionLease.status == "active",
+                            )
+                        ).scalars().all()
+                        for lease in active_leases:
+                            self._reclaim_lease(
+                                session, lease, reason="agent_instance_failed"
+                            )
+                    inst.lifecycle_status = target_status
+                    if reason:
+                        inst.stop_reason = reason
+                    if target_status in {"failed", "stopped", "recycled"}:
+                        inst.ended_at = timestamp
+                    if target_status == "recycled":
+                        inst.current_session_id = None
+                    inst.updated_at = timestamp
+                    inst.version += 1
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action=f"agent.instance.{target_status}",
+                        object_type="agent_instance",
+                        object_id=inst.id,
+                        project_id=inst.project_id,
+                        payload={"reason": reason},
+                    )
+                    session.flush()
+                    return {"agent_instance": _agent_instance(inst)}
+
+                return self._idempotent(
+                    session,
+                    f"agent.instance.transition:{agent_instance_id}",
+                    idempotency_key,
+                    payload,
+                    action,
+                )
+        except DomainError as exc:
+            self._record_rejection(
+                actor,
+                "agent.instance.transition",
+                "agent_instance",
+                agent_instance_id,
+                exc.code,
+            )
+            raise
+
+    def list_agent_sessions(
+        self, actor: ActorContext, agent_instance_id: str
+    ) -> list[dict]:
+        """§4.2.2 失败轮转证据保留：返回完整只读历史会话。"""
+        with self.database.session() as session:
+            inst = self._require_agent_instance(session, agent_instance_id)
+            self._authorize(session, actor, "agent.session.read", inst.project_id)
+            rows = session.execute(
+                select(AgentSession)
+                .where(AgentSession.agent_instance_id == inst.id)
+                .order_by(AgentSession.seq_no, AgentSession.id)
+            ).scalars().all()
+            return [_agent_session(row) for row in rows]
 
     def transition_task(
         self,
@@ -3777,6 +7099,7 @@ class LedgerService:
                 execution_rule = EXECUTION_TRANSITIONS.get(transition)
                 execution_lease = None
                 if execution_rule is not None:
+                    self._task_writeback_gate(task)
                     execution_lease = session.execute(
                         select(ExecutionLease).where(
                             ExecutionLease.task_id == task_id,
@@ -3810,6 +7133,23 @@ class LedgerService:
                     if execution_instance.status != "online":
                         raise DomainError("worker_offline", "lease instance is not online")
                     self._assert_not_superseded(session, execution_instance)
+                    if execution_lease.agent_instance_id is not None:
+                        exec_agent_inst = self._require(
+                            session,
+                            AgentInstance,
+                            execution_lease.agent_instance_id,
+                            "agent instance",
+                        )
+                        if exec_agent_inst.lifecycle_status in AGENT_INSTANCE_TERMINAL_STATUSES:
+                            raise DomainError(
+                                "agent_instance_not_active",
+                                "agent instance is not active",
+                                409,
+                            )
+                    if isinstance(payload, dict) and payload.get("session_id") is not None:
+                        self._validate_writeback_session(
+                            session, execution_lease, payload.get("session_id")
+                        )
                     expected_attempt, target_attempt = execution_rule
                     if execution_lease.attempt_id is None:
                         raise DomainError("invalid_lease", "lease has no attempt")
@@ -3972,6 +7312,7 @@ class LedgerService:
         lease_id: str | None,
         lease_epoch: int | None,
         idempotency_key: str | None,
+        session_id: str | None = None,
     ) -> dict:
         self._sweep_committed()
         try:
@@ -3984,6 +7325,7 @@ class LedgerService:
                 lease_id=lease_id,
                 lease_epoch=lease_epoch,
                 idempotency_key=idempotency_key,
+                session_id=session_id,
             )
         except DomainError as exc:
             self._record_rejection(actor, "attempt.transition", "attempt", attempt_id, exc.code)
@@ -4000,6 +7342,7 @@ class LedgerService:
         lease_id: str | None,
         lease_epoch: int | None,
         idempotency_key: str | None,
+        session_id: str | None = None,
     ) -> dict:
         rule = ATTEMPT_TRANSITIONS.get(status)
         if rule is None or expected_status not in rule[0]:
@@ -4014,12 +7357,23 @@ class LedgerService:
             "evidence": evidence,
             "actor_id": actor.actor_id,
         }
+        if session_id is not None:
+            payload["session_id"] = session_id
         with self.database.session() as session, session.begin():
             attempt_probe = self._require(session, ExecutionAttempt, attempt_id, "attempt")
             task_probe = self._require(session, Task, attempt_probe.task_id, "task")
             self._authorize(session, actor, "attempt.transition", task_probe.project_id)
+            self._task_writeback_gate(task_probe)
+            if attempt_probe.revision_id != task_probe.current_revision_id:
+                raise DomainError(
+                    "revision_mismatch", "attempt revision is not current", 409
+                )
             if not lease_id or lease_epoch is None:
                 raise DomainError("lease_required", "lease id and epoch are required")
+            if int(lease_epoch) < self._max_fencing_token(session, task_probe.id):
+                raise DomainError(
+                    "stale_fencing_token", "fencing token is stale", 409
+                )
             self._active_lease(session, lease_id, lease_epoch)
             lease_probe = self._require(session, ExecutionLease, lease_id, "lease")
             worker_probe = self._require(session, Worker, lease_probe.worker_id, "worker")
@@ -4030,6 +7384,18 @@ class LedgerService:
             if instance_probe.status != "online":
                 raise DomainError("worker_offline", "lease instance is not online")
             self._assert_not_superseded(session, instance_probe)
+            if lease_probe.agent_instance_id is not None:
+                agent_inst_probe = self._require(
+                    session, AgentInstance, lease_probe.agent_instance_id, "agent instance"
+                )
+                if agent_inst_probe.lifecycle_status in AGENT_INSTANCE_TERMINAL_STATUSES:
+                    raise DomainError(
+                        "agent_instance_not_active",
+                        "agent instance is not active",
+                        409,
+                    )
+            if session_id is not None:
+                self._validate_writeback_session(session, lease_probe, session_id)
             if lease_probe.attempt_id != attempt_id:
                 raise DomainError("invalid_lease", "lease does not belong to this attempt")
             if lease_probe.revision_id != attempt_probe.revision_id:
@@ -4040,6 +7406,11 @@ class LedgerService:
             def action():
                 attempt = self._require(session, ExecutionAttempt, attempt_id, "attempt")
                 task = self._require(session, Task, attempt.task_id, "task")
+                self._task_writeback_gate(task)
+                if attempt.revision_id != task.current_revision_id:
+                    raise DomainError(
+                        "revision_mismatch", "attempt revision is not current", 409
+                    )
                 lease = self._require(session, ExecutionLease, lease_id, "lease")
                 if attempt.status != expected_status:
                     raise DomainError(
@@ -4168,6 +7539,82 @@ class LedgerService:
 
         return xingbu.get_review(self, actor, review_id)
 
+    def _matched_module_tier(self, path: str, prefixes: list[str]) -> str | None:
+        best: str | None = None
+        for prefix in prefixes or []:
+            normalized = str(prefix).rstrip("/")
+            if path == normalized or path.startswith(normalized + "/"):
+                return path
+        return best
+
+    def _effective_merge_risk(self, session: Session, task: Task, delivery) -> str:
+        effective = task.target_merge_risk
+        if delivery is None:
+            return effective
+        changed_files = list(delivery.changed_files or [])
+        rules = session.execute(
+            select(ProjectModuleRule).where(
+                ProjectModuleRule.project_id == task.project_id
+            )
+        ).scalars().all()
+        for rule in rules:
+            if not any(
+                self._matched_module_tier(path, list(rule.path_prefixes or []))
+                for path in changed_files
+            ):
+                continue
+            if DMR_MERGE_ORDER[rule.min_merge_tier] > DMR_MERGE_ORDER[effective]:
+                effective = rule.min_merge_tier
+        return effective
+
+    def evaluate_orthogonal_dmr(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        delivery_id: str | None = None,
+        target_env: str | None = None,
+        mandate_id: str | None = None,
+    ) -> dict:
+        with self.database.session() as session:
+            task = self._require(session, Task, task_id, "task")
+            self._authorize(session, actor, "dmr.evaluate", task.project_id)
+            if task.difficulty not in DMR_DIFFICULTIES:
+                raise DomainError(
+                    "dmr_dimension_conflation_rejected",
+                    "difficulty is not an orthogonal D value",
+                    422,
+                )
+            delivery = None
+            if delivery_id is not None:
+                delivery = session.get(GitDelivery, delivery_id)
+                if delivery is None or delivery.task_id != task.id:
+                    raise DomainError("not_found", "delivery not found", 404)
+            effective_merge = self._effective_merge_risk(session, task, delivery)
+            effective_release = (
+                "R3" if target_env == "production" else task.target_release_risk
+            )
+            mandate_allowed = True
+            if mandate_id is not None:
+                mandate = session.get(TaskMandate, mandate_id)
+                if mandate is None:
+                    raise DomainError("not_found", "mandate not found", 404)
+                release_order = {"R0": 0, "R1": 1, "R2": 2, "R3": 3}
+                mandate_allowed = (
+                    DMR_MERGE_ORDER[effective_merge]
+                    <= DMR_MERGE_ORDER[mandate.max_merge_risk]
+                    and release_order[effective_release]
+                    <= release_order[mandate.max_release_risk]
+                )
+            return {
+                "difficulty": task.difficulty,
+                "effective_merge_risk": effective_merge,
+                "effective_release_risk": effective_release,
+                "m3_approval_required": effective_merge == "M3",
+                "r3_approval_required": effective_release == "R3",
+                "mandate_allowed": mandate_allowed,
+            }
+
     def check_merge_gate(
         self,
         actor: ActorContext,
@@ -4179,7 +7626,7 @@ class LedgerService:
     ) -> dict:
         from . import xingbu
 
-        return xingbu.check_merge_gate(
+        result = xingbu.check_merge_gate(
             self,
             actor,
             task_id,
@@ -4187,6 +7634,33 @@ class LedgerService:
             base_sha=base_sha,
             head_sha=head_sha,
         )
+        with self.database.session() as session:
+            task = self._require(session, Task, task_id, "task")
+            delivery = session.execute(
+                select(GitDelivery).where(
+                    GitDelivery.task_id == task_id,
+                    GitDelivery.head_sha == head_sha,
+                )
+            ).scalars().first()
+            if (
+                delivery is not None
+                and self._effective_merge_risk(session, task, delivery) == "M3"
+                and m3_approval_reasons(
+                    session, delivery, task.current_revision_no
+                )
+            ):
+                codes = {item["code"] for item in result["reasons"]}
+                if "m3_approval_required" not in codes:
+                    result["reasons"].append(
+                        {
+                            "code": "m3_approval_required",
+                            "message": "M3 approval is required",
+                        }
+                    )
+                    result["allowed"] = False
+                    result["decision"] = "denied"
+                    result["code"] = "merge_gate_denied"
+        return result
 
     def create_channel(
         self, actor: ActorContext, project_id: str, *, payload: dict, idempotency_key: str | None
@@ -4290,6 +7764,33 @@ class LedgerService:
     def create_delivery(
         self, actor: ActorContext, task_id: str, *, payload: dict, idempotency_key: str | None
     ) -> dict:
+        with self.database.session() as session:
+            task = self._require(session, Task, task_id, "task")
+            self._task_writeback_gate(task)
+            attempt = session.get(ExecutionAttempt, payload.get("attempt_id"))
+            if attempt is not None and attempt.task_id == task_id:
+                revision = session.get(TaskRevision, task.current_revision_id)
+                handed_off = session.execute(
+                    select(LeaseHandoff.id).where(
+                        LeaseHandoff.from_attempt_id == attempt.id
+                    )
+                ).scalars().first()
+                preflight_safe = (
+                    handed_off is None
+                    and revision is not None
+                    and payload.get("revision_id") == task.current_revision_id
+                    and payload.get("revision_no") == task.current_revision_no
+                    and attempt.revision_id == revision.id
+                    and attempt.status == "succeeded"
+                )
+                if preflight_safe:
+                    requested = payload.get("fencing_token")
+                    if requested is not None and int(requested) < self._max_fencing_token(
+                        session, task_id
+                    ):
+                        raise DomainError(
+                            "stale_fencing_token", "fencing token is stale", 409
+                        )
         from . import cabinet
 
         return cabinet.create_delivery(
@@ -4311,6 +7812,23 @@ class LedgerService:
     def create_merge(
         self, actor: ActorContext, task_id: str, *, payload: dict, idempotency_key: str | None
     ) -> dict:
+        mandate_id = payload.get("mandate_id")
+        if mandate_id is not None:
+            with self.database.session() as session:
+                task = self._require(session, Task, task_id, "task")
+                mandate = session.get(TaskMandate, mandate_id)
+                if mandate is None or mandate.task_id != task_id:
+                    raise DomainError("not_found", "mandate not found", 404)
+                delivery = session.get(GitDelivery, payload.get("delivery_id"))
+                effective_merge = self._effective_merge_risk(session, task, delivery)
+                if DMR_MERGE_ORDER[effective_merge] > DMR_MERGE_ORDER[
+                    mandate.max_merge_risk
+                ]:
+                    raise DomainError(
+                        "mandate_risk_ceiling_exceeded",
+                        "effective merge risk exceeds the mandate ceiling",
+                        403,
+                    )
         from . import cabinet
 
         return cabinet.create_merge(
@@ -5245,6 +8763,15 @@ class LedgerService:
         payload: dict,
         idempotency_key: str | None,
     ) -> dict:
+        if (
+            payload.get("target_env") == "production"
+            and payload.get("release_level") != "R3"
+        ):
+            raise DomainError(
+                "r3_approval_required",
+                "production deployment requires an R3 owner approval",
+                403,
+            )
         from . import release
 
         return release.deploy(
@@ -5846,6 +9373,4264 @@ class LedgerService:
             limit=limit,
             offset=offset,
         )
+
+    def _require_agent_instance(
+        self, session: Session, agent_instance_id: str
+    ) -> AgentInstance:
+        if not isinstance(agent_instance_id, str) or not agent_instance_id.strip():
+            raise DomainError(
+                "invalid_daemon_binding", "agent_instance_id is invalid", 422
+            )
+        row = session.get(AgentInstance, agent_instance_id)
+        if row is not None:
+            return row
+        is_daemon_or_boot = (
+            agent_instance_id.startswith("INS-")
+            or session.get(WorkerInstance, agent_instance_id) is not None
+            or session.execute(
+                select(WorkerInstance.instance_id)
+                .where(WorkerInstance.boot_id == agent_instance_id)
+                .limit(1)
+            ).first()
+            is not None
+        )
+        if is_daemon_or_boot or not agent_instance_id.startswith("AIN-"):
+            raise DomainError(
+                "invalid_daemon_binding",
+                "boot_id or worker_instance_id cannot be used as agent_instance_id",
+                422,
+            )
+        raise DomainError(
+            "not_found", f"agent instance not found: {agent_instance_id}", 404
+        )
+
+    def _validate_writeback_session(
+        self, session: Session, lease: ExecutionLease, session_id: str
+    ) -> AgentSession:
+        if not isinstance(session_id, str) or not session_id.strip():
+            raise DomainError("invalid_daemon_binding", "session_id is invalid", 422)
+        sess = session.get(AgentSession, session_id)
+        if sess is None:
+            if not session_id.startswith("SES-"):
+                raise DomainError(
+                    "invalid_daemon_binding", "session_id format is invalid", 422
+                )
+            raise DomainError("not_found", f"agent session not found: {session_id}", 404)
+        if (
+            lease.agent_instance_id is not None
+            and sess.agent_instance_id != lease.agent_instance_id
+        ):
+            raise DomainError(
+                "invalid_daemon_binding",
+                "session_id does not belong to lease agent_instance_id",
+                422,
+            )
+        if sess.status != "active" or (
+            lease.session_id is not None and sess.id != lease.session_id
+        ):
+            raise DomainError(
+                "stale_session", "session is rotated or no longer active", 409
+            )
+        return sess
+
+    def _verify_active_mandate(
+        self,
+        session: Session,
+        mandate_id: str | None,
+        *,
+        project_id: str,
+        task: Task | None,
+        profile_id: str,
+        executor_kind: str | None = None,
+    ) -> TaskMandate:
+        if not mandate_id:
+            raise DomainError(
+                "mandate_required",
+                "active Task Mandate is required when a task is bound",
+                403,
+            )
+        mandate = self._require(session, TaskMandate, mandate_id, "task mandate")
+        if mandate.project_id != project_id:
+            raise DomainError(
+                "cross_project_mandate_denied",
+                "mandate project does not match target project",
+                403,
+            )
+        if mandate.status == "revoked":
+            raise DomainError("mandate_revoked", "task mandate has been revoked", 403)
+        if mandate.status == "expired":
+            raise DomainError("mandate_expired", "task mandate has expired", 403)
+        if mandate.expires_at:
+            exp = self._parse_time(mandate.expires_at)
+            if exp is not None and datetime.now(timezone.utc) >= exp:
+                raise DomainError("mandate_expired", "task mandate has expired", 403)
+        if mandate.status == "superseded":
+            raise DomainError(
+                "mandate_superseded", "task mandate has been superseded", 409
+            )
+        if mandate.status != "active":
+            raise DomainError("mandate_revoked", "task mandate is not active", 403)
+        if task is not None:
+            if mandate.task_id != task.id:
+                raise DomainError(
+                    "mandate_scope_exceeded",
+                    "mandate does not belong to target task",
+                    403,
+                )
+            if mandate.revision_id != task.current_revision_id:
+                raise DomainError(
+                    "mandate_superseded",
+                    "mandate revision does not match current task revision",
+                    409,
+                )
+        if (
+            mandate.target_profile_id is not None
+            and mandate.target_profile_id != profile_id
+        ):
+            raise DomainError(
+                "mandate_scope_exceeded",
+                "mandate target_profile_id does not match profile",
+                403,
+            )
+        if (
+            executor_kind is not None
+            and mandate.allowed_executors
+            and executor_kind not in mandate.allowed_executors
+        ):
+            raise DomainError(
+                "mandate_scope_exceeded",
+                "executor_kind is not permitted by mandate",
+                403,
+            )
+        return mandate
+
+    def _occupied_node_slots(self, session: Session, node_id: str) -> int:
+        legacy_leases = session.execute(
+            select(func.count())
+            .select_from(ExecutionLease)
+            .where(
+                ExecutionLease.worker_id == node_id,
+                ExecutionLease.status == "active",
+                ExecutionLease.agent_instance_id.is_(None),
+            )
+        ).scalar_one()
+        active_inst_ids = set(
+            session.execute(
+                select(AgentInstance.id).where(
+                    AgentInstance.node_id == node_id,
+                    AgentInstance.lifecycle_status.in_(AGENT_INSTANCE_SLOT_STATUSES),
+                )
+            ).scalars().all()
+        )
+        leased_inst_ids = set(
+            session.execute(
+                select(ExecutionLease.agent_instance_id).where(
+                    ExecutionLease.worker_id == node_id,
+                    ExecutionLease.status == "active",
+                    ExecutionLease.agent_instance_id.isnot(None),
+                )
+            ).scalars().all()
+        )
+        return int(legacy_leases) + len(active_inst_ids | leased_inst_ids)
+
+    @staticmethod
+    def _validate_str_list(values, field: str) -> list[str]:
+        if not isinstance(values, list) or any(
+            not isinstance(item, str) or not item.strip() for item in values
+        ):
+            raise DomainError("validation_error", f"{field} must be a list of strings", 422)
+        return [item.strip() for item in values]
+
+    def create_agent_profile(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        profile_key: str,
+        display_name: str,
+        role_kind: str,
+        allowed_actions: list[str],
+        allowed_tools: list[str],
+        allowed_executors: list[str],
+        allowed_path_prefixes: list[str],
+        max_concurrent_instances: int = 1,
+        agent_identity_id: str | None = None,
+        roster_id: str | None = None,
+        idempotency_key: str | None,
+    ) -> dict:
+        if not isinstance(profile_key, str) or not 2 <= len(profile_key.strip()) <= 64:
+            raise DomainError("validation_error", "profile_key must be 2-64 chars", 422)
+        if not isinstance(display_name, str) or not 1 <= len(display_name.strip()) <= 100:
+            raise DomainError("validation_error", "display_name must be 1-100 chars", 422)
+        if role_kind not in AGENT_PROFILE_ROLE_KINDS:
+            raise DomainError("validation_error", "role_kind is invalid", 422)
+        if (
+            isinstance(max_concurrent_instances, bool)
+            or not isinstance(max_concurrent_instances, int)
+            or max_concurrent_instances < 1
+        ):
+            raise DomainError(
+                "validation_error", "max_concurrent_instances must be >= 1", 422
+            )
+        norm_key = profile_key.strip()
+        norm_name = display_name.strip()
+        norm_actions = self._validate_str_list(allowed_actions, "allowed_actions")
+        norm_tools = self._validate_str_list(allowed_tools, "allowed_tools")
+        norm_executors = self._validate_str_list(allowed_executors, "allowed_executors")
+        if not isinstance(allowed_path_prefixes, list):
+            raise DomainError(
+                "validation_error", "allowed_path_prefixes must be a list", 422
+            )
+        norm_prefixes = [_validate_module_path(item) for item in allowed_path_prefixes]
+        payload = {
+            "project_id": project_id,
+            "profile_key": norm_key,
+            "display_name": norm_name,
+            "role_kind": role_kind,
+            "allowed_actions": norm_actions,
+            "allowed_tools": norm_tools,
+            "allowed_executors": norm_executors,
+            "allowed_path_prefixes": norm_prefixes,
+            "max_concurrent_instances": max_concurrent_instances,
+            "agent_identity_id": agent_identity_id,
+            "roster_id": roster_id,
+            "actor_id": actor.actor_id,
+        }
+        with self.database.session() as session, session.begin():
+            self._authorize(session, actor, "agent.profile.create", project_id)
+            self._require(session, Project, project_id, "project")
+
+            def action():
+                if agent_identity_id is not None:
+                    self._require(
+                        session, AgentIdentity, agent_identity_id, "agent identity"
+                    )
+                if roster_id is not None:
+                    roster = self._require(
+                        session, OrgAgentRoster, roster_id, "org roster"
+                    )
+                    if roster.project_id != project_id:
+                        raise DomainError(
+                            "validation_error",
+                            "roster_id does not belong to project",
+                            422,
+                        )
+                duplicate = session.execute(
+                    select(AgentProfile).where(
+                        AgentProfile.project_id == project_id,
+                        AgentProfile.profile_key == norm_key,
+                    )
+                ).scalar_one_or_none()
+                if duplicate is not None:
+                    raise DomainError(
+                        "conflict", "profile_key already exists in project", 409
+                    )
+                ts = now()
+                row = AgentProfile(
+                    id=new_id("PRF"),
+                    project_id=project_id,
+                    profile_key=norm_key,
+                    display_name=norm_name,
+                    role_kind=role_kind,
+                    agent_identity_id=agent_identity_id,
+                    roster_id=roster_id,
+                    allowed_actions=norm_actions,
+                    allowed_tools=norm_tools,
+                    allowed_executors=norm_executors,
+                    allowed_path_prefixes=norm_prefixes,
+                    max_concurrent_instances=max_concurrent_instances,
+                    status="active",
+                    created_by=actor.actor_id,
+                    created_at=ts,
+                    updated_at=ts,
+                    version=1,
+                )
+                session.add(row)
+                session.flush()
+                self._audit(
+                    session,
+                    actor_type=actor.actor_type,
+                    actor_id=actor.actor_id,
+                    action="agent.profile.created",
+                    object_type="agent_profile",
+                    object_id=row.id,
+                    project_id=project_id,
+                    payload={"profile_key": norm_key, "role_kind": role_kind},
+                )
+                return {"profile": _agent_profile(row)}
+
+            return self._idempotent(
+                session,
+                f"agent.profile.create:{project_id}",
+                idempotency_key,
+                payload,
+                action,
+            )
+
+    def spawn_agent_instance(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        profile_id: str,
+        node_id: str,
+        daemon_instance_id: str,
+        parent_instance_id: str | None = None,
+        bound_task_id: str | None = None,
+        bound_mandate_id: str | None = None,
+        idempotency_key: str | None,
+    ) -> dict:
+        payload = {
+            "project_id": project_id,
+            "profile_id": profile_id,
+            "node_id": node_id,
+            "daemon_instance_id": daemon_instance_id,
+            "parent_instance_id": parent_instance_id,
+            "bound_task_id": bound_task_id,
+            "bound_mandate_id": bound_mandate_id,
+            "actor_id": actor.actor_id,
+        }
+        self._sweep_committed()
+        try:
+            with self.database.session() as session, session.begin():
+                self._authorize(session, actor, "agent.instance.spawn", project_id)
+                self._require(session, Project, project_id, "project")
+                session.execute(
+                    update(Worker)
+                    .where(Worker.id == node_id)
+                    .values(version=Worker.version)
+                )
+                session.execute(
+                    update(AgentProfile)
+                    .where(AgentProfile.id == profile_id)
+                    .values(version=AgentProfile.version)
+                )
+
+                def action():
+                    profile = self._require(
+                        session, AgentProfile, profile_id, "agent profile"
+                    )
+                    if profile.project_id != project_id:
+                        raise DomainError(
+                            "forbidden", "profile does not belong to project", 403
+                        )
+                    if profile.status != "active":
+                        raise DomainError(
+                            "profile_disabled",
+                            "agent profile is disabled or archived",
+                            409,
+                        )
+                    worker = self._require(session, Worker, node_id, "worker")
+                    if actor.actor_type == WORKER:
+                        self._check_worker_owner(session, actor, worker)
+                    daemon = self._require(
+                        session, WorkerInstance, daemon_instance_id, "worker instance"
+                    )
+                    if daemon.worker_id != worker.id:
+                        raise DomainError(
+                            "invalid_daemon_binding",
+                            "daemon_instance_id does not belong to node_id",
+                            422,
+                        )
+                    self._assert_not_superseded(session, daemon)
+                    if daemon.status != "online" or worker.status != "online":
+                        raise DomainError(
+                            "worker_offline", "node or daemon is not online", 409
+                        )
+                    if parent_instance_id is not None:
+                        parent_inst = self._require_agent_instance(
+                            session, parent_instance_id
+                        )
+                        if parent_inst.project_id != project_id:
+                            raise DomainError(
+                                "cross_project_mandate_denied",
+                                "parent instance belongs to another project",
+                                403,
+                            )
+                    task_row = None
+                    if bound_task_id is not None:
+                        task_row = self._require(session, Task, bound_task_id, "task")
+                        if task_row.project_id != project_id:
+                            raise DomainError(
+                                "cross_project_mandate_denied",
+                                "bound_task_id belongs to another project",
+                                403,
+                            )
+                    if bound_mandate_id is not None:
+                        mandate_row = self._verify_active_mandate(
+                            session,
+                            bound_mandate_id,
+                            project_id=project_id,
+                            task=task_row,
+                            profile_id=profile.id,
+                        )
+                        if task_row is None:
+                            bound_task_resolved = mandate_row.task_id
+                        else:
+                            bound_task_resolved = task_row.id
+                    else:
+                        bound_task_resolved = bound_task_id
+
+                    limits = self._effective_limits(
+                        worker.resource_limits, daemon.resource_limits
+                    )
+                    if set(RESOURCE_LIMIT_UNITS) - set(limits):
+                        raise DomainError(
+                            "resource_exceeded",
+                            "worker resource configuration is incomplete",
+                            409,
+                        )
+                    occupied_slots = self._occupied_node_slots(session, worker.id)
+                    if limits["slots"] < 1 or occupied_slots >= limits["slots"]:
+                        raise DomainError(
+                            "resource_slot_exceeded",
+                            "node physical execution slots exhausted",
+                            409,
+                        )
+                    if self._limit_violations(daemon.last_metrics, limits):
+                        raise DomainError(
+                            "resource_exceeded",
+                            "latest host metrics do not permit spawn",
+                            409,
+                        )
+                    active_profile_count = session.execute(
+                        select(func.count())
+                        .select_from(AgentInstance)
+                        .where(
+                            AgentInstance.profile_id == profile.id,
+                            AgentInstance.lifecycle_status.notin_(
+                                AGENT_INSTANCE_TERMINAL_STATUSES
+                            ),
+                        )
+                    ).scalar_one()
+                    if active_profile_count >= profile.max_concurrent_instances:
+                        raise DomainError(
+                            "profile_concurrency_exceeded",
+                            "profile max_concurrent_instances limit reached",
+                            409,
+                        )
+
+                    ts = now()
+                    row = AgentInstance(
+                        id=new_id("AIN"),
+                        project_id=project_id,
+                        profile_id=profile.id,
+                        node_id=worker.id,
+                        daemon_instance_id=daemon.instance_id,
+                        parent_instance_id=parent_instance_id,
+                        bound_task_id=bound_task_resolved,
+                        bound_mandate_id=bound_mandate_id,
+                        current_session_id=None,
+                        lifecycle_status="created",
+                        stop_reason=None,
+                        started_at=None,
+                        last_active_at=ts,
+                        ended_at=None,
+                        created_by=actor.actor_id,
+                        created_at=ts,
+                        updated_at=ts,
+                        version=1,
+                    )
+                    session.add(row)
+                    session.flush()
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="agent.instance.spawned",
+                        object_type="agent_instance",
+                        object_id=row.id,
+                        project_id=project_id,
+                        payload={
+                            "profile_id": profile.id,
+                            "node_id": worker.id,
+                            "daemon_instance_id": daemon.instance_id,
+                        },
+                    )
+                    return {"agent_instance": _agent_instance(row)}
+
+                return self._idempotent(
+                    session,
+                    f"agent.instance.spawn:{project_id}",
+                    idempotency_key,
+                    payload,
+                    action,
+                )
+        except DomainError as exc:
+            self._record_rejection(
+                actor,
+                "agent.instance.spawn",
+                "worker_instance",
+                daemon_instance_id,
+                exc.code,
+                project_id=project_id,
+            )
+            raise
+
+    def open_agent_session(
+        self,
+        actor: ActorContext,
+        agent_instance_id: str,
+        *,
+        executor_kind: str,
+        task_id: str | None = None,
+        mandate_id: str | None = None,
+        external_thread_ref: str | None = None,
+        idempotency_key: str | None,
+    ) -> dict:
+        if not isinstance(executor_kind, str) or not executor_kind.strip():
+            raise DomainError("validation_error", "executor_kind is required", 422)
+        norm_executor = executor_kind.strip()
+        payload = {
+            "agent_instance_id": agent_instance_id,
+            "executor_kind": norm_executor,
+            "task_id": task_id,
+            "mandate_id": mandate_id,
+            "external_thread_ref": external_thread_ref,
+            "actor_id": actor.actor_id,
+        }
+        self._sweep_committed()
+        project_id_for_audit: str | None = None
+        try:
+            with self.database.session() as session, session.begin():
+                inst_probe = self._require_agent_instance(session, agent_instance_id)
+                project_id_for_audit = inst_probe.project_id
+                self._authorize(
+                    session, actor, "agent.session.open", inst_probe.project_id
+                )
+                session.execute(
+                    update(AgentInstance)
+                    .where(AgentInstance.id == inst_probe.id)
+                    .values(updated_at=AgentInstance.updated_at)
+                )
+
+                def action():
+                    inst = self._require(
+                        session, AgentInstance, inst_probe.id, "agent instance"
+                    )
+                    worker = self._require(session, Worker, inst.node_id, "worker")
+                    if actor.actor_type == WORKER:
+                        self._check_worker_owner(session, actor, worker)
+                    daemon = self._require(
+                        session,
+                        WorkerInstance,
+                        inst.daemon_instance_id,
+                        "worker instance",
+                    )
+                    self._assert_not_superseded(session, daemon)
+                    if daemon.status != "online" or worker.status != "online":
+                        raise DomainError(
+                            "worker_offline", "node or daemon is not online", 409
+                        )
+                    if inst.lifecycle_status in AGENT_INSTANCE_TERMINAL_STATUSES:
+                        raise DomainError(
+                            "agent_instance_not_active",
+                            "agent instance is in terminal state",
+                            409,
+                        )
+                    profile = self._require(
+                        session, AgentProfile, inst.profile_id, "agent profile"
+                    )
+                    if profile.status != "active":
+                        raise DomainError(
+                            "profile_disabled",
+                            "agent profile is disabled or archived",
+                            409,
+                        )
+                    if (
+                        profile.allowed_executors
+                        and norm_executor not in profile.allowed_executors
+                    ):
+                        raise DomainError(
+                            "mandate_scope_exceeded",
+                            "executor_kind is not allowed by profile",
+                            403,
+                        )
+                    self._legacy_lease_gate(
+                        session, self._active_lease_for_instance(session, inst.id)
+                    )
+                    existing_active = session.execute(
+                        select(AgentSession).where(
+                            AgentSession.agent_instance_id == inst.id,
+                            AgentSession.status == "active",
+                        )
+                    ).scalar_one_or_none()
+                    if existing_active is not None:
+                        raise DomainError(
+                            "active_session_conflict",
+                            "agent instance already has an active session",
+                            409,
+                        )
+                    if (
+                        inst.bound_task_id is not None
+                        and task_id is not None
+                        and task_id != inst.bound_task_id
+                    ):
+                        raise DomainError(
+                            "validation_error",
+                            "task_id conflicts with instance bound_task_id",
+                            422,
+                        )
+                    if (
+                        inst.bound_mandate_id is not None
+                        and mandate_id is not None
+                        and mandate_id != inst.bound_mandate_id
+                    ):
+                        raise DomainError(
+                            "validation_error",
+                            "mandate_id conflicts with instance bound_mandate_id",
+                            422,
+                        )
+                    effective_task_id = (
+                        task_id if task_id is not None else inst.bound_task_id
+                    )
+                    effective_mandate_id = (
+                        mandate_id if mandate_id is not None else inst.bound_mandate_id
+                    )
+                    task_row = None
+                    if effective_task_id is not None:
+                        task_row = self._require(session, Task, effective_task_id, "task")
+                        if task_row.project_id != inst.project_id:
+                            raise DomainError(
+                                "cross_project_mandate_denied",
+                                "task belongs to another project",
+                                403,
+                            )
+                    if effective_task_id is not None or effective_mandate_id is not None:
+                        mandate_row = self._verify_active_mandate(
+                            session,
+                            effective_mandate_id,
+                            project_id=inst.project_id,
+                            task=task_row,
+                            profile_id=inst.profile_id,
+                            executor_kind=norm_executor,
+                        )
+                        if effective_task_id is None:
+                            effective_task_id = mandate_row.task_id
+
+                    max_seq = (
+                        session.execute(
+                            select(func.max(AgentSession.seq_no)).where(
+                                AgentSession.agent_instance_id == inst.id
+                            )
+                        ).scalar()
+                        or 0
+                    )
+                    ts = now()
+                    sess = AgentSession(
+                        id=new_id("SES"),
+                        project_id=inst.project_id,
+                        agent_instance_id=inst.id,
+                        profile_id=inst.profile_id,
+                        task_id=effective_task_id,
+                        mandate_id=effective_mandate_id,
+                        seq_no=max_seq + 1,
+                        previous_session_id=None,
+                        executor_kind=norm_executor,
+                        external_thread_ref=external_thread_ref,
+                        status="active",
+                        handoff_ref=None,
+                        evidence_summary={},
+                        opened_at=ts,
+                        closed_at=None,
+                        close_reason=None,
+                        version=1,
+                    )
+                    session.add(sess)
+                    session.flush()
+                    inst.bound_task_id = effective_task_id
+                    inst.bound_mandate_id = effective_mandate_id
+                    inst.current_session_id = sess.id
+                    inst.lifecycle_status = (
+                        "running" if effective_task_id is not None else "idle"
+                    )
+                    inst.started_at = inst.started_at or ts
+                    inst.last_active_at = ts
+                    inst.updated_at = ts
+                    inst.version += 1
+                    if effective_task_id is not None:
+                        self._task_event(
+                            session,
+                            task_id=effective_task_id,
+                            event_type="agent.session.opened",
+                            actor_id=actor.actor_id,
+                            payload={
+                                "agent_instance_id": inst.id,
+                                "session_id": sess.id,
+                                "seq_no": sess.seq_no,
+                            },
+                        )
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="agent.session.opened",
+                        object_type="agent_session",
+                        object_id=sess.id,
+                        project_id=inst.project_id,
+                        payload={
+                            "agent_instance_id": inst.id,
+                            "seq_no": sess.seq_no,
+                            "executor_kind": norm_executor,
+                        },
+                    )
+                    session.flush()
+                    return {
+                        "session": _agent_session(sess),
+                        "agent_instance": _agent_instance(inst),
+                    }
+
+                return self._idempotent(
+                    session,
+                    f"agent.session.open:{inst_probe.id}",
+                    idempotency_key,
+                    payload,
+                    action,
+                )
+        except DomainError as exc:
+            self._record_rejection(
+                actor,
+                "agent.session.open",
+                "agent_instance",
+                str(agent_instance_id),
+                exc.code,
+                project_id=project_id_for_audit,
+            )
+            raise
+
+    def rotate_agent_session(
+        self,
+        actor: ActorContext,
+        agent_instance_id: str,
+        *,
+        expected_session_id: str,
+        close_reason: str,
+        handoff_ref: str | None = None,
+        evidence_summary: dict | None = None,
+        executor_kind: str | None = None,
+        external_thread_ref: str | None = None,
+        idempotency_key: str | None,
+    ) -> dict:
+        if not isinstance(close_reason, str) or not close_reason.strip():
+            raise DomainError("validation_error", "close_reason is required", 422)
+        if evidence_summary is not None and not isinstance(evidence_summary, dict):
+            raise DomainError(
+                "validation_error", "evidence_summary must be a JSON object", 422
+            )
+        payload = {
+            "agent_instance_id": agent_instance_id,
+            "expected_session_id": expected_session_id,
+            "close_reason": close_reason.strip(),
+            "handoff_ref": handoff_ref,
+            "evidence_summary": evidence_summary,
+            "executor_kind": executor_kind,
+            "external_thread_ref": external_thread_ref,
+            "actor_id": actor.actor_id,
+        }
+        self._sweep_committed()
+        project_id_for_audit: str | None = None
+        try:
+            with self.database.session() as session, session.begin():
+                inst_probe = self._require_agent_instance(session, agent_instance_id)
+                project_id_for_audit = inst_probe.project_id
+                self._authorize(
+                    session, actor, "agent.session.rotate", inst_probe.project_id
+                )
+                session.execute(
+                    update(AgentInstance)
+                    .where(AgentInstance.id == inst_probe.id)
+                    .values(updated_at=AgentInstance.updated_at)
+                )
+
+                def action():
+                    inst = self._require(
+                        session, AgentInstance, inst_probe.id, "agent instance"
+                    )
+                    expected_inst_version = inst.version
+                    worker = self._require(session, Worker, inst.node_id, "worker")
+                    if actor.actor_type == WORKER:
+                        self._check_worker_owner(session, actor, worker)
+                    daemon = self._require(
+                        session,
+                        WorkerInstance,
+                        inst.daemon_instance_id,
+                        "worker instance",
+                    )
+                    self._assert_not_superseded(session, daemon)
+                    if daemon.status != "online" or worker.status != "online":
+                        raise DomainError(
+                            "worker_offline", "node or daemon is not online", 409
+                        )
+                    if inst.lifecycle_status in AGENT_INSTANCE_TERMINAL_STATUSES:
+                        raise DomainError(
+                            "agent_instance_not_active",
+                            "agent instance is in terminal state",
+                            409,
+                        )
+                    profile = self._require(
+                        session, AgentProfile, inst.profile_id, "agent profile"
+                    )
+                    if profile.status != "active":
+                        raise DomainError(
+                            "profile_disabled",
+                            "agent profile is disabled or archived",
+                            409,
+                        )
+                    old_sess = session.get(AgentSession, expected_session_id)
+                    if (
+                        old_sess is None
+                        or old_sess.agent_instance_id != inst.id
+                        or old_sess.status != "active"
+                        or inst.current_session_id != old_sess.id
+                    ):
+                        raise DomainError(
+                            "stale_session",
+                            "expected_session_id is not the current active session",
+                            409,
+                        )
+                    next_executor = (
+                        executor_kind.strip()
+                        if isinstance(executor_kind, str) and executor_kind.strip()
+                        else old_sess.executor_kind
+                    )
+                    if (
+                        profile.allowed_executors
+                        and next_executor not in profile.allowed_executors
+                    ):
+                        raise DomainError(
+                            "mandate_scope_exceeded",
+                            "executor_kind is not allowed by profile",
+                            403,
+                        )
+                    effective_task_id = inst.bound_task_id or old_sess.task_id
+                    effective_mandate_id = inst.bound_mandate_id or old_sess.mandate_id
+                    if effective_task_id is not None or effective_mandate_id is not None:
+                        task_row = (
+                            self._require(session, Task, effective_task_id, "task")
+                            if effective_task_id is not None
+                            else None
+                        )
+                        self._verify_active_mandate(
+                            session,
+                            effective_mandate_id,
+                            project_id=inst.project_id,
+                            task=task_row,
+                            profile_id=inst.profile_id,
+                            executor_kind=next_executor,
+                        )
+
+                    ts = now()
+                    old_sess.status = "rotated"
+                    old_sess.closed_at = ts
+                    old_sess.close_reason = close_reason.strip()
+                    if handoff_ref is not None:
+                        old_sess.handoff_ref = handoff_ref
+                    if evidence_summary is not None:
+                        old_sess.evidence_summary = dict(evidence_summary)
+                    old_sess.version += 1
+                    session.flush()
+
+                    new_sess = AgentSession(
+                        id=new_id("SES"),
+                        project_id=inst.project_id,
+                        agent_instance_id=inst.id,
+                        profile_id=inst.profile_id,
+                        task_id=effective_task_id,
+                        mandate_id=effective_mandate_id,
+                        seq_no=old_sess.seq_no + 1,
+                        previous_session_id=old_sess.id,
+                        executor_kind=next_executor,
+                        external_thread_ref=external_thread_ref,
+                        status="active",
+                        handoff_ref=handoff_ref,
+                        evidence_summary=(
+                            dict(evidence_summary)
+                            if evidence_summary is not None
+                            else {}
+                        ),
+                        opened_at=ts,
+                        closed_at=None,
+                        close_reason=None,
+                        version=1,
+                    )
+                    session.add(new_sess)
+                    session.flush()
+
+                    inst_result = session.execute(
+                        update(AgentInstance)
+                        .where(
+                            AgentInstance.id == inst.id,
+                            AgentInstance.version == expected_inst_version,
+                        )
+                        .values(
+                            current_session_id=new_sess.id,
+                            last_active_at=ts,
+                            updated_at=ts,
+                            version=expected_inst_version + 1,
+                        )
+                    )
+                    if inst_result.rowcount != 1:
+                        raise DomainError(
+                            "version_conflict",
+                            "agent instance version changed during session rotation",
+                            409,
+                        )
+                    session.refresh(inst)
+
+                    active_lease = session.execute(
+                        select(ExecutionLease).where(
+                            ExecutionLease.agent_instance_id == inst.id,
+                            ExecutionLease.status == "active",
+                        )
+                    ).scalar_one_or_none()
+                    if active_lease is not None:
+                        active_lease.session_id = new_sess.id
+                        active_lease.version += 1
+                        if active_lease.attempt_id:
+                            attempt = session.get(
+                                ExecutionAttempt, active_lease.attempt_id
+                            )
+                            if attempt is not None:
+                                attempt.session_id = new_sess.id
+
+                    if effective_task_id is not None:
+                        self._task_event(
+                            session,
+                            task_id=effective_task_id,
+                            event_type="agent.session.rotated",
+                            actor_id=actor.actor_id,
+                            payload={
+                                "agent_instance_id": inst.id,
+                                "previous_session_id": old_sess.id,
+                                "new_session_id": new_sess.id,
+                                "seq_no": new_sess.seq_no,
+                            },
+                        )
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="agent.session.rotated",
+                        object_type="agent_instance",
+                        object_id=inst.id,
+                        project_id=inst.project_id,
+                        payload={
+                            "previous_session_id": old_sess.id,
+                            "new_session_id": new_sess.id,
+                            "seq_no": new_sess.seq_no,
+                        },
+                    )
+                    session.flush()
+                    return {
+                        "previous_session": _agent_session(old_sess),
+                        "new_session": _agent_session(new_sess),
+                        "agent_instance": _agent_instance(inst),
+                    }
+
+                return self._idempotent(
+                    session,
+                    f"agent.session.rotate:{inst_probe.id}",
+                    idempotency_key,
+                    payload,
+                    action,
+                )
+        except DomainError as exc:
+            self._record_rejection(
+                actor,
+                "agent.session.rotate",
+                "agent_instance",
+                str(agent_instance_id),
+                exc.code,
+                project_id=project_id_for_audit,
+            )
+            raise
+
+    def rebuild_agent_instance_on_daemon(
+        self,
+        actor: ActorContext,
+        old_agent_instance_id: str,
+        *,
+        target_node_id: str,
+        target_daemon_instance_id: str,
+        executor_kind: str,
+        handoff_ref: str | None = None,
+        idempotency_key: str | None,
+    ) -> dict:
+        if not isinstance(executor_kind, str) or not executor_kind.strip():
+            raise DomainError("validation_error", "executor_kind is required", 422)
+        norm_executor = executor_kind.strip()
+        payload = {
+            "old_agent_instance_id": old_agent_instance_id,
+            "target_node_id": target_node_id,
+            "target_daemon_instance_id": target_daemon_instance_id,
+            "executor_kind": norm_executor,
+            "handoff_ref": handoff_ref,
+            "actor_id": actor.actor_id,
+        }
+        self._sweep_committed()
+        project_id_for_audit: str | None = None
+        try:
+            with self.database.session() as session, session.begin():
+                old_probe = self._require_agent_instance(session, old_agent_instance_id)
+                project_id_for_audit = old_probe.project_id
+                self._authorize(
+                    session, actor, "agent.instance.rebuild", old_probe.project_id
+                )
+                session.execute(
+                    update(Worker)
+                    .where(Worker.id == target_node_id)
+                    .values(version=Worker.version)
+                )
+                session.execute(
+                    update(AgentProfile)
+                    .where(AgentProfile.id == old_probe.profile_id)
+                    .values(version=AgentProfile.version)
+                )
+
+                def action():
+                    old_inst = self._require(
+                        session, AgentInstance, old_probe.id, "agent instance"
+                    )
+                    target_worker = self._require(
+                        session, Worker, target_node_id, "worker"
+                    )
+                    if actor.actor_type == WORKER:
+                        self._check_worker_owner(session, actor, target_worker)
+                    target_daemon = self._require(
+                        session,
+                        WorkerInstance,
+                        target_daemon_instance_id,
+                        "worker instance",
+                    )
+                    if target_daemon.worker_id != target_worker.id:
+                        raise DomainError(
+                            "invalid_daemon_binding",
+                            "target_daemon_instance_id does not belong to target_node_id",
+                            422,
+                        )
+                    self._assert_not_superseded(session, target_daemon)
+                    if target_daemon.status != "online" or target_worker.status != "online":
+                        raise DomainError(
+                            "worker_offline", "target node or daemon is not online", 409
+                        )
+
+                    old_daemon = self._require(
+                        session,
+                        WorkerInstance,
+                        old_inst.daemon_instance_id,
+                        "worker instance",
+                    )
+                    old_superseded = (
+                        self._current_instance_id(session, old_daemon.worker_id)
+                        != old_daemon.instance_id
+                    )
+                    if (
+                        old_daemon.status == "online"
+                        and not old_superseded
+                        and old_inst.lifecycle_status
+                        not in AGENT_INSTANCE_TERMINAL_STATUSES
+                    ):
+                        raise DomainError(
+                            "invalid_daemon_binding",
+                            "old daemon is still online and not superseded",
+                            422,
+                        )
+
+                    ts = now()
+                    dangling_leases = session.execute(
+                        select(ExecutionLease).where(
+                            ExecutionLease.agent_instance_id == old_inst.id,
+                            ExecutionLease.status == "active",
+                        )
+                    ).scalars().all()
+                    for lease in dangling_leases:
+                        self._reclaim_lease(session, lease, reason="new_boot")
+
+                    last_old_sess = session.execute(
+                        select(AgentSession)
+                        .where(AgentSession.agent_instance_id == old_inst.id)
+                        .order_by(AgentSession.seq_no.desc())
+                        .limit(1)
+                    ).scalar_one_or_none()
+
+                    active_old_sessions = session.execute(
+                        select(AgentSession).where(
+                            AgentSession.agent_instance_id == old_inst.id,
+                            AgentSession.status == "active",
+                        )
+                    ).scalars().all()
+                    for sess in active_old_sessions:
+                        sess.status = "aborted"
+                        sess.closed_at = ts
+                        sess.close_reason = "daemon_rebuild"
+                        sess.version += 1
+
+                    if old_inst.lifecycle_status != "recycled":
+                        old_inst.lifecycle_status = "recycled"
+                        old_inst.stop_reason = old_inst.stop_reason or "daemon_rebuild"
+                        old_inst.current_session_id = None
+                        old_inst.ended_at = old_inst.ended_at or ts
+                        old_inst.updated_at = ts
+                        old_inst.version += 1
+                    session.flush()
+
+                    profile = self._require(
+                        session, AgentProfile, old_inst.profile_id, "agent profile"
+                    )
+                    if profile.status != "active":
+                        raise DomainError(
+                            "profile_disabled",
+                            "agent profile is disabled or archived",
+                            409,
+                        )
+                    if (
+                        profile.allowed_executors
+                        and norm_executor not in profile.allowed_executors
+                    ):
+                        raise DomainError(
+                            "mandate_scope_exceeded",
+                            "executor_kind is not allowed by profile",
+                            403,
+                        )
+
+                    effective_task_id = old_inst.bound_task_id
+                    effective_mandate_id = old_inst.bound_mandate_id
+                    if effective_task_id is not None or effective_mandate_id is not None:
+                        task_row = (
+                            self._require(session, Task, effective_task_id, "task")
+                            if effective_task_id is not None
+                            else None
+                        )
+                        self._verify_active_mandate(
+                            session,
+                            effective_mandate_id,
+                            project_id=old_inst.project_id,
+                            task=task_row,
+                            profile_id=profile.id,
+                            executor_kind=norm_executor,
+                        )
+
+                    limits = self._effective_limits(
+                        target_worker.resource_limits, target_daemon.resource_limits
+                    )
+                    if set(RESOURCE_LIMIT_UNITS) - set(limits):
+                        raise DomainError(
+                            "resource_exceeded",
+                            "worker resource configuration is incomplete",
+                            409,
+                        )
+                    occupied_slots = self._occupied_node_slots(session, target_worker.id)
+                    if limits["slots"] < 1 or occupied_slots >= limits["slots"]:
+                        raise DomainError(
+                            "resource_slot_exceeded",
+                            "target node physical execution slots exhausted",
+                            409,
+                        )
+                    if self._limit_violations(target_daemon.last_metrics, limits):
+                        raise DomainError(
+                            "resource_exceeded",
+                            "latest host metrics do not permit rebuild",
+                            409,
+                        )
+                    active_profile_count = session.execute(
+                        select(func.count())
+                        .select_from(AgentInstance)
+                        .where(
+                            AgentInstance.profile_id == profile.id,
+                            AgentInstance.lifecycle_status.notin_(
+                                AGENT_INSTANCE_TERMINAL_STATUSES
+                            ),
+                        )
+                    ).scalar_one()
+                    if active_profile_count >= profile.max_concurrent_instances:
+                        raise DomainError(
+                            "profile_concurrency_exceeded",
+                            "profile max_concurrent_instances limit reached",
+                            409,
+                        )
+
+                    new_inst = AgentInstance(
+                        id=new_id("AIN"),
+                        project_id=old_inst.project_id,
+                        profile_id=profile.id,
+                        node_id=target_worker.id,
+                        daemon_instance_id=target_daemon.instance_id,
+                        parent_instance_id=old_inst.parent_instance_id,
+                        bound_task_id=effective_task_id,
+                        bound_mandate_id=effective_mandate_id,
+                        current_session_id=None,
+                        lifecycle_status=(
+                            "running" if effective_task_id is not None else "idle"
+                        ),
+                        stop_reason=None,
+                        started_at=ts,
+                        last_active_at=ts,
+                        ended_at=None,
+                        created_by=actor.actor_id,
+                        created_at=ts,
+                        updated_at=ts,
+                        version=1,
+                    )
+                    session.add(new_inst)
+                    session.flush()
+
+                    inherited_handoff = (
+                        handoff_ref
+                        or (last_old_sess.handoff_ref if last_old_sess else None)
+                        or f"rebuild:{old_inst.id}"
+                    )
+                    inherited_evidence = {
+                        "rebuilt_from_instance_id": old_inst.id,
+                        "rebuilt_from_session_id": (
+                            last_old_sess.id if last_old_sess is not None else None
+                        ),
+                    }
+                    if last_old_sess is not None and isinstance(
+                        last_old_sess.evidence_summary, dict
+                    ):
+                        inherited_evidence["prior_evidence"] = dict(
+                            last_old_sess.evidence_summary
+                        )
+
+                    new_sess = AgentSession(
+                        id=new_id("SES"),
+                        project_id=old_inst.project_id,
+                        agent_instance_id=new_inst.id,
+                        profile_id=profile.id,
+                        task_id=effective_task_id,
+                        mandate_id=effective_mandate_id,
+                        seq_no=1,
+                        previous_session_id=None,
+                        executor_kind=norm_executor,
+                        external_thread_ref=None,
+                        status="active",
+                        handoff_ref=inherited_handoff,
+                        evidence_summary=inherited_evidence,
+                        opened_at=ts,
+                        closed_at=None,
+                        close_reason=None,
+                        version=1,
+                    )
+                    session.add(new_sess)
+                    session.flush()
+                    new_inst.current_session_id = new_sess.id
+
+                    if effective_task_id is not None:
+                        self._task_event(
+                            session,
+                            task_id=effective_task_id,
+                            event_type="agent.instance.rebuilt",
+                            actor_id=actor.actor_id,
+                            payload={
+                                "old_instance_id": old_inst.id,
+                                "new_instance_id": new_inst.id,
+                                "session_id": new_sess.id,
+                            },
+                        )
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="agent.instance.rebuilt",
+                        object_type="agent_instance",
+                        object_id=new_inst.id,
+                        project_id=old_inst.project_id,
+                        payload={
+                            "old_instance_id": old_inst.id,
+                            "target_node_id": target_worker.id,
+                            "target_daemon_instance_id": target_daemon.instance_id,
+                            "session_id": new_sess.id,
+                        },
+                    )
+                    session.flush()
+                    return {
+                        "old_instance": _agent_instance(old_inst),
+                        "new_instance": _agent_instance(new_inst),
+                        "session": _agent_session(new_sess),
+                    }
+
+                return self._idempotent(
+                    session,
+                    f"agent.instance.rebuild:{old_probe.id}",
+                    idempotency_key,
+                    payload,
+                    action,
+                )
+        except DomainError as exc:
+            self._record_rejection(
+                actor,
+                "agent.instance.rebuild",
+                "agent_instance",
+                str(old_agent_instance_id),
+                exc.code,
+                project_id=project_id_for_audit,
+            )
+            raise
+
+    # ------------------------------------------------------------------
+    # Phase 1 Slice 2: RBAC & Task Mandate (contracts §2)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _risk_rank(value: str) -> int:
+        if (
+            isinstance(value, str)
+            and len(value) == 2
+            and value[0] in ("M", "R")
+            and value[1].isdigit()
+        ):
+            return int(value[1])
+        return -1
+
+    @staticmethod
+    def _norm_relative_path(value: str | None) -> str | None:
+        if not isinstance(value, str):
+            return None
+        p = value.strip()
+        if not p:
+            return None
+        if p.startswith("/") or "\\" in p:
+            return None
+        if len(p) >= 2 and p[0].isalpha() and p[1] == ":":
+            return None
+        parts: list[str] = []
+        for seg in p.split("/"):
+            if seg in ("", "."):
+                continue
+            if seg == "..":
+                return None
+            parts.append(seg)
+        if not parts:
+            return None
+        return "/".join(parts)
+
+    @classmethod
+    def _path_in_prefixes(cls, norm_path: str, prefixes: list[str]) -> bool:
+        for prefix in prefixes:
+            p = cls._norm_relative_path(prefix)
+            if p is None:
+                continue
+            p = p.rstrip("/")
+            if norm_path == p or norm_path.startswith(p + "/"):
+                return True
+        return False
+
+    @staticmethod
+    def _intersect_str_scope(mandate_values, profile_values) -> list[str]:
+        allowed = set(profile_values or [])
+        result: list[str] = []
+        for value in mandate_values or []:
+            if value in allowed and value not in result:
+                result.append(value)
+        return result
+
+    @classmethod
+    def _intersect_path_prefixes(cls, mandate_prefixes, profile_prefixes) -> list[str]:
+        mandate_items: list[tuple[str, str]] = []
+        for p in mandate_prefixes or []:
+            n = cls._norm_relative_path(p)
+            if n is not None:
+                mandate_items.append((n.rstrip("/"), p))
+        profile_items: list[tuple[str, str]] = []
+        for p in profile_prefixes or []:
+            n = cls._norm_relative_path(p)
+            if n is not None:
+                profile_items.append((n.rstrip("/"), p))
+        result: list[str] = []
+        for norm_a, orig_a in mandate_items:
+            for norm_b, orig_b in profile_items:
+                if norm_a == norm_b:
+                    cand = orig_a
+                elif norm_a.startswith(norm_b + "/"):
+                    cand = orig_a
+                elif norm_b.startswith(norm_a + "/"):
+                    cand = orig_b
+                else:
+                    continue
+                if cand not in result:
+                    result.append(cand)
+        return result
+
+    @staticmethod
+    def _validate_budget_envelope(budget_envelope) -> dict:
+        dims = ("max_concurrent_slots", "max_calls", "max_total_tokens", "max_cost_micros")
+        if not isinstance(budget_envelope, dict):
+            raise DomainError("validation_error", "budget_envelope must be an object", 422)
+        missing = [d for d in dims if d not in budget_envelope]
+        if missing:
+            raise DomainError(
+                "validation_error", f"budget_envelope missing: {', '.join(missing)}", 422
+            )
+        normalized: dict = {}
+        for d in dims:
+            v = budget_envelope[d]
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+                raise DomainError(
+                    "validation_error",
+                    f"budget_envelope.{d} must be a non-negative number",
+                    422,
+                )
+            normalized[d] = int(v)
+        return normalized
+
+    def _assert_grantor_capable(
+        self,
+        session: Session,
+        actor: ActorContext,
+        project_id: str,
+        actions: list[str],
+        max_merge_risk: str,
+        max_release_risk: str,
+    ) -> None:
+        for action in actions:
+            roles = ACTION_ROLES.get(action)
+            if roles is None or actor.actor_type not in roles:
+                raise DomainError(
+                    "mandate_escalation_denied",
+                    f"grantor cannot grant action: {action}",
+                    403,
+                )
+        if actor.actor_type != SUPREME:
+            membership = session.execute(
+                select(ProjectMembership).where(
+                    ProjectMembership.project_id == project_id,
+                    ProjectMembership.actor_id == actor.actor_id,
+                )
+            ).scalar_one_or_none()
+            project_cap = (
+                PROJECT_ROLE_CAP.get(membership.project_role, membership.project_role)
+                if membership is not None
+                else None
+            )
+            for action in actions:
+                roles = ACTION_ROLES.get(action)
+                if project_cap is not None and (
+                    roles is None or project_cap not in roles
+                ):
+                    raise DomainError(
+                        "mandate_escalation_denied",
+                        f"grantor project role cannot grant action: {action}",
+                        403,
+                    )
+        if max_merge_risk == "M3" and actor.actor_type != SUPREME:
+            raise DomainError(
+                "mandate_escalation_denied",
+                "only supreme governor may grant M3 merge risk",
+                403,
+            )
+        if max_release_risk == "R3" and actor.actor_type != SUPREME:
+            raise DomainError(
+                "mandate_escalation_denied",
+                "only supreme governor may grant R3 release risk",
+                403,
+            )
+
+    @staticmethod
+    def _revalidate_grantor_caps(
+        grantor: AgentIdentity,
+        membership: ProjectMembership | None,
+        action: str,
+        max_merge_risk: str,
+        max_release_risk: str,
+    ) -> None:
+        roles = ACTION_ROLES.get(action)
+        if roles is None or grantor.actor_type not in roles:
+            raise DomainError(
+                "mandate_scope_exceeded",
+                f"grantor global role no longer permits action: {action}",
+                403,
+            )
+        if grantor.actor_type != SUPREME:
+            if membership is None:
+                raise DomainError(
+                    "mandate_revoked", "human grantor membership removed", 403
+                )
+            project_cap = PROJECT_ROLE_CAP.get(
+                membership.project_role, membership.project_role
+            )
+            if project_cap not in roles:
+                raise DomainError(
+                    "mandate_scope_exceeded",
+                    f"grantor project role no longer permits action: {action}",
+                    403,
+                )
+        if max_merge_risk == "M3" and grantor.actor_type != SUPREME:
+            raise DomainError(
+                "mandate_scope_exceeded",
+                "grantor no longer permitted M3 merge risk",
+                403,
+            )
+        if max_release_risk == "R3" and grantor.actor_type != SUPREME:
+            raise DomainError(
+                "mandate_scope_exceeded",
+                "grantor no longer permitted R3 release risk",
+                403,
+            )
+
+    @staticmethod
+    def _human_capable_actions(
+        grantor_actor_type: str,
+        project_cap: str | None,
+        actions: list[str],
+    ) -> list[str]:
+        """Filter actions by the grantor's *current* first and second layer
+        caps: the global ``HumanActorCap`` (actor_type) and the project
+        ``ProjectMemberCap`` (PROJECT_ROLE_CAP). ``SUPREME`` is exempt from the
+        project-membership constraint but is still bounded by registered
+        actions; it must not gain cross-project Mandate exemption here."""
+        result: list[str] = []
+        for action in actions:
+            roles = ACTION_ROLES.get(action)
+            if roles is None or grantor_actor_type not in roles:
+                continue
+            if grantor_actor_type != SUPREME:
+                if project_cap is None or project_cap not in roles:
+                    continue
+            result.append(action)
+        return result
+
+    def _assert_monotonic_convergence(
+        self,
+        parent: TaskMandate,
+        actions: list[str],
+        tools: list[str],
+        executors: list[str],
+        paths: list[str],
+        budget: dict,
+        max_merge_risk: str | None,
+        max_release_risk: str | None,
+        expires_at: str | None,
+        parent_remaining_budget: dict,
+    ) -> None:
+        if not set(actions) <= set(parent.allowed_actions):
+            raise DomainError(
+                "mandate_escalation_denied", "child actions exceed parent", 403
+            )
+        if not set(tools) <= set(parent.allowed_tools):
+            raise DomainError(
+                "mandate_escalation_denied", "child tools exceed parent", 403
+            )
+        if not set(executors) <= set(parent.allowed_executors):
+            raise DomainError(
+                "mandate_escalation_denied", "child executors exceed parent", 403
+            )
+        for pp in paths:
+            norm = self._norm_relative_path(pp)
+            if norm is None or not self._path_in_prefixes(
+                norm, parent.allowed_path_prefixes
+            ):
+                raise DomainError(
+                    "mandate_escalation_denied",
+                    f"child path prefix not within parent: {pp}",
+                    403,
+                )
+        child_mmr = max_merge_risk if max_merge_risk is not None else parent.max_merge_risk
+        child_mrr = max_release_risk if max_release_risk is not None else parent.max_release_risk
+        if self._risk_rank(child_mmr) > self._risk_rank(parent.max_merge_risk):
+            raise DomainError(
+                "mandate_escalation_denied", "child merge risk exceeds parent", 403
+            )
+        if self._risk_rank(child_mrr) > self._risk_rank(parent.max_release_risk):
+            raise DomainError(
+                "mandate_escalation_denied", "child release risk exceeds parent", 403
+            )
+        if parent.expires_at is not None:
+            if expires_at is None:
+                raise DomainError(
+                    "mandate_escalation_denied", "child must not outlive parent", 403
+                )
+            parent_exp = self._parse_time(parent.expires_at)
+            child_exp = self._parse_time(expires_at)
+            if child_exp is not None and parent_exp is not None and child_exp > parent_exp:
+                raise DomainError(
+                    "mandate_escalation_denied", "child expires after parent", 403
+                )
+        for d in ("max_concurrent_slots", "max_calls", "max_total_tokens", "max_cost_micros"):
+            if budget.get(d, 0) > parent_remaining_budget.get(d, 0):
+                raise DomainError(
+                    "mandate_escalation_denied",
+                    f"child budget {d} exceeds parent available allocation",
+                    403,
+                )
+
+    def _collect_active_descendants(self, session: Session, root_id: str) -> list[TaskMandate]:
+        result: list[TaskMandate] = []
+        frontier = [root_id]
+        seen = {root_id}
+        while frontier:
+            children = session.execute(
+                select(TaskMandate).where(TaskMandate.parent_mandate_id.in_(frontier))
+            ).scalars().all()
+            next_frontier: list[str] = []
+            for child in children:
+                if child.id in seen:
+                    continue
+                seen.add(child.id)
+                result.append(child)
+                next_frontier.append(child.id)
+            frontier = next_frontier
+        return result
+
+    def _mandate_event_row(
+        self,
+        session: Session,
+        mandate: TaskMandate,
+        event_type: str,
+        actor_id: str,
+        payload: dict | None = None,
+    ) -> MandateEvent:
+        event = MandateEvent(
+            id=new_id("MNE"),
+            project_id=mandate.project_id,
+            mandate_id=mandate.id,
+            task_id=mandate.task_id,
+            event_type=event_type,
+            mandate_version=mandate.mandate_version,
+            actor_id=actor_id,
+            payload=dict(payload or {}),
+            created_at=now(),
+        )
+        session.add(event)
+        return event
+
+    def _record_mandate_rejection(
+        self,
+        actor: ActorContext,
+        mandate_id: str | None,
+        agent_instance_id: str,
+        action: str,
+        code: str,
+        project_id: str | None,
+    ) -> None:
+        with self.database.session() as session, session.begin():
+            self._audit(
+                session,
+                actor_type=actor.actor_type,
+                actor_id=actor.actor_id,
+                action="mandate.auth.denied",
+                object_type="task_mandate",
+                object_id=mandate_id or "none",
+                project_id=project_id,
+                payload={
+                    "code": code,
+                    "action": action,
+                    "agent_instance_id": agent_instance_id,
+                },
+            )
+            if mandate_id is not None:
+                mandate = session.get(TaskMandate, mandate_id)
+                if mandate is not None:
+                    session.add(
+                        MandateEvent(
+                            id=new_id("MNE"),
+                            project_id=mandate.project_id,
+                            mandate_id=mandate.id,
+                            task_id=mandate.task_id,
+                            event_type="auth_denied",
+                            mandate_version=mandate.mandate_version,
+                            actor_id=actor.actor_id,
+                            payload={"code": code, "action": action},
+                            created_at=now(),
+                        )
+                    )
+
+    def issue_task_mandate(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        revision_id: str,
+        target_profile_id: str | None = None,
+        allowed_actions: list[str],
+        allowed_tools: list[str],
+        allowed_executors: list[str],
+        allowed_path_prefixes: list[str],
+        budget_envelope: dict,
+        max_merge_risk: str = "M1",
+        max_release_risk: str = "R0",
+        expires_at: str | None = None,
+        idempotency_key: str | None,
+    ) -> dict:
+        actions = self._validate_str_list(allowed_actions, "allowed_actions")
+        tools = self._validate_str_list(allowed_tools, "allowed_tools")
+        executors = self._validate_str_list(allowed_executors, "allowed_executors")
+        paths = self._validate_str_list(allowed_path_prefixes, "allowed_path_prefixes")
+        for pp in paths:
+            if self._norm_relative_path(pp) is None:
+                raise DomainError(
+                    "mandate_escalation_denied",
+                    "path prefix contains traversal or absolute component",
+                    403,
+                )
+        budget = self._validate_budget_envelope(budget_envelope)
+        if max_merge_risk not in ("M0", "M1", "M2", "M3"):
+            raise DomainError("validation_error", "invalid max_merge_risk", 422)
+        if max_release_risk not in ("R0", "R1", "R2", "R3"):
+            raise DomainError("validation_error", "invalid max_release_risk", 422)
+        payload = {
+            "task_id": task_id,
+            "revision_id": revision_id,
+            "target_profile_id": target_profile_id,
+            "allowed_actions": actions,
+            "allowed_tools": tools,
+            "allowed_executors": executors,
+            "allowed_path_prefixes": paths,
+            "budget_envelope": budget,
+            "max_merge_risk": max_merge_risk,
+            "max_release_risk": max_release_risk,
+            "expires_at": expires_at,
+            "actor_id": actor.actor_id,
+        }
+        self._sweep_committed()
+        project_id_for_audit: str | None = None
+        try:
+            with self.database.session() as session, session.begin():
+                task_probe = self._require(session, Task, task_id, "task")
+                project_id_for_audit = task_probe.project_id
+                self._authorize(session, actor, "mandate.issue", task_probe.project_id)
+
+                def action():
+                    task = self._require(session, Task, task_id, "task")
+                    revision = self._require(
+                        session, TaskRevision, revision_id, "task revision"
+                    )
+                    if revision.task_id != task.id:
+                        raise DomainError(
+                            "revision_mismatch", "revision does not belong to task", 409
+                        )
+                    self._assert_grantor_capable(
+                        session,
+                        actor,
+                        task.project_id,
+                        actions,
+                        max_merge_risk,
+                        max_release_risk,
+                    )
+                    if target_profile_id is not None:
+                        profile = self._require(
+                            session, AgentProfile, target_profile_id, "agent profile"
+                        )
+                        if profile.project_id != task.project_id:
+                            raise DomainError(
+                                "cross_project_mandate_denied",
+                                "profile belongs to another project",
+                                403,
+                            )
+                    ts = now()
+                    mandate_id = new_id("MND")
+                    mandate = TaskMandate(
+                        id=mandate_id,
+                        project_id=task.project_id,
+                        task_id=task.id,
+                        revision_id=revision.id,
+                        parent_mandate_id=None,
+                        root_mandate_id=mandate_id,
+                        granted_by_actor_id=actor.actor_id,
+                        human_grantor_id=actor.actor_id,
+                        target_profile_id=target_profile_id,
+                        allowed_actions=actions,
+                        allowed_tools=tools,
+                        allowed_executors=executors,
+                        allowed_path_prefixes=paths,
+                        max_merge_risk=max_merge_risk,
+                        max_release_risk=max_release_risk,
+                        budget_envelope=budget,
+                        status="active",
+                        mandate_version=1,
+                        expires_at=expires_at,
+                        created_at=ts,
+                        updated_at=ts,
+                    )
+                    session.add(mandate)
+                    session.flush()
+                    self._mandate_event_row(session, mandate, "issued", actor.actor_id)
+                    self._task_event(
+                        session,
+                        task_id=task.id,
+                        event_type="mandate.issued",
+                        actor_id=actor.actor_id,
+                        payload={"mandate_id": mandate.id},
+                    )
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="mandate.issued",
+                        object_type="task_mandate",
+                        object_id=mandate.id,
+                        project_id=task.project_id,
+                        payload={"revision_id": revision.id},
+                    )
+                    session.flush()
+                    return {"mandate": _mandate(mandate)}
+
+                return self._idempotent(
+                    session,
+                    f"mandate.issue:{task_id}:{revision_id}",
+                    idempotency_key,
+                    payload,
+                    action,
+                )
+        except DomainError as exc:
+            self._record_rejection(
+                actor,
+                "mandate.issue",
+                "task_mandate",
+                task_id,
+                exc.code,
+                project_id=project_id_for_audit,
+            )
+            raise
+
+    def derive_child_mandate(
+        self,
+        actor: ActorContext,
+        parent_mandate_id: str,
+        *,
+        child_task_id: str,
+        child_revision_id: str,
+        target_profile_id: str,
+        allowed_actions: list[str],
+        allowed_tools: list[str],
+        allowed_executors: list[str],
+        allowed_path_prefixes: list[str],
+        budget_envelope: dict,
+        max_merge_risk: str | None = None,
+        max_release_risk: str | None = None,
+        expires_at: str | None = None,
+        idempotency_key: str | None,
+    ) -> dict:
+        actions = self._validate_str_list(allowed_actions, "allowed_actions")
+        tools = self._validate_str_list(allowed_tools, "allowed_tools")
+        executors = self._validate_str_list(allowed_executors, "allowed_executors")
+        paths = self._validate_str_list(allowed_path_prefixes, "allowed_path_prefixes")
+        for pp in paths:
+            if self._norm_relative_path(pp) is None:
+                raise DomainError(
+                    "mandate_escalation_denied",
+                    "child path prefix contains traversal or absolute component",
+                    403,
+                )
+        budget = self._validate_budget_envelope(budget_envelope)
+        if max_merge_risk is not None and max_merge_risk not in ("M0", "M1", "M2", "M3"):
+            raise DomainError("validation_error", "invalid max_merge_risk", 422)
+        if max_release_risk is not None and max_release_risk not in ("R0", "R1", "R2", "R3"):
+            raise DomainError("validation_error", "invalid max_release_risk", 422)
+        payload = {
+            "parent_mandate_id": parent_mandate_id,
+            "child_task_id": child_task_id,
+            "child_revision_id": child_revision_id,
+            "target_profile_id": target_profile_id,
+            "allowed_actions": actions,
+            "allowed_tools": tools,
+            "allowed_executors": executors,
+            "allowed_path_prefixes": paths,
+            "budget_envelope": budget,
+            "max_merge_risk": max_merge_risk,
+            "max_release_risk": max_release_risk,
+            "expires_at": expires_at,
+            "actor_id": actor.actor_id,
+        }
+        self._sweep_committed()
+        project_id_for_audit: str | None = None
+        try:
+            with self._immediate_write_session() as session:
+                parent_probe = self._require(
+                    session, TaskMandate, parent_mandate_id, "parent mandate"
+                )
+                project_id_for_audit = parent_probe.project_id
+                self._authorize(session, actor, "mandate.derive", parent_probe.project_id)
+
+                def action():
+                    parent = self._require(
+                        session, TaskMandate, parent_mandate_id, "parent mandate"
+                    )
+                    if parent.status != "active":
+                        raise DomainError(
+                            "mandate_revoked", "parent mandate is not active", 403
+                        )
+                    child_task = self._require(session, Task, child_task_id, "child task")
+                    if child_task.project_id != parent.project_id:
+                        raise DomainError(
+                            "cross_project_mandate_denied",
+                            "child task belongs to another project",
+                            403,
+                        )
+                    child_revision = self._require(
+                        session, TaskRevision, child_revision_id, "child revision"
+                    )
+                    if child_revision.task_id != child_task.id:
+                        raise DomainError(
+                            "revision_mismatch",
+                            "child revision does not belong to child task",
+                            409,
+                        )
+                    budget_dims = (
+                        "max_concurrent_slots",
+                        "max_calls",
+                        "max_total_tokens",
+                        "max_cost_micros",
+                    )
+                    parent_budget = dict(parent.budget_envelope or {})
+                    active_children = session.execute(
+                        select(TaskMandate).where(
+                            TaskMandate.parent_mandate_id == parent.id,
+                            TaskMandate.status == "active",
+                        )
+                    ).scalars().all()
+                    allocation_reference = datetime.now(timezone.utc)
+                    allocated = {d: 0 for d in budget_dims}
+                    for active_child in active_children:
+                        if active_child.expires_at:
+                            child_expiry = self._parse_time(active_child.expires_at)
+                            if (
+                                child_expiry is not None
+                                and allocation_reference >= child_expiry
+                            ):
+                                continue
+                        for d in budget_dims:
+                            allocated[d] += int(
+                                (active_child.budget_envelope or {}).get(d, 0)
+                            )
+                    parent_remaining_budget = {
+                        d: max(0, int(parent_budget.get(d, 0)) - allocated[d])
+                        for d in budget_dims
+                    }
+                    self._assert_monotonic_convergence(
+                        parent,
+                        actions,
+                        tools,
+                        executors,
+                        paths,
+                        budget,
+                        max_merge_risk,
+                        max_release_risk,
+                        expires_at,
+                        parent_remaining_budget,
+                    )
+                    if target_profile_id is not None:
+                        profile = self._require(
+                            session, AgentProfile, target_profile_id, "agent profile"
+                        )
+                        if profile.project_id != parent.project_id:
+                            raise DomainError(
+                                "cross_project_mandate_denied",
+                                "profile belongs to another project",
+                                403,
+                            )
+                    eff_mmr = max_merge_risk if max_merge_risk is not None else parent.max_merge_risk
+                    eff_mrr = max_release_risk if max_release_risk is not None else parent.max_release_risk
+                    ts = now()
+                    child_id = new_id("MND")
+                    child = TaskMandate(
+                        id=child_id,
+                        project_id=parent.project_id,
+                        task_id=child_task.id,
+                        revision_id=child_revision.id,
+                        parent_mandate_id=parent.id,
+                        root_mandate_id=parent.root_mandate_id,
+                        granted_by_actor_id=actor.actor_id,
+                        human_grantor_id=parent.human_grantor_id,
+                        target_profile_id=target_profile_id,
+                        allowed_actions=actions,
+                        allowed_tools=tools,
+                        allowed_executors=executors,
+                        allowed_path_prefixes=paths,
+                        max_merge_risk=eff_mmr,
+                        max_release_risk=eff_mrr,
+                        budget_envelope=budget,
+                        status="active",
+                        mandate_version=1,
+                        expires_at=expires_at,
+                        created_at=ts,
+                        updated_at=ts,
+                    )
+                    session.add(child)
+                    session.flush()
+                    self._mandate_event_row(
+                        session,
+                        child,
+                        "derived",
+                        actor.actor_id,
+                        payload={"parent_mandate_id": parent.id},
+                    )
+                    self._task_event(
+                        session,
+                        task_id=child_task.id,
+                        event_type="mandate.derived",
+                        actor_id=actor.actor_id,
+                        payload={"mandate_id": child.id, "parent_mandate_id": parent.id},
+                    )
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="mandate.derived",
+                        object_type="task_mandate",
+                        object_id=child.id,
+                        project_id=parent.project_id,
+                        payload={"parent_mandate_id": parent.id},
+                    )
+                    session.flush()
+                    return {"mandate": _mandate(child)}
+
+                return self._idempotent(
+                    session,
+                    f"mandate.derive:{parent_mandate_id}:{child_task_id}",
+                    idempotency_key,
+                    payload,
+                    action,
+                )
+        except DomainError as exc:
+            self._record_rejection(
+                actor,
+                "mandate.derive",
+                "task_mandate",
+                parent_mandate_id,
+                exc.code,
+                project_id=project_id_for_audit,
+            )
+            raise
+
+    def revoke_task_mandate(
+        self,
+        actor: ActorContext,
+        mandate_id: str,
+        *,
+        expected_mandate_version: int,
+        reason: str,
+        idempotency_key: str | None,
+    ) -> dict:
+        if not isinstance(reason, str) or not reason.strip():
+            raise DomainError("validation_error", "reason is required", 422)
+        payload = {
+            "mandate_id": mandate_id,
+            "expected_mandate_version": expected_mandate_version,
+            "reason": reason.strip(),
+            "actor_id": actor.actor_id,
+        }
+        self._sweep_committed()
+        project_id_for_audit: str | None = None
+        try:
+            with self.database.session() as session, session.begin():
+                probe = self._require(session, TaskMandate, mandate_id, "task mandate")
+                project_id_for_audit = probe.project_id
+                self._authorize(session, actor, "mandate.revoke", probe.project_id)
+
+                def action():
+                    mandate = self._require(
+                        session, TaskMandate, mandate_id, "task mandate"
+                    )
+                    if expected_mandate_version != mandate.mandate_version:
+                        raise DomainError(
+                            "mandate_superseded", "mandate_version mismatch", 409
+                        )
+                    descendants = self._collect_active_descendants(session, mandate.id)
+                    ts = now()
+                    cascaded_mandate_ids: list[str] = []
+                    revoked_lease_ids: list[str] = []
+                    for m in [mandate] + descendants:
+                        if m.status != "active":
+                            continue
+                        m.status = "revoked"
+                        m.mandate_version += 1
+                        m.revoked_by = actor.actor_id
+                        m.revoked_at = ts
+                        m.revoke_reason = reason.strip()
+                        m.updated_at = ts
+                        cascaded_mandate_ids.append(m.id)
+                        instance_ids = session.execute(
+                            select(AgentInstance.id).where(
+                                AgentInstance.bound_mandate_id == m.id
+                            )
+                        ).scalars().all()
+                        for iid in instance_ids:
+                            leases = session.execute(
+                                select(ExecutionLease).where(
+                                    ExecutionLease.agent_instance_id == iid,
+                                    ExecutionLease.status == "active",
+                                )
+                            ).scalars().all()
+                            for lease in leases:
+                                self._reclaim_lease(
+                                    session,
+                                    lease,
+                                    status="revoked",
+                                    reason="mandate_revoked",
+                                    audit_actor_type=actor.actor_type,
+                                    audit_actor_id=actor.actor_id,
+                                )
+                                revoked_lease_ids.append(lease.lease_id)
+                        self._mandate_event_row(
+                            session,
+                            m,
+                            "revoked",
+                            actor.actor_id,
+                            payload={"reason": reason.strip()},
+                        )
+                        self._task_event(
+                            session,
+                            task_id=m.task_id,
+                            event_type="mandate.revoked",
+                            actor_id=actor.actor_id,
+                            payload={"mandate_id": m.id, "reason": reason.strip()},
+                        )
+                        self._audit(
+                            session,
+                            actor_type=actor.actor_type,
+                            actor_id=actor.actor_id,
+                            action="mandate.revoked",
+                            object_type="task_mandate",
+                            object_id=m.id,
+                            project_id=m.project_id,
+                            payload={"reason": reason.strip()},
+                        )
+                    session.flush()
+                    return {
+                        "mandate": _mandate(mandate),
+                        "cascaded_mandate_ids": cascaded_mandate_ids,
+                        "revoked_lease_ids": revoked_lease_ids,
+                    }
+
+                return self._idempotent(
+                    session,
+                    f"mandate.revoke:{mandate_id}",
+                    idempotency_key,
+                    payload,
+                    action,
+                )
+        except DomainError as exc:
+            self._record_rejection(
+                actor,
+                "mandate.revoke",
+                "task_mandate",
+                mandate_id,
+                exc.code,
+                project_id=project_id_for_audit,
+            )
+            raise
+
+    def authorize_execution_point(
+        self,
+        actor: ActorContext,
+        *,
+        mandate_id: str | None,
+        expected_mandate_version: int | None,
+        agent_instance_id: str,
+        session_id: str,
+        project_id: str,
+        action: str,
+        tool_name: str | None = None,
+        target_path: str | None = None,
+        executor_kind: str | None = None,
+    ) -> dict:
+        try:
+            with self.database.session() as session, session.begin():
+                if actor.actor_type not in {SUPREME, DEVELOPER, AGENT, WORKER}:
+                    raise DomainError(
+                        "forbidden", "actor is not permitted to authorize execution", 403
+                    )
+                if not isinstance(action, str) or not action.strip():
+                    raise DomainError("validation_error", "action is required", 422)
+                inst = self._require_agent_instance(session, agent_instance_id)
+                if inst.project_id != project_id:
+                    raise DomainError(
+                        "cross_project_mandate_denied",
+                        "agent instance belongs to another project",
+                        403,
+                    )
+                sess = self._require(session, AgentSession, session_id, "agent session")
+                if sess.agent_instance_id != inst.id:
+                    raise DomainError(
+                        "invalid_daemon_binding",
+                        "session does not belong to agent instance",
+                        422,
+                    )
+                if sess.status != "active":
+                    raise DomainError("stale_session", "session is not active", 409)
+                self._legacy_lease_gate(
+                    session,
+                    self._active_lease_for_session(session, session_id)
+                    or self._active_lease_for_instance(session, inst.id),
+                )
+                if not mandate_id:
+                    raise DomainError(
+                        "mandate_required", "active Task Mandate is required", 403
+                    )
+                mandate_row = self._require(
+                    session, TaskMandate, mandate_id, "task mandate"
+                )
+                task_row = self._require(session, Task, mandate_row.task_id, "task")
+                mandate = self._verify_active_mandate(
+                    session,
+                    mandate_id,
+                    project_id=project_id,
+                    task=task_row,
+                    profile_id=inst.profile_id,
+                    executor_kind=executor_kind,
+                )
+                if (
+                    expected_mandate_version is not None
+                    and mandate.mandate_version != expected_mandate_version
+                ):
+                    raise DomainError(
+                        "mandate_superseded", "mandate_version mismatch", 409
+                    )
+                grantor = self._require(
+                    session, AgentIdentity, mandate.human_grantor_id, "human grantor"
+                )
+                if grantor.kind != "human" or grantor.status != "active":
+                    raise DomainError(
+                        "mandate_revoked", "human grantor is not active", 403
+                    )
+                grantor_membership = None
+                if grantor.actor_type != SUPREME:
+                    grantor_membership = session.execute(
+                        select(ProjectMembership).where(
+                            ProjectMembership.project_id == project_id,
+                            ProjectMembership.actor_id == grantor.id,
+                        )
+                    ).scalar_one_or_none()
+                    if grantor_membership is None:
+                        raise DomainError(
+                            "mandate_revoked", "human grantor membership removed", 403
+                        )
+                self._revalidate_grantor_caps(
+                    grantor,
+                    grantor_membership,
+                    action,
+                    mandate.max_merge_risk,
+                    mandate.max_release_risk,
+                )
+                if action not in mandate.allowed_actions:
+                    raise DomainError(
+                        "mandate_scope_exceeded", f"action not allowed: {action}", 403
+                    )
+                if tool_name is not None and (
+                    not mandate.allowed_tools or tool_name not in mandate.allowed_tools
+                ):
+                    raise DomainError(
+                        "mandate_scope_exceeded", f"tool not allowed: {tool_name}", 403
+                    )
+                if (
+                    executor_kind is not None
+                    and mandate.allowed_executors
+                    and executor_kind not in mandate.allowed_executors
+                ):
+                    raise DomainError(
+                        "mandate_scope_exceeded",
+                        f"executor not allowed: {executor_kind}",
+                        403,
+                    )
+                if target_path is not None:
+                    norm = self._norm_relative_path(target_path)
+                    if norm is None or not self._path_in_prefixes(
+                        norm, mandate.allowed_path_prefixes
+                    ):
+                        raise DomainError(
+                            "mandate_scope_exceeded",
+                            f"path not allowed: {target_path}",
+                            403,
+                        )
+                profile = self._require(
+                    session, AgentProfile, inst.profile_id, "agent profile"
+                )
+                if profile.project_id != project_id:
+                    raise DomainError(
+                        "cross_project_mandate_denied",
+                        "agent profile belongs to another project",
+                        403,
+                    )
+                if profile.status != "active":
+                    raise DomainError(
+                        "mandate_scope_exceeded",
+                        "agent profile is not active",
+                        403,
+                    )
+                profile_actions = list(profile.allowed_actions or [])
+                profile_tools = list(profile.allowed_tools or [])
+                profile_executors = list(profile.allowed_executors or [])
+                profile_prefixes = list(profile.allowed_path_prefixes or [])
+                if action not in profile_actions:
+                    raise DomainError(
+                        "mandate_scope_exceeded",
+                        f"action not allowed by profile: {action}",
+                        403,
+                    )
+                if tool_name is not None and tool_name not in profile_tools:
+                    raise DomainError(
+                        "mandate_scope_exceeded",
+                        f"tool not allowed by profile: {tool_name}",
+                        403,
+                    )
+                if executor_kind is not None and executor_kind not in profile_executors:
+                    raise DomainError(
+                        "mandate_scope_exceeded",
+                        f"executor not allowed by profile: {executor_kind}",
+                        403,
+                    )
+                if target_path is not None:
+                    norm = self._norm_relative_path(target_path)
+                    if norm is None or not self._path_in_prefixes(
+                        norm, profile_prefixes
+                    ):
+                        raise DomainError(
+                            "mandate_scope_exceeded",
+                            f"path not allowed by profile: {target_path}",
+                            403,
+                        )
+                grantor_project_cap = None
+                if grantor.actor_type != SUPREME:
+                    grantor_project_cap = PROJECT_ROLE_CAP.get(
+                        grantor_membership.project_role,
+                        grantor_membership.project_role,
+                    )
+                effective_scope = {
+                    "actions": self._human_capable_actions(
+                        grantor.actor_type,
+                        grantor_project_cap,
+                        self._intersect_str_scope(
+                            mandate.allowed_actions, profile_actions
+                        ),
+                    ),
+                    "tools": self._intersect_str_scope(
+                        mandate.allowed_tools, profile_tools
+                    ),
+                    "executors": self._intersect_str_scope(
+                        mandate.allowed_executors, profile_executors
+                    ),
+                    "path_prefixes": self._intersect_path_prefixes(
+                        mandate.allowed_path_prefixes, profile_prefixes
+                    ),
+                }
+                return {
+                    "authorized": True,
+                    "mandate_version": mandate.mandate_version,
+                    "effective_scope": effective_scope,
+                    "execution_token": sign_execution_token(
+                        {
+                            "actor_id": actor.actor_id,
+                            "project_id": project_id,
+                            "action": action,
+                            "tool_name": tool_name,
+                            "target_path": target_path,
+                            "mandate_id": mandate_id,
+                        }
+                    ),
+                }
+        except DomainError as exc:
+            self._record_mandate_rejection(
+                actor, mandate_id, agent_instance_id, action, exc.code, project_id
+            )
+            raise
+
+    # ------------------------------------------------------------------
+    # Phase 1 Slice 3: Multi-dimensional atomic Budget Engine (contracts §3)
+    # ------------------------------------------------------------------
+
+    BOUND_ENFORCEMENT_MODES = (
+        "native_hard_cap",
+        "gateway_hard_cap",
+        "deterministic_local",
+        "unenforceable",
+    )
+    BUDGET_DIMENSIONS = ("slots", "calls", "tokens", "cost_micros")
+
+    @staticmethod
+    def _budget_pool_view(row: BudgetPool) -> dict:
+        return {
+            "id": row.id,
+            "project_id": row.project_id,
+            "pool_key": row.pool_key,
+            "account_entry_id": row.account_entry_id,
+            "max_concurrent_slots": row.max_concurrent_slots,
+            "max_calls": row.max_calls,
+            "max_total_tokens": row.max_total_tokens,
+            "max_cost_micros": row.max_cost_micros,
+            "enforce_token_cap": bool(row.enforce_token_cap),
+            "enforce_cost_cap": bool(row.enforce_cost_cap),
+            "active_slots_held": row.active_slots_held,
+            "reserved_calls": row.reserved_calls,
+            "settled_calls": row.settled_calls,
+            "conservative_held_calls": row.conservative_held_calls,
+            "reserved_tokens": row.reserved_tokens,
+            "settled_tokens": row.settled_tokens,
+            "conservative_held_tokens": row.conservative_held_tokens,
+            "reserved_cost_micros": row.reserved_cost_micros,
+            "settled_cost_micros": row.settled_cost_micros,
+            "conservative_held_cost_micros": row.conservative_held_cost_micros,
+            "status": row.status,
+            "version": row.version,
+            "created_at": row.created_at,
+            "updated_at": row.updated_at,
+        }
+
+    @staticmethod
+    def _budget_envelope_view(row: TaskBudgetEnvelope) -> dict:
+        return {
+            "id": row.id,
+            "project_id": row.project_id,
+            "pool_id": row.pool_id,
+            "task_id": row.task_id,
+            "mandate_id": row.mandate_id,
+            "parent_envelope_id": row.parent_envelope_id,
+            "root_envelope_id": row.root_envelope_id,
+            "max_concurrent_slots": row.max_concurrent_slots,
+            "max_calls": row.max_calls,
+            "max_total_tokens": row.max_total_tokens,
+            "max_cost_micros": row.max_cost_micros,
+            "active_slots_held": row.active_slots_held,
+            "reserved_calls": row.reserved_calls,
+            "settled_calls": row.settled_calls,
+            "conservative_held_calls": row.conservative_held_calls,
+            "reserved_tokens": row.reserved_tokens,
+            "settled_tokens": row.settled_tokens,
+            "conservative_held_tokens": row.conservative_held_tokens,
+            "reserved_cost_micros": row.reserved_cost_micros,
+            "settled_cost_micros": row.settled_cost_micros,
+            "conservative_held_cost_micros": row.conservative_held_cost_micros,
+            "version": row.version,
+            "created_at": row.created_at,
+            "updated_at": row.updated_at,
+        }
+
+    @staticmethod
+    def _budget_reservation_view(row: BudgetReservation) -> dict:
+        return {
+            "id": row.id,
+            "project_id": row.project_id,
+            "pool_id": row.pool_id,
+            "envelope_id": row.envelope_id,
+            "root_envelope_id": row.root_envelope_id,
+            "task_id": row.task_id,
+            "mandate_id": row.mandate_id,
+            "lease_id": row.lease_id,
+            "attempt_id": row.attempt_id,
+            "agent_instance_id": row.agent_instance_id,
+            "session_id": row.session_id,
+            "executor_kind": row.executor_kind,
+            "bound_enforcement_mode": row.bound_enforcement_mode,
+            "status": row.status,
+            "dispatch_committed": row.dispatch_committed,
+            "active_slot_held": row.active_slot_held,
+            "usage_kind": row.usage_kind,
+            "overrun_recorded": row.overrun_recorded,
+            "reserved_slots": row.reserved_slots,
+            "reserved_calls": row.reserved_calls,
+            "reserved_tokens": row.reserved_tokens,
+            "reserved_cost_micros": row.reserved_cost_micros,
+            "actual_calls": row.actual_calls,
+            "actual_tokens": row.actual_tokens,
+            "actual_cost_micros": row.actual_cost_micros,
+            "held_calls": row.held_calls,
+            "held_tokens": row.held_tokens,
+            "held_cost_micros": row.held_cost_micros,
+            "created_at": row.created_at,
+            "updated_at": row.updated_at,
+            "settled_at": row.settled_at,
+            "version": row.version,
+        }
+
+    @staticmethod
+    def _budget_snapshot(row) -> dict:
+        return {
+            "active_slots_held": row.active_slots_held,
+            "reserved_calls": row.reserved_calls,
+            "settled_calls": row.settled_calls,
+            "conservative_held_calls": row.conservative_held_calls,
+            "reserved_tokens": row.reserved_tokens,
+            "settled_tokens": row.settled_tokens,
+            "conservative_held_tokens": row.conservative_held_tokens,
+            "reserved_cost_micros": row.reserved_cost_micros,
+            "settled_cost_micros": row.settled_cost_micros,
+            "conservative_held_cost_micros": row.conservative_held_cost_micros,
+        }
+
+    def _budget_ledger(
+        self,
+        session: Session,
+        *,
+        event_kind: str,
+        reservation_id: str | None,
+        project_id: str,
+        pool_id: str | None,
+        envelope_id: str | None,
+        actor_type: str,
+        actor_id: str,
+        before: dict | None,
+        after: dict | None,
+        payload: dict | None,
+    ) -> None:
+        session.add(
+            BudgetLedgerEvent(
+                id=new_id("BLE"),
+                reservation_id=reservation_id,
+                project_id=project_id,
+                pool_id=pool_id,
+                envelope_id=envelope_id,
+                event_kind=event_kind,
+                before_json=json.dumps(before or {}, ensure_ascii=False, sort_keys=True),
+                after_json=json.dumps(after or {}, ensure_ascii=False, sort_keys=True),
+                payload_json=json.dumps(
+                    payload or {}, ensure_ascii=False, sort_keys=True
+                ),
+                actor_type=actor_type,
+                actor_id=actor_id,
+                created_at=now(),
+            )
+        )
+
+    def _envelope_chain(
+        self, session: Session, leaf: TaskBudgetEnvelope
+    ) -> list[TaskBudgetEnvelope]:
+        chain: list[TaskBudgetEnvelope] = []
+        seen: set[str] = set()
+        current: TaskBudgetEnvelope | None = leaf
+        while current is not None:
+            if current.id in seen:
+                raise DomainError(
+                    "validation_error", "cyclic task budget envelope chain", 422
+                )
+            seen.add(current.id)
+            chain.append(current)
+            if current.parent_envelope_id is None:
+                break
+            current = self._require(
+                session,
+                TaskBudgetEnvelope,
+                current.parent_envelope_id,
+                "parent budget envelope",
+            )
+        chain.reverse()
+        return chain
+
+    def _lock_budget_chain(
+        self, session: Session, pool: BudgetPool, leaf: TaskBudgetEnvelope
+    ) -> list[TaskBudgetEnvelope]:
+        """固定锁序：① budget_pools 行 → ② root→leaf 信封链行。
+
+        SQLite 在 BEGIN IMMEDIATE 下写事务互斥；按此顺序加载行固化单事务
+        内的锁序，防止未来多库后端下的死锁。"""
+        chain = self._envelope_chain(session, leaf)
+        session.execute(select(BudgetPool).where(BudgetPool.id == pool.id))
+        session.flush()
+        for env_row in chain:
+            session.execute(
+                select(TaskBudgetEnvelope).where(TaskBudgetEnvelope.id == env_row.id)
+            )
+            session.flush()
+        return chain
+
+    @staticmethod
+    def _budget_dimension_values(
+        row, dimension: str
+    ) -> tuple[int, int, int]:
+        """返回 (occupied, conservative_held, limit)：occupied = settled + reserved + conservative_held；
+        slots 维度 occupied 即 active_slots_held。"""
+        if dimension == "slots":
+            return row.active_slots_held, 0, row.max_concurrent_slots
+        if dimension == "calls":
+            occupied = (
+                row.reserved_calls
+                + row.settled_calls
+                + row.conservative_held_calls
+            )
+            return occupied, row.conservative_held_calls, row.max_calls
+        if dimension == "tokens":
+            occupied = (
+                row.reserved_tokens
+                + row.settled_tokens
+                + row.conservative_held_tokens
+            )
+            return occupied, row.conservative_held_tokens, row.max_total_tokens
+        occupied = (
+            row.reserved_cost_micros
+            + row.settled_cost_micros
+            + row.conservative_held_cost_micros
+        )
+        return occupied, row.conservative_held_cost_micros, row.max_cost_micros
+
+    def _budget_check_dimensions(
+        self,
+        row,
+        *,
+        dimension_requests: dict,
+        token_cap_enabled: bool,
+        cost_cap_enabled: bool,
+        error_code: str,
+        entity_kind: str,
+    ) -> None:
+        for dimension in self.BUDGET_DIMENSIONS:
+            if dimension == "tokens" and not token_cap_enabled:
+                continue
+            if dimension == "cost_micros" and not cost_cap_enabled:
+                continue
+            request = dimension_requests.get(dimension, 0)
+            occupied, held, limit = self._budget_dimension_values(row, dimension)
+            if occupied + request <= limit:
+                continue
+            details: dict = {"dimension": dimension, "entity": entity_kind}
+            if dimension != "slots" and held > 0:
+                details["conservative_held_calls"] = row.conservative_held_calls
+                details["conservative_held_tokens"] = row.conservative_held_tokens
+                details["conservative_held_cost_micros"] = (
+                    row.conservative_held_cost_micros
+                )
+                raise DomainError(
+                    "budget_conservative_hold_blocked",
+                    "conservative held usage exhausts the remaining budget",
+                    409,
+                    details,
+                )
+            raise DomainError(
+                error_code,
+                f"budget {dimension} limit exceeded",
+                409,
+                details,
+            )
+
+    @staticmethod
+    def _budget_apply_reserve_delta(
+        row, *, slots: int, calls: int, tokens: int, cost: int
+    ) -> None:
+        row.active_slots_held += slots
+        row.reserved_calls += calls
+        row.reserved_tokens += tokens
+        row.reserved_cost_micros += cost
+        row.version += 1
+
+    @staticmethod
+    def _budget_int(value, name: str, *, minimum: int = 0) -> int:
+        if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
+            raise DomainError("validation_error", f"invalid {name}", 422)
+        return value
+
+    def _create_budget_pool(self, actor, project_id, *, pool_key, max_concurrent_slots, max_calls, max_total_tokens, max_cost_micros, enforce_token_cap, enforce_cost_cap, account_entry_id, idempotency_key) -> dict:
+        payload = {
+            "project_id": project_id,
+            "pool_key": pool_key,
+            "max_concurrent_slots": max_concurrent_slots,
+            "max_calls": max_calls,
+            "max_total_tokens": max_total_tokens,
+            "max_cost_micros": max_cost_micros,
+            "enforce_token_cap": bool(enforce_token_cap),
+            "enforce_cost_cap": bool(enforce_cost_cap),
+            "account_entry_id": account_entry_id,
+            "actor_id": actor.actor_id,
+        }
+        self._sweep_committed()
+        try:
+            with self.database.session() as session, session.begin():
+                project_probe = self._require(session, Project, project_id, "project")
+                self._authorize(
+                    session, actor, "budget.pool.create", project_probe.id
+                )
+
+                def action():
+                    if (
+                        not isinstance(pool_key, str)
+                        or not 1 <= len(pool_key.strip()) <= 64
+                    ):
+                        raise DomainError("validation_error", "invalid pool_key", 422)
+                    self._budget_int(max_concurrent_slots, "max_concurrent_slots", minimum=1)
+                    self._budget_int(max_calls, "max_calls")
+                    self._budget_int(max_total_tokens, "max_total_tokens")
+                    self._budget_int(max_cost_micros, "max_cost_micros")
+                    if account_entry_id is not None:
+                        entry = self._require(
+                            session, AccountPoolEntry, account_entry_id, "account pool entry"
+                        )
+                        if entry.project_id != project_id:
+                            raise DomainError(
+                                "validation_error",
+                                "account pool entry belongs to another project",
+                                422,
+                            )
+                    existing = session.execute(
+                        select(BudgetPool).where(
+                            BudgetPool.project_id == project_id,
+                            BudgetPool.pool_key == pool_key.strip(),
+                        )
+                    ).scalar_one_or_none()
+                    if existing is not None:
+                        raise DomainError(
+                            "validation_error", "budget pool_key already exists", 422
+                        )
+                    ts = now()
+                    pool = BudgetPool(
+                        id=new_id("BPL"),
+                        project_id=project_id,
+                        pool_key=pool_key.strip(),
+                        account_entry_id=account_entry_id,
+                        max_concurrent_slots=max_concurrent_slots,
+                        max_calls=max_calls,
+                        max_total_tokens=max_total_tokens,
+                        max_cost_micros=max_cost_micros,
+                        enforce_token_cap=1 if enforce_token_cap else 0,
+                        enforce_cost_cap=1 if enforce_cost_cap else 0,
+                        status="active",
+                        version=1,
+                        created_by=actor.actor_id,
+                        created_at=ts,
+                        updated_at=ts,
+                    )
+                    session.add(pool)
+                    session.flush()
+                    self._budget_ledger(
+                        session,
+                        event_kind="pool_created",
+                        reservation_id=None,
+                        project_id=project_id,
+                        pool_id=pool.id,
+                        envelope_id=None,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        before=None,
+                        after=self._budget_snapshot(pool),
+                        payload={"pool_key": pool.pool_key},
+                    )
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="budget.pool.create",
+                        object_type="budget_pool",
+                        object_id=pool.id,
+                        project_id=project_id,
+                        payload={"pool_key": pool.pool_key},
+                    )
+                    return {"pool": self._budget_pool_view(pool)}
+
+                return self._idempotent(
+                    session, "budget.pool.create", idempotency_key, payload, action
+                )
+        except IntegrityError as exc:
+            raise DomainError("validation_error", "budget pool already exists", 422) from exc
+        except OperationalError as exc:
+            if "database is locked" in str(exc).lower():
+                raise DomainError(
+                    "budget_conflict", "concurrent budget pool creation", 409
+                ) from exc
+            raise
+        except DomainError as exc:
+            self._record_rejection(
+                actor, "budget.pool.create", "project", project_id, exc.code
+            )
+            raise
+
+    def create_budget_pool(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        pool_key: str,
+        max_concurrent_slots: int,
+        max_calls: int,
+        max_total_tokens: int,
+        max_cost_micros: int = 0,
+        enforce_token_cap: bool = True,
+        enforce_cost_cap: bool = False,
+        account_entry_id: str | None = None,
+        idempotency_key: str | None,
+    ) -> dict:
+        return self._create_budget_pool(
+            actor,
+            project_id,
+            pool_key=pool_key,
+            max_concurrent_slots=max_concurrent_slots,
+            max_calls=max_calls,
+            max_total_tokens=max_total_tokens,
+            max_cost_micros=max_cost_micros,
+            enforce_token_cap=enforce_token_cap,
+            enforce_cost_cap=enforce_cost_cap,
+            account_entry_id=account_entry_id,
+            idempotency_key=idempotency_key,
+        )
+
+    def allocate_task_budget_envelope(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        pool_id: str,
+        mandate_id: str,
+        parent_envelope_id: str | None = None,
+        max_concurrent_slots: int,
+        max_calls: int,
+        max_total_tokens: int,
+        max_cost_micros: int = 0,
+        idempotency_key: str | None,
+    ) -> dict:
+        payload = {
+            "task_id": task_id,
+            "pool_id": pool_id,
+            "mandate_id": mandate_id,
+            "parent_envelope_id": parent_envelope_id,
+            "max_concurrent_slots": max_concurrent_slots,
+            "max_calls": max_calls,
+            "max_total_tokens": max_total_tokens,
+            "max_cost_micros": max_cost_micros,
+            "actor_id": actor.actor_id,
+        }
+        self._sweep_committed()
+        try:
+            with self._immediate_write_session() as session:
+                task_probe = self._require(session, Task, task_id, "task")
+                self._authorize(
+                    session, actor, "budget.envelope.allocate", task_probe.project_id
+                )
+
+                def action():
+                    task = self._require(session, Task, task_id, "task")
+                    pool = self._require(session, BudgetPool, pool_id, "budget pool")
+                    if pool.project_id != task.project_id:
+                        raise DomainError(
+                            "validation_error",
+                            "budget pool belongs to another project",
+                            422,
+                        )
+                    if pool.status != "active":
+                        raise DomainError(
+                            "budget_pool_not_active", "budget pool is not active", 409
+                        )
+                    mandate = self._require(session, TaskMandate, mandate_id, "task mandate")
+                    if mandate.project_id != task.project_id:
+                        raise DomainError(
+                            "cross_project_mandate_denied",
+                            "mandate project does not match task project",
+                            403,
+                        )
+                    if mandate.task_id != task.id:
+                        raise DomainError(
+                            "mandate_scope_exceeded",
+                            "mandate does not belong to target task",
+                            403,
+                        )
+                    if mandate.status != "active":
+                        raise DomainError(
+                            "mandate_superseded", "task mandate is not active", 409
+                        )
+                    self._budget_int(
+                        max_concurrent_slots, "max_concurrent_slots", minimum=1
+                    )
+                    self._budget_int(max_calls, "max_calls")
+                    self._budget_int(max_total_tokens, "max_total_tokens")
+                    self._budget_int(max_cost_micros, "max_cost_micros")
+                    ts = now()
+                    envelope_id = new_id("ENV")
+                    parent: TaskBudgetEnvelope | None = None
+                    if parent_envelope_id is None:
+                        root_envelope_id = envelope_id
+                    else:
+                        parent = self._require(
+                            session,
+                            TaskBudgetEnvelope,
+                            parent_envelope_id,
+                            "parent budget envelope",
+                        )
+                        if parent.pool_id != pool.id:
+                            raise DomainError(
+                                "validation_error",
+                                "parent envelope belongs to another budget pool",
+                                422,
+                            )
+                        if parent.project_id != task.project_id:
+                            raise DomainError(
+                                "validation_error",
+                                "parent envelope belongs to another project",
+                                422,
+                            )
+                        root_envelope_id = parent.root_envelope_id
+                        # §3.4 固定锁序：① budget_pools 行 → ② root→parent 信封链行。
+                        # BEGIN IMMEDIATE 下双并发划拨在此串行化，杜绝同时读到旧合计双双超分。
+                        self._lock_budget_chain(session, pool, parent)
+                        sibling_occupied = {
+                            "slots": 0,
+                            "calls": 0,
+                            "tokens": 0,
+                            "cost_micros": 0,
+                        }
+                        sibling_allocated = {
+                            "slots": 0,
+                            "calls": 0,
+                            "tokens": 0,
+                            "cost_micros": 0,
+                        }
+                        siblings = session.execute(
+                            select(TaskBudgetEnvelope).where(
+                                TaskBudgetEnvelope.parent_envelope_id == parent.id
+                            )
+                        ).scalars().all()
+                        for sibling in siblings:
+                            sibling_task = session.get(Task, sibling.task_id)
+                            cancelled = (
+                                sibling_task is not None
+                                and sibling_task.lifecycle_status == "cancelled"
+                            )
+                            if cancelled:
+                                # 取消子信封按其实际占用计入，不按未用配额
+                                sibling_allocated["slots"] += sibling.active_slots_held
+                                sibling_allocated["calls"] += (
+                                    sibling.reserved_calls
+                                    + sibling.settled_calls
+                                    + sibling.conservative_held_calls
+                                )
+                                sibling_allocated["tokens"] += (
+                                    sibling.reserved_tokens
+                                    + sibling.settled_tokens
+                                    + sibling.conservative_held_tokens
+                                )
+                                sibling_allocated["cost_micros"] += (
+                                    sibling.reserved_cost_micros
+                                    + sibling.settled_cost_micros
+                                    + sibling.conservative_held_cost_micros
+                                )
+                            else:
+                                sibling_allocated["slots"] += sibling.max_concurrent_slots
+                                sibling_allocated["calls"] += sibling.max_calls
+                                sibling_allocated["tokens"] += sibling.max_total_tokens
+                                sibling_allocated["cost_micros"] += sibling.max_cost_micros
+                            sibling_occupied["slots"] += sibling.active_slots_held
+                            sibling_occupied["calls"] += (
+                                sibling.reserved_calls
+                                + sibling.settled_calls
+                                + sibling.conservative_held_calls
+                            )
+                            sibling_occupied["tokens"] += (
+                                sibling.reserved_tokens
+                                + sibling.settled_tokens
+                                + sibling.conservative_held_tokens
+                            )
+                            sibling_occupied["cost_micros"] += (
+                                sibling.reserved_cost_micros
+                                + sibling.settled_cost_micros
+                                + sibling.conservative_held_cost_micros
+                            )
+                        # 父信封自身直接占用 = 父聚合占用 − 已向上归集的子孙实际占用，
+                        # 避免把子信封消耗与父直接预留重复相加
+                        parent_direct = {
+                            "slots": max(
+                                0, parent.active_slots_held - sibling_occupied["slots"]
+                            ),
+                            "calls": max(
+                                0,
+                                (
+                                    parent.reserved_calls
+                                    + parent.settled_calls
+                                    + parent.conservative_held_calls
+                                )
+                                - sibling_occupied["calls"],
+                            ),
+                            "tokens": max(
+                                0,
+                                (
+                                    parent.reserved_tokens
+                                    + parent.settled_tokens
+                                    + parent.conservative_held_tokens
+                                )
+                                - sibling_occupied["tokens"],
+                            ),
+                            "cost_micros": max(
+                                0,
+                                (
+                                    parent.reserved_cost_micros
+                                    + parent.settled_cost_micros
+                                    + parent.conservative_held_cost_micros
+                                )
+                                - sibling_occupied["cost_micros"],
+                            ),
+                        }
+                        limits = {
+                            "slots": parent.max_concurrent_slots,
+                            "calls": parent.max_calls,
+                            "tokens": parent.max_total_tokens,
+                            "cost_micros": parent.max_cost_micros,
+                        }
+                        requests = {
+                            "slots": max_concurrent_slots,
+                            "calls": max_calls,
+                            "tokens": max_total_tokens,
+                            "cost_micros": max_cost_micros,
+                        }
+                        for dimension in self.BUDGET_DIMENSIONS:
+                            if (
+                                sibling_allocated[dimension]
+                                + parent_direct[dimension]
+                                + requests[dimension]
+                                > limits[dimension]
+                            ):
+                                raise DomainError(
+                                    "parent_budget_exceeded",
+                                    "envelope allocation exceeds parent envelope limit",
+                                    409,
+                                    {"dimension": dimension},
+                                )
+                    envelope = TaskBudgetEnvelope(
+                        id=envelope_id,
+                        project_id=task.project_id,
+                        pool_id=pool.id,
+                        task_id=task.id,
+                        mandate_id=mandate.id,
+                        parent_envelope_id=parent.id if parent is not None else None,
+                        root_envelope_id=root_envelope_id,
+                        max_concurrent_slots=max_concurrent_slots,
+                        max_calls=max_calls,
+                        max_total_tokens=max_total_tokens,
+                        max_cost_micros=max_cost_micros,
+                        version=1,
+                        created_at=ts,
+                        updated_at=ts,
+                    )
+                    session.add(envelope)
+                    session.flush()
+                    self._budget_ledger(
+                        session,
+                        event_kind="envelope_allocated",
+                        reservation_id=None,
+                        project_id=task.project_id,
+                        pool_id=pool.id,
+                        envelope_id=envelope.id,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        before=None,
+                        after=self._budget_snapshot(envelope),
+                        payload={"parent_envelope_id": parent_envelope_id},
+                    )
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="budget.envelope.allocate",
+                        object_type="task_budget_envelope",
+                        object_id=envelope.id,
+                        project_id=task.project_id,
+                        payload={"pool_id": pool.id, "mandate_id": mandate.id},
+                    )
+                    return {
+                        "envelope": self._budget_envelope_view(envelope),
+                        "parent_envelope": (
+                            self._budget_envelope_view(parent) if parent else None
+                        ),
+                    }
+
+                return self._idempotent(
+                    session,
+                    "budget.envelope.allocate",
+                    idempotency_key,
+                    payload,
+                    action,
+                )
+        except IntegrityError as exc:
+            raise DomainError(
+                "validation_error", "envelope allocation conflict", 422
+            ) from exc
+        except OperationalError as exc:
+            if "database is locked" in str(exc).lower():
+                raise DomainError(
+                    "budget_conflict", "concurrent envelope allocation", 409
+                ) from exc
+            raise
+        except DomainError as exc:
+            self._record_rejection(
+                actor, "budget.envelope.allocate", "task", task_id, exc.code
+            )
+            raise
+
+    def reserve_budget(
+        self,
+        actor: ActorContext,
+        *,
+        envelope_id: str,
+        mandate_id: str,
+        expected_mandate_version: int,
+        agent_instance_id: str,
+        session_id: str,
+        lease_id: str | None = None,
+        attempt_id: str | None = None,
+        executor_kind: str,
+        bound_enforcement_mode: str,
+        slots: int = 1,
+        calls: int = 1,
+        bound_tokens: int,
+        bound_cost_micros: int = 0,
+        idempotency_key: str | None,
+    ) -> dict:
+        """单事务多维原子预留；沿叶子->根信封->预算池同步扣占余量。"""
+        payload = {
+            "envelope_id": envelope_id,
+            "mandate_id": mandate_id,
+            "expected_mandate_version": expected_mandate_version,
+            "agent_instance_id": agent_instance_id,
+            "session_id": session_id,
+            "lease_id": lease_id,
+            "attempt_id": attempt_id,
+            "executor_kind": executor_kind,
+            "bound_enforcement_mode": bound_enforcement_mode,
+            "slots": slots,
+            "calls": calls,
+            "bound_tokens": bound_tokens,
+            "bound_cost_micros": bound_cost_micros,
+            "actor_id": actor.actor_id,
+        }
+        self._sweep_committed()
+        try:
+            with self._immediate_write_session() as session:
+                envelope_probe = self._require(
+                    session, TaskBudgetEnvelope, envelope_id, "task budget envelope"
+                )
+                self._authorize(
+                    session, actor, "budget.reserve", envelope_probe.project_id
+                )
+
+                def action():
+                    envelope = self._require(
+                        session, TaskBudgetEnvelope, envelope_id, "task budget envelope"
+                    )
+                    pool = self._require(
+                        session, BudgetPool, envelope.pool_id, "budget pool"
+                    )
+                    if pool.status != "active":
+                        raise DomainError(
+                            "budget_pool_not_active", "budget pool is not active", 409
+                        )
+                    mandate = self._require(
+                        session, TaskMandate, mandate_id, "task mandate"
+                    )
+                    if mandate.project_id != envelope.project_id:
+                        raise DomainError(
+                            "cross_project_mandate_denied",
+                            "mandate project does not match envelope project",
+                            403,
+                        )
+                    if mandate.task_id != envelope.task_id:
+                        raise DomainError(
+                            "mandate_scope_exceeded",
+                            "mandate does not belong to envelope task",
+                            403,
+                        )
+                    if mandate.status == "revoked":
+                        raise DomainError(
+                            "mandate_revoked", "task mandate has been revoked", 403
+                        )
+                    if mandate.status == "expired":
+                        raise DomainError(
+                            "mandate_expired", "task mandate has expired", 403
+                        )
+                    if mandate.expires_at:
+                        exp = self._parse_time(mandate.expires_at)
+                        if exp is not None and datetime.now(timezone.utc) >= exp:
+                            raise DomainError(
+                                "mandate_expired", "task mandate has expired", 403
+                            )
+                    if mandate.status != "active":
+                        raise DomainError(
+                            "mandate_superseded", "task mandate is not active", 409
+                        )
+                    if mandate.mandate_version != expected_mandate_version:
+                        raise DomainError(
+                            "mandate_superseded",
+                            "mandate version does not match expected version",
+                            409,
+                        )
+                    if (
+                        mandate.allowed_executors
+                        and executor_kind not in mandate.allowed_executors
+                    ):
+                        raise DomainError(
+                            "mandate_scope_exceeded",
+                            "executor_kind is not permitted by mandate",
+                            403,
+                        )
+                    instance = self._require(
+                        session, AgentInstance, agent_instance_id, "agent instance"
+                    )
+                    if instance.project_id != envelope.project_id:
+                        raise DomainError(
+                            "cross_project_reservation_denied",
+                            "agent instance belongs to another project",
+                            403,
+                        )
+                    agent_session = self._require(
+                        session, AgentSession, session_id, "agent session"
+                    )
+                    if agent_session.agent_instance_id != instance.id:
+                        raise DomainError(
+                            "validation_error",
+                            "session does not belong to agent instance",
+                            422,
+                        )
+                    if agent_session.project_id != envelope.project_id:
+                        raise DomainError(
+                            "cross_project_reservation_denied",
+                            "session belongs to another project",
+                            403,
+                        )
+                    if (
+                        agent_session.mandate_id is not None
+                        and agent_session.mandate_id != mandate.id
+                    ):
+                        raise DomainError(
+                            "mandate_scope_exceeded",
+                            "session is bound to another mandate",
+                            403,
+                        )
+                    if lease_id is not None:
+                        lease = self._require(
+                            session, ExecutionLease, lease_id, "execution lease"
+                        )
+                        if lease.mandate_id is None:
+                            lease.mandate_id = mandate_id
+                        if lease.task_id != envelope.task_id:
+                            raise DomainError(
+                                "validation_error",
+                                "lease does not belong to envelope task",
+                                422,
+                            )
+                    if attempt_id is not None:
+                        attempt = self._require(
+                            session, ExecutionAttempt, attempt_id, "execution attempt"
+                        )
+                        if attempt.task_id != envelope.task_id:
+                            raise DomainError(
+                                "validation_error",
+                                "attempt does not belong to envelope task",
+                                422,
+                            )
+                    if bound_enforcement_mode not in self.BOUND_ENFORCEMENT_MODES:
+                        raise DomainError(
+                            "validation_error", "invalid bound_enforcement_mode", 422
+                        )
+                    self._budget_int(slots, "slots", minimum=1)
+                    self._budget_int(calls, "calls", minimum=1)
+                    self._budget_int(bound_tokens, "bound_tokens")
+                    self._budget_int(bound_cost_micros, "bound_cost_micros")
+                    if pool.enforce_token_cap and (
+                        bound_enforcement_mode == "unenforceable" or bound_tokens <= 0
+                    ):
+                        raise DomainError(
+                            "budget_bound_unenforceable",
+                            "executor channel cannot enforce the declared token bound",
+                            409,
+                            {
+                                "pool_id": pool.id,
+                                "bound_enforcement_mode": bound_enforcement_mode,
+                            },
+                        )
+                    if pool.enforce_cost_cap and (
+                        bound_enforcement_mode == "unenforceable"
+                    ):
+                        raise DomainError(
+                            "budget_bound_unenforceable",
+                            "executor channel cannot enforce the declared cost bound",
+                            409,
+                            {
+                                "pool_id": pool.id,
+                                "bound_enforcement_mode": bound_enforcement_mode,
+                            },
+                        )
+                    chain = self._lock_budget_chain(session, pool, envelope)
+                    if chain[0].id != envelope.root_envelope_id:
+                        raise DomainError(
+                            "validation_error",
+                            "envelope root chain is inconsistent",
+                            422,
+                        )
+                    dimension_requests = {
+                        "slots": slots,
+                        "calls": calls,
+                        "tokens": bound_tokens,
+                        "cost_micros": bound_cost_micros,
+                    }
+                    worker_row = session.get(Worker, instance.node_id)
+                    worker_slots = (
+                        (worker_row.resource_limits or {}).get("slots")
+                        if worker_row
+                        else None
+                    )
+                    daemon_row = session.get(
+                        WorkerInstance, instance.daemon_instance_id
+                    )
+                    daemon_slots = (
+                        (daemon_row.resource_limits or {}).get("slots")
+                        if daemon_row
+                        else None
+                    )
+                    caps = [
+                        value
+                        for value in (worker_slots, daemon_slots)
+                        if isinstance(value, (int, float)) and not isinstance(value, bool)
+                    ]
+                    if caps:
+                        node_cap = math.floor(min(caps))
+                        occupied = self._occupied_node_slots(session, instance.node_id)
+                        if occupied + slots > node_cap:
+                            raise DomainError(
+                                "budget_exceeded",
+                                "node physical slots exhausted",
+                                409,
+                                {
+                                    "dimension": "node_slots",
+                                    "node_id": instance.node_id,
+                                    "node_cap": node_cap,
+                                    "occupied": occupied,
+                                },
+                            )
+                    self._budget_check_dimensions(
+                        pool,
+                        dimension_requests=dimension_requests,
+                        token_cap_enabled=bool(pool.enforce_token_cap),
+                        cost_cap_enabled=bool(pool.enforce_cost_cap),
+                        error_code="budget_exceeded",
+                        entity_kind="budget_pool",
+                    )
+                    for env_row in chain:
+                        self._budget_check_dimensions(
+                            env_row,
+                            dimension_requests=dimension_requests,
+                            token_cap_enabled=bool(pool.enforce_token_cap),
+                            cost_cap_enabled=bool(pool.enforce_cost_cap),
+                            error_code="parent_budget_exceeded",
+                            entity_kind="task_budget_envelope",
+                        )
+                    before_pool = self._budget_snapshot(pool)
+                    ts = now()
+                    self._budget_apply_reserve_delta(
+                        pool,
+                        slots=slots,
+                        calls=calls,
+                        tokens=bound_tokens,
+                        cost=bound_cost_micros,
+                    )
+                    pool.updated_at = ts
+                    for env_row in chain:
+                        self._budget_apply_reserve_delta(
+                            env_row,
+                            slots=slots,
+                            calls=calls,
+                            tokens=bound_tokens,
+                            cost=bound_cost_micros,
+                        )
+                        env_row.updated_at = ts
+                    reservation = BudgetReservation(
+                        id=new_id("BRV"),
+                        project_id=envelope.project_id,
+                        pool_id=pool.id,
+                        envelope_id=envelope.id,
+                        root_envelope_id=envelope.root_envelope_id,
+                        task_id=envelope.task_id,
+                        mandate_id=mandate.id,
+                        lease_id=lease_id,
+                        attempt_id=attempt_id,
+                        agent_instance_id=agent_instance_id,
+                        session_id=session_id,
+                        executor_kind=executor_kind,
+                        bound_enforcement_mode=bound_enforcement_mode,
+                        status="reserved",
+                        dispatch_committed=0,
+                        active_slot_held=1,
+                        usage_kind="pending",
+                        overrun_recorded=0,
+                        reserved_slots=slots,
+                        reserved_calls=calls,
+                        reserved_tokens=bound_tokens,
+                        reserved_cost_micros=bound_cost_micros,
+                        reserve_idempotency_key=idempotency_key or "",
+                        created_at=ts,
+                        updated_at=ts,
+                        version=1,
+                    )
+                    session.add(reservation)
+                    session.flush()
+                    if lease_id is not None:
+                        lease_row = session.get(ExecutionLease, lease_id)
+                        if lease_row is not None:
+                            lease_row.mandate_id = mandate.id
+                            lease_row.budget_reservation_id = reservation.id
+                    self._budget_ledger(
+                        session,
+                        event_kind="reserve",
+                        reservation_id=reservation.id,
+                        project_id=envelope.project_id,
+                        pool_id=pool.id,
+                        envelope_id=envelope.id,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        before={"pool": before_pool},
+                        after={"pool": self._budget_snapshot(pool)},
+                        payload={
+                            "slots": slots,
+                            "calls": calls,
+                            "bound_tokens": bound_tokens,
+                            "bound_cost_micros": bound_cost_micros,
+                        },
+                    )
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="budget.reserve",
+                        object_type="budget_reservation",
+                        object_id=reservation.id,
+                        project_id=envelope.project_id,
+                        payload={
+                            "pool_id": pool.id,
+                            "envelope_id": envelope.id,
+                            "bound_tokens": bound_tokens,
+                        },
+                    )
+                    return {
+                        "reservation": self._budget_reservation_view(reservation),
+                        "envelope": self._budget_envelope_view(envelope),
+                        "pool": self._budget_pool_view(pool),
+                    }
+
+                return self._idempotent(
+                    session, "budget.reserve", idempotency_key, payload, action
+                )
+        except IntegrityError as exc:
+            raise DomainError(
+                "idempotency_conflict", "concurrent budget reservation", 409
+            ) from exc
+        except OperationalError as exc:
+            if "database is locked" in str(exc).lower():
+                raise DomainError(
+                    "budget_conflict", "concurrent budget reservation timed out", 409
+                ) from exc
+            raise
+        except DomainError as exc:
+            self._record_rejection(
+                actor, "budget.reserve", "task_budget_envelope", envelope_id, exc.code
+            )
+            raise
+
+    def mark_reservation_dispatched(
+        self,
+        actor: ActorContext,
+        reservation_id: str,
+        *,
+        external_request_ref: str | None = None,
+        idempotency_key: str | None,
+    ) -> dict:
+        """派发临界点持久化 dispatch_committed=1；此后禁止无对账证据直接 release。"""
+        payload = {
+            "reservation_id": reservation_id,
+            "external_request_ref": external_request_ref,
+            "actor_id": actor.actor_id,
+        }
+        self._sweep_committed()
+        try:
+            with self._immediate_write_session() as session:
+                res_probe = self._require(
+                    session, BudgetReservation, reservation_id, "budget reservation"
+                )
+                self._authorize(
+                    session, actor, "budget.dispatch", res_probe.project_id
+                )
+
+                def action():
+                    res = self._require(
+                        session, BudgetReservation, reservation_id, "budget reservation"
+                    )
+                    if res.status != "reserved":
+                        raise DomainError(
+                            "invalid_reservation_transition",
+                            "reservation is not in reserved status",
+                            409,
+                            {"status": res.status},
+                        )
+                    pool = self._require(session, BudgetPool, res.pool_id, "budget pool")
+                    chain = self._lock_budget_chain(
+                        session, pool, session.get(TaskBudgetEnvelope, res.envelope_id)
+                    )
+                    ts = now()
+                    res.dispatch_committed = 1
+                    res.updated_at = ts
+                    res.version += 1
+                    pool.version += 1
+                    pool.updated_at = ts
+                    for env_row in chain:
+                        env_row.version += 1
+                        env_row.updated_at = ts
+                    self._budget_ledger(
+                        session,
+                        event_kind="dispatch",
+                        reservation_id=res.id,
+                        project_id=res.project_id,
+                        pool_id=res.pool_id,
+                        envelope_id=res.envelope_id,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        before=None,
+                        after=None,
+                        payload={
+                            "external_request_ref": external_request_ref,
+                            "dispatch_committed": 1,
+                        },
+                    )
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="budget.dispatch",
+                        object_type="budget_reservation",
+                        object_id=res.id,
+                        project_id=res.project_id,
+                        payload={"external_request_ref": external_request_ref},
+                    )
+                    return {"reservation": self._budget_reservation_view(res)}
+
+                return self._idempotent(
+                    session, "budget.dispatch", idempotency_key, payload, action
+                )
+        except OperationalError as exc:
+            if "database is locked" in str(exc).lower():
+                raise DomainError(
+                    "budget_conflict", "concurrent budget dispatch timed out", 409
+                ) from exc
+            raise
+        except DomainError as exc:
+            self._record_rejection(
+                actor, "budget.dispatch", "budget_reservation", reservation_id, exc.code
+            )
+            raise
+
+    def settle_budget_reservation(
+        self,
+        actor: ActorContext,
+        reservation_id: str,
+        *,
+        usage_kind: str,
+        actual_calls: int,
+        actual_tokens: int,
+        actual_cost_micros: int = 0,
+        evidence_ref: str,
+        idempotency_key: str | None,
+    ) -> dict:
+        payload = {
+            "reservation_id": reservation_id,
+            "usage_kind": usage_kind,
+            "actual_calls": actual_calls,
+            "actual_tokens": actual_tokens,
+            "actual_cost_micros": actual_cost_micros,
+            "evidence_ref": evidence_ref,
+            "actor_id": actor.actor_id,
+        }
+        self._sweep_committed()
+        try:
+            with self._immediate_write_session() as session:
+                res_probe = self._require(
+                    session, BudgetReservation, reservation_id, "budget reservation"
+                )
+                self._authorize(
+                    session, actor, "budget.settle", res_probe.project_id
+                )
+
+                def action():
+                    res = self._require(
+                        session, BudgetReservation, reservation_id, "budget reservation"
+                    )
+                    if usage_kind not in ("actual", "estimated"):
+                        raise DomainError(
+                            "invalid_reservation_transition",
+                            "usage_kind must be actual or estimated for settlement",
+                            409,
+                            {"usage_kind": usage_kind},
+                        )
+                    self._budget_int(actual_calls, "actual_calls")
+                    self._budget_int(actual_tokens, "actual_tokens")
+                    self._budget_int(actual_cost_micros, "actual_cost_micros")
+                    if not isinstance(evidence_ref, str) or not evidence_ref.strip():
+                        raise DomainError(
+                            "validation_error",
+                            "evidence_ref is required for settlement",
+                            422,
+                        )
+                    if res.status != "reserved":
+                        raise DomainError(
+                            "invalid_reservation_transition",
+                            "reservation is not in reserved status",
+                            409,
+                            {"status": res.status},
+                        )
+                    pool = self._require(session, BudgetPool, res.pool_id, "budget pool")
+                    chain = self._lock_budget_chain(
+                        session, pool, session.get(TaskBudgetEnvelope, res.envelope_id)
+                    )
+                    before_pool = self._budget_snapshot(pool)
+                    ts = now()
+                    if usage_kind == "estimated":
+                        # 契约第 418 行：estimated 仅保守高估扣减，不冒充精确值——
+                        # 严禁写 actual_* 精确列、严禁累加 settled_* 聚合；释放执行槽、
+                        # 全额冲销预留，按 max(reserved, estimated) 转入保守占用桶，
+                        # status=conservative_held（settled_at 保持 None），可凭证据
+                        # reconcile_conservative_hold 核销
+                        held_calls = max(res.reserved_calls, actual_calls)
+                        held_tokens = max(res.reserved_tokens, actual_tokens)
+                        held_cost_micros = max(
+                            res.reserved_cost_micros, actual_cost_micros
+                        )
+                        overran = (
+                            actual_calls > res.reserved_calls
+                            or actual_tokens > res.reserved_tokens
+                            or actual_cost_micros > res.reserved_cost_micros
+                        )
+                        pool.active_slots_held -= res.reserved_slots
+                        pool.reserved_calls -= res.reserved_calls
+                        pool.reserved_tokens -= res.reserved_tokens
+                        pool.reserved_cost_micros -= res.reserved_cost_micros
+                        pool.conservative_held_calls += held_calls
+                        pool.conservative_held_tokens += held_tokens
+                        pool.conservative_held_cost_micros += held_cost_micros
+                        pool.version += 1
+                        pool.updated_at = ts
+                        for env_row in chain:
+                            env_row.active_slots_held -= res.reserved_slots
+                            env_row.reserved_calls -= res.reserved_calls
+                            env_row.reserved_tokens -= res.reserved_tokens
+                            env_row.reserved_cost_micros -= res.reserved_cost_micros
+                            env_row.conservative_held_calls += held_calls
+                            env_row.conservative_held_tokens += held_tokens
+                            env_row.conservative_held_cost_micros += held_cost_micros
+                            env_row.version += 1
+                            env_row.updated_at = ts
+                        res.held_calls = held_calls
+                        res.held_tokens = held_tokens
+                        res.held_cost_micros = held_cost_micros
+                        res.usage_kind = usage_kind
+                        res.status = "conservative_held"
+                        res.active_slot_held = 0
+                        if overran:
+                            res.overrun_recorded = 1
+                        res.settlement_idempotency_key = idempotency_key
+                        res.updated_at = ts
+                        res.version += 1
+                    else:
+                        # actual：真实精确用量结算（契约第 431 行）
+                        overran = (
+                            actual_calls > res.reserved_calls
+                            or actual_tokens > res.reserved_tokens
+                            or actual_cost_micros > res.reserved_cost_micros
+                        )
+                        pool.active_slots_held -= res.reserved_slots
+                        pool.reserved_calls -= res.reserved_calls
+                        pool.reserved_tokens -= res.reserved_tokens
+                        pool.reserved_cost_micros -= res.reserved_cost_micros
+                        pool.settled_calls += actual_calls
+                        pool.settled_tokens += actual_tokens
+                        pool.settled_cost_micros += actual_cost_micros
+                        pool.version += 1
+                        pool.updated_at = ts
+                        for env_row in chain:
+                            env_row.active_slots_held -= res.reserved_slots
+                            env_row.reserved_calls -= res.reserved_calls
+                            env_row.reserved_tokens -= res.reserved_tokens
+                            env_row.reserved_cost_micros -= res.reserved_cost_micros
+                            env_row.settled_calls += actual_calls
+                            env_row.settled_tokens += actual_tokens
+                            env_row.settled_cost_micros += actual_cost_micros
+                            env_row.version += 1
+                            env_row.updated_at = ts
+                        res.actual_calls = actual_calls
+                        res.actual_tokens = actual_tokens
+                        res.actual_cost_micros = actual_cost_micros
+                        res.usage_kind = usage_kind
+                        res.status = "settled"
+                        res.active_slot_held = 0
+                        if overran:
+                            res.overrun_recorded = 1
+                        res.settlement_idempotency_key = idempotency_key
+                        res.settled_at = ts
+                        res.updated_at = ts
+                        res.version += 1
+                    self._budget_ledger(
+                        session,
+                        event_kind="settle",
+                        reservation_id=res.id,
+                        project_id=res.project_id,
+                        pool_id=res.pool_id,
+                        envelope_id=res.envelope_id,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        before={"pool": before_pool},
+                        after={"pool": self._budget_snapshot(pool)},
+                        payload={
+                            "usage_kind": usage_kind,
+                            "actual_calls": actual_calls,
+                            "actual_tokens": actual_tokens,
+                            "actual_cost_micros": actual_cost_micros,
+                            "overrun_recorded": res.overrun_recorded,
+                        },
+                    )
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="budget.settle",
+                        object_type="budget_reservation",
+                        object_id=res.id,
+                        project_id=res.project_id,
+                        payload={"usage_kind": usage_kind, "overrun_recorded": res.overrun_recorded},
+                    )
+                    return {
+                        "reservation": self._budget_reservation_view(res),
+                        "pool": self._budget_pool_view(pool),
+                    }
+
+                return self._idempotent(
+                    session, "budget.settle", idempotency_key, payload, action
+                )
+        except OperationalError as exc:
+            if "database is locked" in str(exc).lower():
+                raise DomainError(
+                    "budget_conflict", "concurrent budget settlement timed out", 409
+                ) from exc
+            raise
+        except DomainError as exc:
+            self._record_rejection(
+                actor, "budget.settle", "budget_reservation", reservation_id, exc.code
+            )
+            raise
+
+    def release_budget_reservation(
+        self,
+        actor: ActorContext,
+        reservation_id: str,
+        *,
+        reason: str,
+        idempotency_key: str | None,
+    ) -> dict:
+        payload = {
+            "reservation_id": reservation_id,
+            "reason": reason,
+            "actor_id": actor.actor_id,
+        }
+        self._sweep_committed()
+        try:
+            with self._immediate_write_session() as session:
+                res_probe = self._require(
+                    session, BudgetReservation, reservation_id, "budget reservation"
+                )
+                self._authorize(
+                    session, actor, "budget.release", res_probe.project_id
+                )
+
+                def action():
+                    res = self._require(
+                        session, BudgetReservation, reservation_id, "budget reservation"
+                    )
+                    if not isinstance(reason, str) or not reason.strip():
+                        raise DomainError(
+                            "validation_error", "reason is required for release", 422
+                        )
+                    if res.dispatch_committed == 1:
+                        raise DomainError(
+                            "reservation_already_dispatched",
+                            "reservation has been dispatched; use hold_unknown_usage and reconcile",
+                            409,
+                        )
+                    if res.status != "reserved":
+                        raise DomainError(
+                            "invalid_reservation_transition",
+                            "reservation is not in reserved status",
+                            409,
+                            {"status": res.status},
+                        )
+                    pool = self._require(session, BudgetPool, res.pool_id, "budget pool")
+                    chain = self._lock_budget_chain(
+                        session, pool, session.get(TaskBudgetEnvelope, res.envelope_id)
+                    )
+                    before_pool = self._budget_snapshot(pool)
+                    ts = now()
+                    pool.active_slots_held -= res.reserved_slots
+                    pool.reserved_calls -= res.reserved_calls
+                    pool.reserved_tokens -= res.reserved_tokens
+                    pool.reserved_cost_micros -= res.reserved_cost_micros
+                    pool.version += 1
+                    pool.updated_at = ts
+                    for env_row in chain:
+                        env_row.active_slots_held -= res.reserved_slots
+                        env_row.reserved_calls -= res.reserved_calls
+                        env_row.reserved_tokens -= res.reserved_tokens
+                        env_row.reserved_cost_micros -= res.reserved_cost_micros
+                        env_row.version += 1
+                        env_row.updated_at = ts
+                    res.status = "released"
+                    res.active_slot_held = 0
+                    res.usage_kind = "unknown"
+                    res.updated_at = ts
+                    res.version += 1
+                    self._budget_ledger(
+                        session,
+                        event_kind="release",
+                        reservation_id=res.id,
+                        project_id=res.project_id,
+                        pool_id=res.pool_id,
+                        envelope_id=res.envelope_id,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        before={"pool": before_pool},
+                        after={"pool": self._budget_snapshot(pool)},
+                        payload={"reason": reason},
+                    )
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="budget.release",
+                        object_type="budget_reservation",
+                        object_id=res.id,
+                        project_id=res.project_id,
+                        payload={"reason": reason},
+                    )
+                    return {
+                        "reservation": self._budget_reservation_view(res),
+                        "pool": self._budget_pool_view(pool),
+                    }
+
+                return self._idempotent(
+                    session, "budget.release", idempotency_key, payload, action
+                )
+        except OperationalError as exc:
+            if "database is locked" in str(exc).lower():
+                raise DomainError(
+                    "budget_conflict", "concurrent budget release timed out", 409
+                ) from exc
+            raise
+        except DomainError as exc:
+            self._record_rejection(
+                actor, "budget.release", "budget_reservation", reservation_id, exc.code
+            )
+            raise
+
+    def hold_unknown_usage(
+        self,
+        actor: ActorContext,
+        reservation_id: str,
+        *,
+        process_terminated_verified: bool,
+        reason: str,
+        evidence_ref: str | None = None,
+        idempotency_key: str | None,
+    ) -> dict:
+        payload = {
+            "reservation_id": reservation_id,
+            "process_terminated_verified": bool(process_terminated_verified),
+            "reason": reason,
+            "evidence_ref": evidence_ref,
+            "actor_id": actor.actor_id,
+        }
+        self._sweep_committed()
+        try:
+            with self._immediate_write_session() as session:
+                res_probe = self._require(
+                    session, BudgetReservation, reservation_id, "budget reservation"
+                )
+                self._authorize(
+                    session, actor, "budget.hold_unknown", res_probe.project_id
+                )
+
+                def action():
+                    res = self._require(
+                        session, BudgetReservation, reservation_id, "budget reservation"
+                    )
+                    if not isinstance(reason, str) or not reason.strip():
+                        raise DomainError(
+                            "validation_error",
+                            "reason is required for unknown usage hold",
+                            422,
+                        )
+                    if res.status != "reserved":
+                        raise DomainError(
+                            "invalid_reservation_transition",
+                            "reservation is not in reserved status",
+                            409,
+                            {"status": res.status},
+                        )
+                    if res.dispatch_committed != 1:
+                        raise DomainError(
+                            "invalid_reservation_transition",
+                            "unknown usage hold requires a dispatched reservation",
+                            409,
+                        )
+                    pool = self._require(session, BudgetPool, res.pool_id, "budget pool")
+                    chain = self._lock_budget_chain(
+                        session, pool, session.get(TaskBudgetEnvelope, res.envelope_id)
+                    )
+                    before_pool = self._budget_snapshot(pool)
+                    ts = now()
+                    pool.reserved_calls -= res.reserved_calls
+                    pool.reserved_tokens -= res.reserved_tokens
+                    pool.reserved_cost_micros -= res.reserved_cost_micros
+                    pool.conservative_held_calls += res.reserved_calls
+                    pool.conservative_held_tokens += res.reserved_tokens
+                    pool.conservative_held_cost_micros += res.reserved_cost_micros
+                    if process_terminated_verified:
+                        pool.active_slots_held -= res.reserved_slots
+                    pool.version += 1
+                    pool.updated_at = ts
+                    for env_row in chain:
+                        env_row.reserved_calls -= res.reserved_calls
+                        env_row.reserved_tokens -= res.reserved_tokens
+                        env_row.reserved_cost_micros -= res.reserved_cost_micros
+                        env_row.conservative_held_calls += res.reserved_calls
+                        env_row.conservative_held_tokens += res.reserved_tokens
+                        env_row.conservative_held_cost_micros += res.reserved_cost_micros
+                        if process_terminated_verified:
+                            env_row.active_slots_held -= res.reserved_slots
+                        env_row.version += 1
+                        env_row.updated_at = ts
+                    res.held_calls = res.reserved_calls
+                    res.held_tokens = res.reserved_tokens
+                    res.held_cost_micros = res.reserved_cost_micros
+                    res.status = "conservative_held"
+                    res.usage_kind = "unknown"
+                    if process_terminated_verified:
+                        res.active_slot_held = 0
+                    res.updated_at = ts
+                    res.version += 1
+                    self._budget_ledger(
+                        session,
+                        event_kind="hold_unknown",
+                        reservation_id=res.id,
+                        project_id=res.project_id,
+                        pool_id=res.pool_id,
+                        envelope_id=res.envelope_id,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        before={"pool": before_pool},
+                        after={"pool": self._budget_snapshot(pool)},
+                        payload={
+                            "reason": reason,
+                            "process_terminated_verified": bool(
+                                process_terminated_verified
+                            ),
+                            "evidence_ref": evidence_ref,
+                        },
+                    )
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="budget.hold_unknown",
+                        object_type="budget_reservation",
+                        object_id=res.id,
+                        project_id=res.project_id,
+                        payload={
+                            "reason": reason,
+                            "process_terminated_verified": bool(
+                                process_terminated_verified
+                            ),
+                        },
+                    )
+                    return {
+                        "reservation": self._budget_reservation_view(res),
+                        "pool": self._budget_pool_view(pool),
+                    }
+
+                return self._idempotent(
+                    session, "budget.hold_unknown", idempotency_key, payload, action
+                )
+        except OperationalError as exc:
+            if "database is locked" in str(exc).lower():
+                raise DomainError(
+                    "budget_conflict", "concurrent unknown usage hold timed out", 409
+                ) from exc
+            raise
+        except DomainError as exc:
+            self._record_rejection(
+                actor,
+                "budget.hold_unknown",
+                "budget_reservation",
+                reservation_id,
+                exc.code,
+            )
+            raise
+
+    def reconcile_conservative_hold(
+        self,
+        actor: ActorContext,
+        reservation_id: str,
+        *,
+        resolution: str,
+        verified_calls: int,
+        verified_tokens: int,
+        verified_cost_micros: int,
+        evidence_ref: str,
+        evidence_sha256: str,
+        idempotency_key: str | None,
+    ) -> dict:
+        payload = {
+            "reservation_id": reservation_id,
+            "resolution": resolution,
+            "verified_calls": verified_calls,
+            "verified_tokens": verified_tokens,
+            "verified_cost_micros": verified_cost_micros,
+            "evidence_ref": evidence_ref,
+            "evidence_sha256": evidence_sha256,
+            "actor_id": actor.actor_id,
+        }
+        self._sweep_committed()
+        try:
+            with self._immediate_write_session() as session:
+                res_probe = self._require(
+                    session, BudgetReservation, reservation_id, "budget reservation"
+                )
+                self._authorize(
+                    session, actor, "budget.reconcile", res_probe.project_id
+                )
+
+                def action():
+                    res = self._require(
+                        session, BudgetReservation, reservation_id, "budget reservation"
+                    )
+                    if resolution not in ("reconciled_settled", "reconciled_released"):
+                        raise DomainError(
+                            "validation_error", "invalid resolution", 422
+                        )
+                    if not isinstance(evidence_ref, str) or not evidence_ref.strip():
+                        raise DomainError(
+                            "reconciliation_evidence_required",
+                            "verifiable evidence_ref is required for reconciliation",
+                            422,
+                        )
+                    if (
+                        not isinstance(evidence_sha256, str)
+                        or re.fullmatch(r"[0-9a-fA-F]{64}", evidence_sha256) is None
+                    ):
+                        raise DomainError(
+                            "reconciliation_evidence_required",
+                            "evidence_sha256 must be a 64-character hex digest",
+                            422,
+                        )
+                    try:
+                        self._budget_int(verified_calls, "verified_calls")
+                        self._budget_int(verified_tokens, "verified_tokens")
+                        self._budget_int(verified_cost_micros, "verified_cost_micros")
+                    except DomainError:
+                        raise DomainError(
+                            "reconciliation_evidence_required",
+                            "verified amounts must be non-negative integers",
+                            422,
+                        ) from None
+                    if res.status != "conservative_held":
+                        raise DomainError(
+                            "invalid_reservation_transition",
+                            "reservation is not in conservative_held status",
+                            409,
+                            {"status": res.status},
+                        )
+                    pool = self._require(session, BudgetPool, res.pool_id, "budget pool")
+                    chain = self._lock_budget_chain(
+                        session, pool, session.get(TaskBudgetEnvelope, res.envelope_id)
+                    )
+                    before_pool = self._budget_snapshot(pool)
+                    ts = now()
+                    if resolution == "reconciled_settled":
+                        pool.conservative_held_calls -= res.held_calls
+                        pool.conservative_held_tokens -= res.held_tokens
+                        pool.conservative_held_cost_micros -= res.held_cost_micros
+                        pool.settled_calls += verified_calls
+                        pool.settled_tokens += verified_tokens
+                        pool.settled_cost_micros += verified_cost_micros
+                        res.actual_calls = verified_calls
+                        res.actual_tokens = verified_tokens
+                        res.actual_cost_micros = verified_cost_micros
+                        res.usage_kind = "actual"
+                    else:
+                        pool.conservative_held_calls -= res.held_calls
+                        pool.conservative_held_tokens -= res.held_tokens
+                        pool.conservative_held_cost_micros -= res.held_cost_micros
+                    pool.version += 1
+                    pool.updated_at = ts
+                    for env_row in chain:
+                        env_row.conservative_held_calls -= res.held_calls
+                        env_row.conservative_held_tokens -= res.held_tokens
+                        env_row.conservative_held_cost_micros -= res.held_cost_micros
+                        if resolution == "reconciled_settled":
+                            env_row.settled_calls += verified_calls
+                            env_row.settled_tokens += verified_tokens
+                            env_row.settled_cost_micros += verified_cost_micros
+                        env_row.version += 1
+                        env_row.updated_at = ts
+                    res.status = resolution
+                    res.reconciliation_evidence_ref = evidence_ref
+                    res.reconciliation_evidence_sha256 = evidence_sha256
+                    res.updated_at = ts
+                    res.version += 1
+                    self._budget_ledger(
+                        session,
+                        event_kind="reconcile",
+                        reservation_id=res.id,
+                        project_id=res.project_id,
+                        pool_id=res.pool_id,
+                        envelope_id=res.envelope_id,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        before={"pool": before_pool},
+                        after={"pool": self._budget_snapshot(pool)},
+                        payload={
+                            "resolution": resolution,
+                            "verified_calls": verified_calls,
+                            "verified_tokens": verified_tokens,
+                            "verified_cost_micros": verified_cost_micros,
+                            "evidence_ref": evidence_ref,
+                        },
+                    )
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="budget.reconcile",
+                        object_type="budget_reservation",
+                        object_id=res.id,
+                        project_id=res.project_id,
+                        payload={"resolution": resolution},
+                    )
+                    return {
+                        "reservation": self._budget_reservation_view(res),
+                        "pool": self._budget_pool_view(pool),
+                    }
+
+                return self._idempotent(
+                    session, "budget.reconcile", idempotency_key, payload, action
+                )
+        except OperationalError as exc:
+            if "database is locked" in str(exc).lower():
+                raise DomainError(
+                    "budget_conflict", "concurrent reconciliation timed out", 409
+                ) from exc
+            raise
+        except DomainError as exc:
+            self._record_rejection(
+                actor,
+                "budget.reconcile",
+                "budget_reservation",
+                reservation_id,
+                exc.code,
+            )
+            raise
+
+    def recover_dangling_reservations(self, actor: ActorContext | None = None) -> dict:
+        with self._immediate_write_session() as session:
+            rows = (
+                session.execute(
+                    select(BudgetReservation)
+                    .where(BudgetReservation.status == "reserved")
+                    .order_by(BudgetReservation.created_at)
+                )
+                .scalars()
+                .all()
+            )
+            released_ids: list[str] = []
+            held_ids: list[str] = []
+            ts = now()
+            actor_type = actor.actor_type if actor else "system"
+            actor_id = actor.actor_id if actor else "system"
+            for res in rows:
+                lease = (
+                    session.get(ExecutionLease, res.lease_id) if res.lease_id else None
+                )
+                lease_dangling = lease is not None and lease.status in (
+                    "revoked",
+                    "expired",
+                )
+                daemon_dead = False
+                if res.agent_instance_id:
+                    instance = session.get(AgentInstance, res.agent_instance_id)
+                    if instance is not None:
+                        daemon = session.get(
+                            WorkerInstance, instance.daemon_instance_id
+                        )
+                        daemon_dead = (
+                            daemon is None or daemon.status == "offline"
+                        )
+                if not (lease_dangling or daemon_dead):
+                    continue
+                pool = self._require(session, BudgetPool, res.pool_id, "budget pool")
+                chain = self._lock_budget_chain(
+                    session, pool, session.get(TaskBudgetEnvelope, res.envelope_id)
+                )
+                before_pool = self._budget_snapshot(pool)
+                if res.dispatch_committed == 0:
+                    pool.active_slots_held -= res.reserved_slots
+                    pool.reserved_calls -= res.reserved_calls
+                    pool.reserved_tokens -= res.reserved_tokens
+                    pool.reserved_cost_micros -= res.reserved_cost_micros
+                    pool.version += 1
+                    pool.updated_at = ts
+                    for env_row in chain:
+                        env_row.active_slots_held -= res.reserved_slots
+                        env_row.reserved_calls -= res.reserved_calls
+                        env_row.reserved_tokens -= res.reserved_tokens
+                        env_row.reserved_cost_micros -= res.reserved_cost_micros
+                        env_row.version += 1
+                        env_row.updated_at = ts
+                    res.status = "released"
+                    res.active_slot_held = 0
+                    res.usage_kind = "unknown"
+                    released_ids.append(res.id)
+                    ledger_kind = "recover_release"
+                else:
+                    pool.reserved_calls -= res.reserved_calls
+                    pool.reserved_tokens -= res.reserved_tokens
+                    pool.reserved_cost_micros -= res.reserved_cost_micros
+                    pool.conservative_held_calls += res.reserved_calls
+                    pool.conservative_held_tokens += res.reserved_tokens
+                    pool.conservative_held_cost_micros += res.reserved_cost_micros
+                    if daemon_dead:
+                        pool.active_slots_held -= res.reserved_slots
+                    pool.version += 1
+                    pool.updated_at = ts
+                    for env_row in chain:
+                        env_row.reserved_calls -= res.reserved_calls
+                        env_row.reserved_tokens -= res.reserved_tokens
+                        env_row.reserved_cost_micros -= res.reserved_cost_micros
+                        env_row.conservative_held_calls += res.reserved_calls
+                        env_row.conservative_held_tokens += res.reserved_tokens
+                        env_row.conservative_held_cost_micros += res.reserved_cost_micros
+                        if daemon_dead:
+                            env_row.active_slots_held -= res.reserved_slots
+                        env_row.version += 1
+                        env_row.updated_at = ts
+                    res.held_calls = res.reserved_calls
+                    res.held_tokens = res.reserved_tokens
+                    res.held_cost_micros = res.reserved_cost_micros
+                    res.status = "conservative_held"
+                    res.usage_kind = "unknown"
+                    if daemon_dead:
+                        res.active_slot_held = 0
+                    held_ids.append(res.id)
+                    ledger_kind = "recover_hold"
+                res.updated_at = ts
+                res.version += 1
+                self._budget_ledger(
+                    session,
+                    event_kind=ledger_kind,
+                    reservation_id=res.id,
+                    project_id=res.project_id,
+                    pool_id=res.pool_id,
+                    envelope_id=res.envelope_id,
+                    actor_type=actor_type,
+                    actor_id=actor_id,
+                    before={"pool": before_pool},
+                    after={"pool": self._budget_snapshot(pool)},
+                    payload={"dangling": True},
+                )
+                self._audit(
+                    session,
+                    actor_type=actor_type,
+                    actor_id=actor_id,
+                    action="budget.recover",
+                    object_type="budget_reservation",
+                    object_id=res.id,
+                    project_id=res.project_id,
+                    payload={"result": ledger_kind},
+                )
+            return {
+                "scanned": len(rows),
+                "released": released_ids,
+                "conservative_held": held_ids,
+            }
 
     def health(self) -> dict:
         state = self.database.schema_state()

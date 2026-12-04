@@ -846,6 +846,10 @@ def test_cross_project_roles_idempotency_and_dynamic_migration(client):
         "011_release_rollback_ledger",
         "012_org_governance_ledger",
         "013_knowledge_skill_ledger",
+        "014_phase1_d3d4_core_contracts",
+        "015_phase1_rbac_mandates",
+        "016_phase1_budget_engine",
+        "017_phase1_lifecycle_and_adr08",
     ]
-    assert health["migrations"] == 13
-    assert health["schema_version"] == "013_knowledge_skill_ledger"
+    assert health["migrations"] == 17
+    assert health["schema_version"] == "017_phase1_lifecycle_and_adr08"

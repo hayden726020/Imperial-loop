@@ -427,12 +427,13 @@ def test_lock01b_heartbeat_not_blocked_by_abort_callback(client):
 
 def test_daemon05_health_and_legacy_fake_client(client, db_url):
     health = client.get("/health").json()
-    assert health["migrations"] == 13
-    assert health["schema_version"] == "013_knowledge_skill_ledger"
+    assert health["migrations"] == 17
+    assert health["schema_version"] == "017_phase1_lifecycle_and_adr08"
     assert "009_multimodule_ci_merge_tier" in {row[0] for row in sqlite3.connect(db_url.removeprefix("sqlite:///")).execute("SELECT version FROM schema_migrations")}
     assert "010_bug_lifecycle_ledger" in {row[0] for row in sqlite3.connect(db_url.removeprefix("sqlite:///")).execute("SELECT version FROM schema_migrations")}
     assert "011_release_rollback_ledger" in {row[0] for row in sqlite3.connect(db_url.removeprefix("sqlite:///")).execute("SELECT version FROM schema_migrations")}
     assert "012_org_governance_ledger" in {row[0] for row in sqlite3.connect(db_url.removeprefix("sqlite:///")).execute("SELECT version FROM schema_migrations")}
+    assert "013_knowledge_skill_ledger" in {row[0] for row in sqlite3.connect(db_url.removeprefix("sqlite:///")).execute("SELECT version FROM schema_migrations")}
 
     from control_plane.worker.resources import host_limits_exceeded
 

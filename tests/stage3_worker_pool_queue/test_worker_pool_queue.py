@@ -24,9 +24,13 @@ def test_mig01_eight_migrations_and_schema_version(client):
         "011_release_rollback_ledger",
         "012_org_governance_ledger",
         "013_knowledge_skill_ledger",
+        "014_phase1_d3d4_core_contracts",
+        "015_phase1_rbac_mandates",
+        "016_phase1_budget_engine",
+        "017_phase1_lifecycle_and_adr08",
     ]
-    assert health["migrations"] == 13
-    assert health["schema_version"] == "013_knowledge_skill_ledger"
+    assert health["migrations"] == 17
+    assert health["schema_version"] == "017_phase1_lifecycle_and_adr08"
 
 
 def test_queue01_pool_view_visibility_and_capacity(client, db_url):
@@ -341,4 +345,4 @@ def test_reg_existing_acquire_contract_still_works(client, db_url):
     assert daemon.execute(lambda abort: None)["ok"]
     assert daemon.finish_success({})["ok"]
     health = client.get("/health").json()
-    assert health["migrations"] == 13
+    assert health["migrations"] == 17

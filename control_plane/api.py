@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import hashlib
 import os
+import tempfile
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from starlette.datastructures import State
 
-from .db import Database
+from .db import Database, MigrationFailureError
 from .schemas import (
     AcceptanceReviewCreate,
     ActorCreate,
@@ -83,6 +87,16 @@ from .schemas import (
     SkillVersionCreate,
 )
 from .service import ActorContext, DomainError, LedgerService
+from .adapters.boundaries import (
+    AdapterRegistry,
+    build_default_adapter_registry,
+    validate_adapter_registry,
+)
+from .kernel_guard import (
+    KernelUnavailableError,
+    MandatoryKernelGuard,
+    build_default_kernel_components,
+)
 from .intent import submit_intent as submit_intent_service
 
 router = APIRouter(prefix="/api/v1")
@@ -1971,11 +1985,76 @@ def review_skill(
     )
 
 
-def create_app(db_url: str | None = None) -> FastAPI:
+class _AdapterGuardedState(State):
+    """启动后禁止重绑/删除 ``adapters`` 的应用状态容器（§6.2 409）。"""
+
+    def __setattr__(self, key, value):
+        if key == "adapters" and "adapters" in self._state:
+            raise DomainError(
+                "runtime_mutation_forbidden",
+                "adapters binding is immutable after startup",
+                409,
+            )
+        super().__setattr__(key, value)
+
+    def __delattr__(self, key):
+        if key == "adapters":
+            raise DomainError(
+                "runtime_mutation_forbidden",
+                "adapters binding is immutable after startup",
+                409,
+            )
+        super().__delattr__(key)
+
+
+def _resolve_migration_backup_dir(
+    database: Database, explicit: Path | str | None
+) -> Path:
+    """契约 §5.2：文件型 SQLite 启动备份目录解析——显式参数 >
+    环境变量 IMPERIAL_MIGRATION_BACKUP_DIR > 仓库外安全默认目录。"""
+    if explicit is not None:
+        return Path(explicit)
+    env_dir = os.environ.get("IMPERIAL_MIGRATION_BACKUP_DIR")
+    if env_dir:
+        return Path(env_dir)
+    source = database._sqlite_file_path()
+    digest = hashlib.sha256(str(source.resolve()).encode("utf-8")).hexdigest()[:16]
+    return (
+        Path(tempfile.gettempdir()) / "imperial-control-plane-backups" / digest
+    )
+
+
+def create_app(
+    db_url: str | None = None,
+    *,
+    migration_backup_dir: Path | str | None = None,
+    migrations_dir: Path | str | None = None,
+    adapters: AdapterRegistry | None = None,
+    kernel_components: dict | None = None,
+    security_flags: dict | None = None,
+) -> FastAPI:
     database = Database(
         db_url or os.environ.get("IMPERIAL_DB_URL", "sqlite:///data/control-plane.db")
     )
-    database.migrate()
+    migrations = Path(migrations_dir) if migrations_dir is not None else None
+    try:
+        if database._sqlite_file_path() is not None:
+            # 契约 §5.2 第 757 行：持久化文件型 SQLite 必须先经
+            # migrate_with_backup 落一致性备份再升级。
+            backup_root = _resolve_migration_backup_dir(database, migration_backup_dir)
+            migration_report = database.migrate_with_backup(
+                backup_dir=backup_root, migrations_dir=migrations
+            )
+        else:
+            migration_report = None
+            database.migrate(migrations_dir=migrations)
+        if adapters is not None:
+            validate_adapter_registry(adapters)
+    except (MigrationFailureError, RuntimeError):
+        # 启动阻断铁律：迁移失败先释放句柄再原样重抛，
+        # 严禁继续创建 FastAPI 服务，严禁改写校验和 RuntimeError。
+        database.dispose()
+        raise
     service = LedgerService(
         database,
         offline_seconds=float(os.environ.get("IMPERIAL_WORKER_OFFLINE_SECONDS", "15")),
@@ -1985,9 +2064,33 @@ def create_app(db_url: str | None = None) -> FastAPI:
     if bootstrap_token:
         service.ensure_env_bootstrap(bootstrap_token)
     service.sweep_state()
+    registry = (
+        adapters if adapters is not None else build_default_adapter_registry(service)
+    )
+    components = (
+        kernel_components
+        if kernel_components is not None
+        else build_default_kernel_components(database)
+    )
+    kernel_guard = MandatoryKernelGuard(
+        database,
+        components=components,
+        adapters=registry,
+        security_flags=security_flags,
+    )
+    try:
+        kernel_guard.verify_ready()
+    except KernelUnavailableError:
+        database.dispose()
+        raise
+    service.bind_runtime(adapters=registry, kernel_guard=kernel_guard)
     app = FastAPI(title="Imperial Control Plane", version="0.2.0")
+    app.state = _AdapterGuardedState()
     app.state.database = database
     app.state.service = service
+    app.state.migration_report = migration_report
+    app.state.adapters = registry
+    app.state.kernel_guard = kernel_guard
     app.include_router(router)
 
     @app.get("/health")
@@ -2008,6 +2111,24 @@ def create_app(db_url: str | None = None) -> FastAPI:
         if getattr(exc, "details", None):
             payload["details"] = exc.details
         return JSONResponse(status_code=exc.status_code, content={"error": payload})
+
+    @app.exception_handler(KernelUnavailableError)
+    async def kernel_unavailable(_request: Request, exc: KernelUnavailableError):
+        status_code = (
+            403
+            if exc.code == "security_invariant_bypass_forbidden"
+            else 503
+        )
+        return JSONResponse(
+            status_code=status_code,
+            content={
+                "error": {
+                    "code": exc.code,
+                    "message": exc.message,
+                    "component": exc.component,
+                }
+            },
+        )
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request: Request, _exc: RequestValidationError):
