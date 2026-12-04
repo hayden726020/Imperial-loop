@@ -2,9 +2,9 @@
 
 > 面向固定五人研发团队的 AI 原生多人协作研发平台（工程原型）。以“中央决策 + 部门自治”的朝廷组织模型协调任务、Agent、Worker、测试与交付。
 
-**当前状态：分阶段研发中，尚非可开箱即用的完整自动研发产品。** 仓库已集成阶段 2–7 的指定工程切片，但“代码已合并”“工程测试通过”“独立复审通过”和“产品/阶段验收完成”是不同状态，不得混为一谈。
+**当前研发以 Master PRD V2.2、Engineering Roadmap V2.2 和 V3.1 授权为准。** Phase 状态、验收证据和阻断事项见项目状态。旧 Stage 工程成果作为历史和复用依据保留。
 
-[开发约束](AGENTS.md) · [阶段 2–9 路线图](docs/plans/stage2-9-roadmap.md) · [Master PRD 覆盖矩阵](docs/standards/master-prd-coverage-matrix.md) · [历史集成与复审台账](docs/reports/hungerg-historical-integration-ledger.md) · [CI Control Plane](.github/workflows/ci-control-plane.yml)
+[研发入口](AGENTS.md) · [有效基线索引](docs/governance/BASELINE_MANIFEST.json) · [项目状态](docs/progress/PROJECT_STATE.md) · [历史集成与复审台账](docs/reports/hungerg-historical-integration-ledger.md) · [CI Control Plane](.github/workflows/ci-control-plane.yml)
 
 ## 项目定位
 
@@ -16,7 +16,7 @@ Imperial-loop 第一阶段**只面向固定五人的研发团队**，不提前�
 
 以上是 **Master PRD 目标流程**，不是当前产品已经完成真实模型执行和端到端验收的声明。内阁作为统一的人类交互入口、六部职责、项目授权和高风险人工审批均受已批准需求及治理协议约束。
 
-## 当前研发进度
+## 旧 Stage 工程历史
 
 以下为 **2026-11-26 的 GitHub 主线快照**。持续状态以 [`main` 提交记录](https://github.com/hayden726020/Imperial-loop/commits/main/) 与相应 PR 为准，不在 README 中固定一个会迅速过期的主线 SHA。
 
@@ -30,7 +30,7 @@ Imperial-loop 第一阶段**只面向固定五人的研发团队**，不提前�
 | **5 · Bug 与发布治理** | ST5-S1～S2：Bug 闭环、构建/发布/回滚账本（[PR #23](https://github.com/hayden726020/Imperial-loop/pull/23)） | 工程切片已合并，**未正式关闭** |
 | **6 · 组织与资源治理** | ST6-S1：组织编制、账号池和额度策略账本（[PR #24](https://github.com/hayden726020/Imperial-loop/pull/24)） | 工程切片已合并，**未正式关闭** |
 | **7 · 知识与 Skill** | ST7-S1：知识/Skill 版本化与审核状态账本（[PR #25](https://github.com/hayden726020/Imperial-loop/pull/25)） | 工程切片已合并，**未正式关闭** |
-| **8 · GUI 与治理完整化** | ST8-S1 为下一候选切片 | **待准入**；完整 GUI 尚未交付 |
+| **8 · GUI 与治理完整化** | ST8-S1 隔离工作树及在制成果保留 | **旧路线已停止**；完整 GUI 尚未交付 |
 | **9 · 五人团队完整版** | 全量集成与最终验收 | **未开始正式验收** |
 
 阶段 3–7 的历史代码在 Batch-2～Batch-6 中整批集成，最终台账同步见 [PR #26](https://github.com/hayden726020/Imperial-loop/pull/26)。随后，集中工程复审发现的三项缺陷修复也已进入 `main`：
@@ -55,19 +55,19 @@ Imperial-loop 第一阶段**只面向固定五人的研发团队**，不提前�
 
 **当前尚未完成/不能据此宣称可用**：真实外部模型与 CLI 全链调用、跨物理机故障恢复和并发验收、生产级 GitHub/CI 信任验证、真实构建签名与部署、完整内阁群聊和阶段 8 GUI、产品刑部的真实端到端验收。
 
-部分设计策略仍待明确裁决，例如历史交付的门禁兼容、并发额度预留、Skill 历史版本引用，以及开发者上报 CI 证据的可信边界。详见 [集成台账](docs/reports/hungerg-historical-integration-ledger.md) 与 [治理补充协议](docs/standards/autonomous-stage2-9-supplement.md)。
+部分设计策略仍待明确裁决，例如历史交付的门禁兼容、并发额度预留、Skill 历史版本引用，以及开发者上报 CI 证据的可信边界。详见 [集成台账](docs/reports/hungerg-historical-integration-ledger.md) 与 [历史治理补充协议](docs/standards/autonomous-stage2-9-supplement.md)。
 
 ## 技术栈与目录
 
 - **后端**：Python（CI 使用 3.14）、FastAPI、Uvicorn、SQLAlchemy、Pydantic。
-- **持久化**：SQLite，版本化 SQL 迁移 `001`–`013`；不把单机 SQLite 测试视为跨机一致性证明。
+- **持久化**：SQLite，版本化 SQL 迁移 `001`–`015`；其中 `014_phase1_d3d4_core_contracts.sql` 与 `015_phase1_rbac_mandates.sql` 已在隔离迁移分支存在、处于 Phase 1 切片审查范围，Phase 1 尚未完成，`016` 起尚未实现；不把单机 SQLite 测试视为跨机一致性证明。
 - **前端**：原生 HTML/CSS/JavaScript，FastAPI 同源提供资源；当前无需 Node 前端构建。
 - **质量关口**：pytest、unittest、Ruff、GitHub Actions；Windows GUI Job 使用 Playwright/Microsoft Edge。
 
 ```text
 control_plane/               FastAPI、领域服务、Worker、Web GUI
   web/                       index.html / styles.css / app.js
-migrations/                  SQL 迁移（001–013）
+migrations/                  SQL 迁移（001–015）
 tests/                       分阶段单元、HTTP、集成和 GUI 回归
 scripts/                     阶段 0/1 必检脚本
 docs/                        子 PRD、路线图、标准、验证与集成台账
@@ -124,9 +124,9 @@ python -B -m pytest -p no:cacheprovider tests/stage1 -q
 
 ## 基线、协作与验收边界
 
-- **正式产品基线**：`Plan/朝廷式DSBot_Master_PRD_V1.0_已批准基线_五人团队版(1).docx`；详细讨论参考 `Plan/朝廷式DSBot_最终讨论方案_完整详细版_V3.2_含GUI设计(1).docx`。`Plan/` 下的已批准 DOCX **只读，不得覆盖**。
+- **正式产品基线**：`Plan/Imperial_Harness_Master_PRD_V2.2(1).docx` 与 `Plan/Imperial_Harness_Engineering_Roadmap_V2.2.docx`（[manifest](docs/governance/BASELINE_MANIFEST.json) 登记为 ACTIVE，version 2.2）；旧 `Plan/朝廷式DSBot_Master_PRD_V1.0_已批准基线_五人团队版(1).docx` 与 `Plan/朝廷式DSBot_最终讨论方案_完整详细版_V3.2_含GUI设计(1).docx` 为 ARCHIVED 只读归档原件。`Plan/` 下的已批准 DOCX **只读，不得覆盖**。
 - **阶段 0 基线文档**：[仓库与工程基线报告](docs/reports/stage0-repository-baseline.md) · [DS Bot / DSH 技术可行性验证报告](docs/reports/stage0-dsbot-dsh-feasibility.md) · [本地开发环境与执行器验证报告](docs/reports/stage0-local-environment.md) · [阶段 0 未解决问题与风险清单](docs/reports/stage0-open-issues-risks.md) · [审查修正记录](docs/reports/stage0-review-followup.md) · [阶段 0 远端接入记录](docs/reports/stage0-remote-integration.md)。
-- **决策优先级**：合法治理者授权与已确认决议 ＞ 已批准 Master PRD ＞ 经授权的正式任务修订 ＞ 子 PRD/技术设计 ＞ Agent 即时计划。
+- **决策优先级**：所有者正式授权和裁决 ＞ Master PRD V2.2 与 Engineering Roadmap V2.2 ＞ 已冻结架构与契约：[ADR-08_FINAL](docs/adr/ADR-08_FINAL.md) 仅精确覆盖与 V2.2 冲突的明确增量条款、其余条款仍以 V2.2 为准；[ADR-09_FINAL](docs/adr/ADR-09_FINAL.md) 将外部分支保护正式配置及真实正负向验收后移 Phase 6，未通过不得进入 Phase 7，不改 Phase 0 其余强制门禁 ＞ 正式 TaskRevision ＞ 子 PRD/技术设计 ＞ Agent 即时计划。
 - **研发纪律**：使用隔离分支与 PR，验证对应 Commit，遵守独立复核、M1/M2/M3 权限和真实证据要求；不要绕过仓库保护或制造虚假绿色 CI。
 - **阶段验收**：工程代码合入、自动化测试、独立工程复审、产品刑部验收和所有者最终裁决应分别记录。阶段 5/8 的主观体验与阶段 9 最终裁决保留给所有者。
 
