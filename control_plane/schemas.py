@@ -618,3 +618,15 @@ class SkillReview(BaseModel):
     outcome: str = Field(min_length=1, max_length=32)
     reason: str = Field(default="", max_length=2000)
     expected_version: int = Field(ge=1)
+
+
+class RouterMessageCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    conversation_ref: str = Field()
+    visibility_scope: str = Field()
+    event_type: str = Field()
+    payload_ref: str = Field()
+    payload_sha256: str = Field()
+    idempotency_key: str | None = Field(default=None, max_length=200)
+    task_id: str | None = Field(default=None, max_length=200)
+    references: list = Field(default_factory=list)

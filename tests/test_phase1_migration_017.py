@@ -25,7 +25,7 @@ from control_plane.db import Database
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _MIGRATIONS = _REPO_ROOT / "migrations"
 _TS = "2026-12-03T00:00:00+00:00"
-_NEW_VERSION = "017_phase1_lifecycle_and_adr08"
+_NEW_VERSION = "018_phase2_runtime_router_gui"
 _NEW_TABLES = (
     "capability_evidence_records",
     "runtime_capability_admissions",
@@ -267,7 +267,7 @@ class Phase1Migration017Test(unittest.TestCase):
         try:
             self.assertEqual(
                 database.schema_state(),
-                {"migrations": 17, "schema_version": _NEW_VERSION},
+                {"migrations": 18, "schema_version": _NEW_VERSION},
             )
             task_columns = _columns(db_path, "tasks")
             for column in _TASK_NEW_COLUMNS:
@@ -309,7 +309,7 @@ class Phase1Migration017Test(unittest.TestCase):
         try:
             self.assertEqual(
                 report["schema_state"],
-                {"migrations": 17, "schema_version": _NEW_VERSION},
+                {"migrations": 18, "schema_version": _NEW_VERSION},
             )
             self.assertTrue(report["verification"]["ok"])
             self.assertEqual(report["verification"]["foreign_key_violations"], [])
@@ -397,7 +397,7 @@ class Phase1Migration017Test(unittest.TestCase):
             self.assertIsNone(board)
             self.assertEqual(
                 database.schema_state(),
-                {"migrations": 17, "schema_version": _NEW_VERSION},
+                {"migrations": 18, "schema_version": _NEW_VERSION},
             )
             self.assertEqual(
                 len(

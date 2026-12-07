@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.datastructures import State
 
 from .db import Database, MigrationFailureError
+from .router_runtime import RouterRuntimeService
 from .schemas import (
     AcceptanceReviewCreate,
     ActorCreate,
@@ -55,6 +56,7 @@ from .schemas import (
     ChannelCreate,
     ChannelUpdate,
     DispatchGateRequest,
+    RouterMessageCreate,
     SubPrdCreate,
 )
 from .schemas import (
@@ -1985,6 +1987,43 @@ def review_skill(
     )
 
 
+def get_router_runtime(request: Request):
+    return request.app.state.router_runtime
+
+
+@router.post("/projects/{project_id}/router/messages")
+def router_message_create(
+    project_id: str,
+    body: RouterMessageCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    runtime=Depends(get_router_runtime),
+):
+    key = idempotency_key or body.idempotency_key
+    return runtime.enqueue_router_event(
+        actor,
+        project_id=project_id,
+        conversation_ref=body.conversation_ref,
+        visibility_scope=body.visibility_scope,
+        event_type=body.event_type,
+        payload_ref=body.payload_ref,
+        payload_sha256=body.payload_sha256,
+        idempotency_key=key,
+        task_id=body.task_id,
+        reference_refs=body.references,
+    )
+
+
+@router.get("/router/inbox/{event_id}")
+def router_inbox_get(
+    event_id: str,
+    project_id: str | None = Query(default=None),
+    actor: ActorContext = Depends(get_actor),
+    runtime=Depends(get_router_runtime),
+):
+    return runtime.get_router_inbox_event(actor, event_id, project_id=project_id)
+
+
 class _AdapterGuardedState(State):
     """启动后禁止重绑/删除 ``adapters`` 的应用状态容器（§6.2 409）。"""
 
@@ -2088,6 +2127,7 @@ def create_app(
     app.state = _AdapterGuardedState()
     app.state.database = database
     app.state.service = service
+    app.state.router_runtime = RouterRuntimeService(database)
     app.state.migration_report = migration_report
     app.state.adapters = registry
     app.state.kernel_guard = kernel_guard

@@ -1664,3 +1664,44 @@ class UnownedClaimQueue(Base):
         "resource_settlement_json", JSON, default=dict, nullable=False
     )
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class RouterScopeSession(Base):
+    __tablename__ = "router_scope_sessions"
+
+    router_session_id: Mapped[str] = mapped_column(String, primary_key=True)
+    scope_key: Mapped[str] = mapped_column(String, unique=True, nullable=False)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    visibility_scope: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class RouterInbox(Base):
+    __tablename__ = "router_inbox"
+
+    event_id: Mapped[str] = mapped_column(String, primary_key=True)
+    event_type: Mapped[str] = mapped_column(String, nullable=False)
+    seq_id: Mapped[int] = mapped_column(Integer, unique=True, nullable=False)
+    sender_actor_id: Mapped[str] = mapped_column(ForeignKey("agent_identities.id"), nullable=False)
+    permission_source: Mapped[str] = mapped_column(String, nullable=False)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str | None] = mapped_column(ForeignKey("tasks.id"), nullable=True)
+    reference_refs: Mapped[list] = mapped_column("reference_refs_json", JSON, default=list, nullable=False)
+    scope_key: Mapped[str] = mapped_column(String, nullable=False)
+    visibility_scope: Mapped[str] = mapped_column(String, nullable=False)
+    conversation_ref: Mapped[str] = mapped_column(String, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    payload_ref: Mapped[str] = mapped_column(String, nullable=False)
+    payload_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, default="pending", nullable=False)
+    claim_owner: Mapped[str | None] = mapped_column(String, nullable=True)
+    claim_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    lease_expires_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    fencing_token: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    batch_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_error_code: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)

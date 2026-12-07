@@ -850,6 +850,7 @@ def test_cross_project_roles_idempotency_and_dynamic_migration(client):
         "015_phase1_rbac_mandates",
         "016_phase1_budget_engine",
         "017_phase1_lifecycle_and_adr08",
+        "018_phase2_runtime_router_gui",
     ]
-    assert health["migrations"] == 17
-    assert health["schema_version"] == "017_phase1_lifecycle_and_adr08"
+    assert health["migrations"] == 18
+    assert health["schema_version"] == "018_phase2_runtime_router_gui"

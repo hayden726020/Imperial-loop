@@ -174,6 +174,8 @@ ACTION_ROLES = {
     "release.deploy": {SUPREME, AGENT},
     "release.rollback": {SUPREME, AGENT},
     "release.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "router.message.create": {SUPREME, DEVELOPER, TESTER, AGENT},
+    "router.inbox.read": {SUPREME, DEVELOPER, TESTER, AGENT},
     "channel.create": {SUPREME, DEVELOPER},
     "channel.update": {SUPREME, DEVELOPER},
     "channel.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
