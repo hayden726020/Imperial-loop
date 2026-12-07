@@ -6407,6 +6407,16 @@ class LedgerService:
 
                 def action():
                     task = self._require(session, Task, task_id, "task")
+                    if (
+                        task.cancellation_state
+                        in {"cancel_requested", "stopping", "terminated"}
+                        or task.lifecycle_status in {"cancelling", "cancelled"}
+                    ):
+                        raise DomainError(
+                            "task_cancel_preempts_revision",
+                            "task cancellation preempts revision",
+                            409,
+                        )
                     if claim_ownership:
                         self._require_owner_eligible(
                             session, actor, task.project_id, actor.actor_id
@@ -6438,6 +6448,9 @@ class LedgerService:
                 return self._idempotent(
                     session, f"task.revision:{task_id}", idempotency_key, payload, action
                 )
+        except DomainError as exc:
+            self._record_rejection(actor, "revision.create", "task", task_id, exc.code)
+            raise
         except IntegrityError as exc:
             raise DomainError("revision_conflict", "concurrent revision conflict") from exc
 
@@ -6491,6 +6504,16 @@ class LedgerService:
 
                 def action():
                     task = self._require(session, Task, task_id, "task")
+                    if (
+                        task.cancellation_state
+                        in {"cancel_requested", "stopping", "terminated"}
+                        or task.lifecycle_status in {"cancelling", "cancelled"}
+                    ):
+                        raise DomainError(
+                            "task_cancel_preempts_revision",
+                            "task cancellation preempts revision",
+                            409,
+                        )
                     current = session.get(TaskRevision, task.current_revision_id)
                     if current is None or current.revision_no != expected_revision_no:
                         raise DomainError(
@@ -6542,6 +6565,9 @@ class LedgerService:
                 return self._idempotent(
                     session, f"task.patch:{task_id}", idempotency_key, payload, action
                 )
+        except DomainError as exc:
+            self._record_rejection(actor, "task.update", "task", task_id, exc.code)
+            raise
         except IntegrityError as exc:
             raise DomainError("revision_conflict", "concurrent revision conflict") from exc
 
@@ -6859,6 +6885,151 @@ class LedgerService:
             self._record_rejection(actor, "task.cancel", "task", task_id, exc.code)
             raise
 
+    def mark_task_cancel_stopping(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        expected_version: int,
+        turn_id: str,
+        idempotency_key: str | None,
+    ) -> dict:
+        """§2.2 三态取消：外部取消派发点将 cancel_requested 确定性推进到 stopping。"""
+        if not isinstance(turn_id, str) or not turn_id.strip():
+            raise DomainError("validation_error", "turn_id is required", 422)
+        payload = {
+            "task_id": task_id,
+            "expected_version": expected_version,
+            "turn_id": turn_id,
+            "actor_id": actor.actor_id,
+        }
+        try:
+            with self.database.session() as session, session.begin():
+                task_probe = self._require(session, Task, task_id, "task")
+                self._authorize(session, actor, "task.cancel", task_probe.project_id)
+
+                def action():
+                    task = self._require(session, Task, task_id, "task")
+                    if task.version != expected_version:
+                        raise DomainError(
+                            "version_conflict", "task version changed before this request"
+                        )
+                    if task.cancellation_state == "stopping":
+                        return {"task": _task(task)}
+                    if task.cancellation_state != "cancel_requested":
+                        raise DomainError(
+                            "invalid_transition",
+                            "task is not pending cancellation termination",
+                            409,
+                        )
+                    timestamp = now()
+                    task.cancellation_state = "stopping"
+                    if task.lifecycle_status not in {"cancelling", "cancelled"}:
+                        task.lifecycle_status = "cancelling"
+                    task.version += 1
+                    task.updated_at = timestamp
+                    self._task_event(
+                        session,
+                        task_id=task_id,
+                        event_type="task.cancel_stopping",
+                        actor_id=actor.actor_id,
+                        payload={"turn_id": turn_id},
+                    )
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="task.cancel_stopping",
+                        object_type="task",
+                        object_id=task_id,
+                        project_id=task.project_id,
+                        payload={"turn_id": turn_id},
+                    )
+                    session.flush()
+                    return {"task": _task(task)}
+
+                return self._idempotent(
+                    session,
+                    f"task.cancel.stopping:{task_id}",
+                    idempotency_key,
+                    payload,
+                    action,
+                )
+        except DomainError as exc:
+            self._record_rejection(
+                actor, "task.cancel.stopping", "task", task_id, exc.code
+            )
+            raise
+
+    def cancel_task_with_executor(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        expected_version: int,
+        turn_id: str,
+        executor_kind: str | None = None,
+        idempotency_key: str | None,
+    ) -> dict:
+        """§2.5 外部执行器取消：mark_stopping -> 锁外 cancel_turn -> 据回执终止。"""
+        stopping = self.mark_task_cancel_stopping(
+            actor,
+            task_id,
+            expected_version=expected_version,
+            turn_id=turn_id,
+            idempotency_key=idempotency_key,
+        )
+        project_id = stopping["task"]["project_id"]
+        adapters = self.adapters
+        if adapters is None:
+            adapters, _ = self._ensure_runtime_bindings()
+        executors = getattr(adapters, "executors", None)
+        executor = None
+        if executors:
+            executor = executors.get(executor_kind) if executor_kind else None
+            if executor is None and not executor_kind:
+                executor = next(iter(executors.values()), None)
+        if executor is None:
+            raise DomainError(
+                "executor_not_found",
+                "external executor adapter is not available",
+                404,
+            )
+        from .adapters.boundaries import TurnHandle
+
+        handle = TurnHandle(
+            turn_id=turn_id,
+            executor_kind=executor_kind or "default",
+            project_id=project_id,
+        )
+        receipt = executor.cancel_turn(handle)
+        terminated = bool(getattr(receipt, "terminated", False))
+        terminated_pids = list(getattr(receipt, "terminated_pids", ()))
+        residual_pids = list(getattr(receipt, "residual_pids", ()))
+        side_effects = list(getattr(receipt, "external_side_effects", ()))
+        if not terminated or residual_pids:
+            self._record_rejection(
+                actor,
+                "task.cancel.confirm",
+                "task",
+                task_id,
+                "cancel_termination_unverified",
+            )
+            raise DomainError(
+                "cancel_termination_unverified",
+                "external executor did not confirm termination",
+                422,
+            )
+        return self.confirm_task_cancel_terminated(
+            actor,
+            task_id,
+            expected_version=stopping["task"]["version"],
+            terminated_pids=terminated_pids,
+            residual_pids=residual_pids,
+            irreversible_side_effects=side_effects,
+            idempotency_key=idempotency_key,
+        )
+
     def confirm_task_cancel_terminated(
         self,
         actor: ActorContext,
@@ -6871,12 +7042,6 @@ class LedgerService:
         idempotency_key: str | None,
     ) -> dict:
         """§4.1.1(2) 终止核验：残留 PID 非空严禁谎报 terminated。"""
-        if residual_pids:
-            raise DomainError(
-                "cancel_termination_unverified",
-                "residual processes are still alive",
-                422,
-            )
         payload = {
             "task_id": task_id,
             "expected_version": expected_version,
@@ -6892,6 +7057,12 @@ class LedgerService:
 
                 def action():
                     task = self._require(session, Task, task_id, "task")
+                    if residual_pids:
+                        raise DomainError(
+                            "cancel_termination_unverified",
+                            "residual processes are still alive",
+                            422,
+                        )
                     if task.version != expected_version:
                         raise DomainError(
                             "version_conflict", "task version changed before this request"

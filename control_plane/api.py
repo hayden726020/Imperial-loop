@@ -43,8 +43,13 @@ from .schemas import (
     ReleaseDeployCreate,
     ReleaseRollbackCreate,
     RevisionCreate,
+    TaskCancelRequest,
+    TaskCancelTerminatedRequest,
     TaskCreate,
+    TaskOwnershipRequest,
     TaskPatch,
+    TaskPauseRequest,
+    TaskResumeRequest,
     TransitionRequest,
     WorkerCreate,
     WorkerInstanceCreate,
@@ -464,6 +469,95 @@ def get_task(
     return service.get_task(actor, task_id)
 
 
+@router.post("/tasks/{task_id}/pause")
+def pause_task(
+    task_id: str,
+    body: TaskPauseRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.pause_task(
+        actor,
+        task_id,
+        expected_version=body.expected_version,
+        reason=body.reason,
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.post("/tasks/{task_id}/resume")
+def resume_task(
+    task_id: str,
+    body: TaskResumeRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.resume_task(
+        actor,
+        task_id,
+        expected_version=body.expected_version,
+        mandate_id=body.mandate_id,
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.post("/tasks/{task_id}/cancel")
+def request_task_cancel(
+    task_id: str,
+    body: TaskCancelRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.request_task_cancel(
+        actor,
+        task_id,
+        expected_version=body.expected_version,
+        reason=body.reason,
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.post("/tasks/{task_id}/cancel/terminated")
+def confirm_task_cancel_terminated(
+    task_id: str,
+    body: TaskCancelTerminatedRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.confirm_task_cancel_terminated(
+        actor,
+        task_id,
+        expected_version=body.expected_version,
+        terminated_pids=body.terminated_pids,
+        residual_pids=body.residual_pids,
+        irreversible_side_effects=body.irreversible_side_effects,
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.post("/tasks/{task_id}/ownership")
+def change_task_ownership(
+    task_id: str,
+    body: TaskOwnershipRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.change_task_ownership(
+        actor,
+        task_id,
+        mode=body.mode,
+        expected_owner_version=body.expected_owner_version,
+        target_owner_id=body.target_owner_id,
+        reason=body.reason,
+        idempotency_key=idempotency_key,
+    )
+
+
 @router.patch("/tasks/{task_id}")
 def patch_task(
     task_id: str,
@@ -482,6 +576,8 @@ def patch_task(
         difficulty=body.difficulty,
         acceptance_criteria=body.acceptance_criteria,
         constraints=body.constraints,
+        claim_ownership=body.claim_ownership,
+        expected_owner_version=body.expected_owner_version,
         idempotency_key=idempotency_key,
     )
 
@@ -502,6 +598,8 @@ def create_revision(
         goal=body.goal,
         acceptance_criteria=body.acceptance_criteria,
         constraints=body.constraints,
+        claim_ownership=body.claim_ownership,
+        expected_owner_version=body.expected_owner_version,
         idempotency_key=idempotency_key,
     )
 

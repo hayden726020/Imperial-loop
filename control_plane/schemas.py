@@ -127,6 +127,8 @@ class TaskPatch(BaseModel):
     difficulty: str | None = None
     acceptance_criteria: list[str] | None = None
     constraints: list[str] | None = None
+    claim_ownership: bool = False
+    expected_owner_version: int | None = None
 
 
 class RevisionCreate(BaseModel):
@@ -137,6 +139,42 @@ class RevisionCreate(BaseModel):
     acceptance_criteria: list[str] = Field(default_factory=list)
     constraints: list[str] = Field(default_factory=list)
     created_by: str | None = None
+    claim_ownership: bool = False
+    expected_owner_version: int | None = None
+
+
+class TaskPauseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1)
+    reason: str = Field(min_length=1)
+
+
+class TaskResumeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1)
+    mandate_id: str = Field(min_length=1)
+
+
+class TaskCancelRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1)
+    reason: str = Field(min_length=1)
+
+
+class TaskCancelTerminatedRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1)
+    terminated_pids: list[int] = Field(default_factory=list)
+    residual_pids: list[int] = Field(default_factory=list)
+    irreversible_side_effects: list[dict | str] | None = None
+
+
+class TaskOwnershipRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: str = Field(min_length=1)
+    expected_owner_version: int = Field(ge=1)
+    target_owner_id: str | None = None
+    reason: str = ""
 
 
 class TransitionRequest(BaseModel):
