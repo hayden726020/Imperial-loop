@@ -2,7 +2,7 @@
 
 - 当前阶段：Phase 2，执行中（Phase 0 已于 2026-11-29 经所有者裁决有条件收口；Phase 1 已于 2026-12-06 完成本地工程退出门禁并经 grok 独立复审 PASS 关闭）。
 - 唯一总管及本文写入人：大肥龙规划师。
-- 最新检查点：见本文末尾“Phase 1 正式关闭、切片 C 与向后兼容修复验收通过及转入 Phase 2（2026-12-06）”；历史台账保留，不作为当前门禁结论。
+- 最新检查点：见本文末尾“Phase 2 最小契约冻结通过与 `TR-P2-MIGRATION-ASSERTIONS-001` 登记（2026-12-07）”；历史台账保留，不作为当前门禁结论。
 - 有效基线：[BASELINE_MANIFEST](../governance/BASELINE_MANIFEST.json)。集成分支 `v2.2-migration`，审计及起始 SHA `c121297d654e46410a8cf1edc229e01101989414`，迁移工作树 `.runtime/worktrees/v22-migration`。
 - 主工作区处于 `feat/gui-workbench-cinnabar`。旧 Stage 路线停用，历史工程与未提交成果保留。详见 [资产盘点](../governance/WORKSPACE_INVENTORY.md)。
 
@@ -223,3 +223,11 @@ SQLite 恢复探针以 13 份实际迁移和合成账本实测。备份包含已
 - [实测] 顺带备注主线 `origin/main` 动态：千巡巡检 PR #33（Merge commit `1c5188969597c0b83cea3fdbe7e8d5e9a4bcdebd`，父提交 `c121297` + `5f713fa`）仅删除 `ci/w12/checkout_contract.py` 1 行未用 `import sys`，经总管核对不影响 `v2.2-migration` 文档与 [BASELINE_MANIFEST](../governance/BASELINE_MANIFEST.json)（`c121297` 仍为迁移起点锚点）。
 - [待验证] 远端同步继续持久化挂起：分支 `v2.2-migration`、目标远端 `origin`（`https://github.com/hayden726020/Imperial-loop.git`），当前本地 HEAD `748582ded8fbce8ec3de3c08b243d0c6ed918cfd`（4 个已审检查点 C1–C5），本轮将先派哦鲸鲸按 2026-12-04 worktree Git 新规落盘 Phase 1 收口显式本地提交（切片 C + 向后兼容修复 + 本收口状态 4 项），待外网/网络策略恢复后统一执行 `push` 并独立 `git ls-remote` 核对远端 SHA。
 - [需开发] **自主转入 Phase 2**：Phase 1 收口本地提交落盘后，立即启动 Phase 2 首项任务——冻结最小契约 `docs/contracts/phase2-runtime-gui-p0-contracts.md`（覆盖 `ADR-08_FINAL` §2.1/§2.3/§2.4/§2.5/§3.7/§4.4/§4.5/§6 与 Roadmap V2.2 Phase 2：`scope_key -> Router Session ID` 强路由与 `router_inbox` 复用事件模型、确定性控制快路径、首种真实合法 CLI/API 执行器接入与原子预算预留/结算对账、GUI-P0 最小闭环与 1 条真实可试用 `DeliverySummary`、E2E-A/B/C 验收矩阵），经 `grok` 独立复审 PASS 后推进 Phase 2 编码。
+
+### Phase 2 最小契约冻结通过与 `TR-P2-MIGRATION-ASSERTIONS-001` 登记（2026-12-07）
+
+- [实测] **Phase 1 收口显式本地提交已落地**：哦鲸鲸按 2026-12-04 worktree Git 操作新规落盘收口提交 `82afe1e4554f0e9d39a8c67d40fa89a28087b2cd`（父提交 `748582ded8fbce8ec3de3c08b243d0c6ed918cfd`，4 项改动 `+2370/-25`，提交后工作树为空，`chore/stage0-bootstrap` 非祖先，主仓仍停留在 `feat/gui-workbench-cinnabar` 零触碰；冻结包 `<redacted-tmp>/whale-p1-closure-commit-1206/manifest.sha256` 10/10 `bad=0`，SHA-256 `c8b410885e1f5a25827620e7648dff9a27ed1030d2ee27b1d7d8e32ee81841e5`）。单次 `git push origin v2.2-migration` 仍被码道沙箱 `deny_all` 断网拦截（`exit=128`，`ls-remote=NOT_RUN`），继续保留本地 5 笔已审提交链（C1/C2/C3/C5/C6）待外网恢复后补推并核 SHA。
+- [实测] **Phase 2 首批最小契约冻结 PASS**：哦鲸鲸起草 [phase2-runtime-gui-p0-contracts](../contracts/phase2-runtime-gui-p0-contracts.md)（416 行），经总管送审前预检 5 项定点修订及 `grok` 首审检出 2 项 P1（§1.1.1 `scope_key` 文法互斥、频道/会话存在性校验无底层表）+ 5 项 P2 后一次闭环返工，**获 `grok` 第 2 轮独立只读冻结复审 PASS**（P0=0，P1=0；1 项 P2 留待 P2-S1 在 `router_inbox_lease_conflict` 409 与“无可用候选”间定型并写入对应用例；审定原件 SHA-256 `95a20b7b2b37dc781f33b01c7b0607da9c2a56d3c9aefb627e2d601787c414a5`，研发冻结包 `<redacted-tmp>/whale-p2-contracts-r3-1206/manifest.sha256` 8/8 `bad=0`，SHA-256 `8dd297d68fca72d88e0168c148606c39017804ca17ed9e89505f42b2b6bd1841`）。
+- [实测] 总管已按 `grok` 结语将契约文首状态行更新为 `FROZEN`（最终 SHA-256 `808d8ca09cccbc63baa15e50f0850c7e7dc4d0f17843fdaa43f9a160aa89bd00`），登记入 [BASELINE_MANIFEST](../governance/BASELINE_MANIFEST.json) `frozen_phase_contracts`，并在 [phase0-phase1-contract-prep](../plans/phase0-phase1-contract-prep.md) 末尾纯追加签发 `TR-P2-MIGRATION-ASSERTIONS-001`（原第 1–101 行零改；单份纯追加 `018_phase2_runtime_router_gui.sql` 与 11 份 Stage 白名单字面量推进 `17→18`）。
+- [实测] **`grok` 独立只读核证 PASS（P0=0，P1=0，P2=0）**：四份登记文档 SHA-256、契约仅改状态行、`BASELINE_MANIFEST.json` 仅追加冻结契约条目、准备计划前 101 行逐字节不变及 `<redacted-tmp>/chief-p2-tr001-freeze-reg-1207/manifest.sha256`（5/5 `bad=0`）均核对一致，`TR-P2-MIGRATION-ASSERTIONS-001` 正式生效（仅覆盖 `018` 单一切片，P2-S1 验收通过后自动失效）。
+- [需开发] 总管将上述 4 份已核证治理文档落盘独立本地提交后，立即自主派发 **P2-S1（P2-RTR：单份纯追加迁移 `018` + `router_scope_sessions`/`router_inbox` ORM + 入队/原子领取/同域合批/崩溃重领/作用域隔离服务与路由 + 严格 TDD）** 交哦鲸鲸执行（并统一定型头节点未过期 `processing` 时返回 `router_inbox_lease_conflict`(409)、严禁越过头节点）。本登记不代表 Phase 2 能力已实现或产品级关闭；外部分支保护继续保持 `DEFERRED_TO_PHASE_6`，`TD-P0-GIT-001` 保持登记待首次真实 Worktree 依赖前核验。

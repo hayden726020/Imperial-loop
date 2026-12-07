@@ -113,6 +113,10 @@
                                {
                                    "path":  "docs/contracts/phase1-adr08-increments-contracts.md",
                                    "sha256":  "9cfd3916d4f1502f96e8c36581fd7c9570d899474ef925e28597fc08f0d78baa"
+                               },
+                               {
+                                   "path":  "docs/contracts/phase2-runtime-gui-p0-contracts.md",
+                                   "sha256":  "808d8ca09cccbc63baa15e50f0850c7e7dc4d0f17843fdaa43f9a160aa89bd00"
                                }
                                ]
 }
