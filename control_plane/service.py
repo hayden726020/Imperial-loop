@@ -33,6 +33,7 @@ from .models import (
     BudgetLedgerEvent,
     BudgetPool,
     BudgetReservation,
+    CabinetReport,
     CapabilityEvidenceRecord,
     CiCheckResult,
     DeliveryModuleSnapshot,
@@ -46,6 +47,7 @@ from .models import (
     MergeRecord,
     OrgAgentRoster,
     Project,
+    ProjectAutonomousPolicy,
     ProjectMembership,
     ProjectModuleRule,
     ReviewLayerResult,
@@ -57,6 +59,7 @@ from .models import (
     TaskEvent,
     TaskMandate,
     TaskRevision,
+    UnownedClaimQueue,
     Worker,
     WorkerHeartbeat,
     WorkerInstance,
@@ -487,6 +490,22 @@ DMR_DIFFICULTIES = frozenset({"D1", "D2", "D3", "D4"})
 DMR_MERGE_RISKS = frozenset({"M1", "M2", "M3"})
 DMR_RELEASE_RISKS = frozenset({"R0", "R1", "R2", "R3"})
 DMR_MERGE_ORDER = {"M0": 0, "M1": 1, "M2": 2, "M3": 3}
+
+_LEGACY_DIFFICULTY_ALIASES = {
+    "low": "D1",
+    "easy": "D1",
+    "medium": "D2",
+    "normal": "D2",
+    "high": "D3",
+    "hard": "D4",
+}
+
+
+def _normalize_legacy_difficulty(value: str | None) -> str | None:
+    """将 Stage 1 英文难度别名规范化为 D1-D4；其余值原样返回交由 DMR 校验处理。"""
+    if not isinstance(value, str):
+        return value
+    return _LEGACY_DIFFICULTY_ALIASES.get(value.strip().lower(), value)
 
 
 def _validate_dmr_fields(
@@ -6050,6 +6069,8 @@ class LedgerService:
         acceptance_criteria: list[str],
         constraints: list[str],
         idempotency_key: str | None,
+        claim_owner_id: str | None = None,
+        expected_owner_version: int | None = None,
     ) -> dict:
         if task.current_revision_no != expected_revision_no:
             raise DomainError("revision_conflict", "current revision changed before this request")
@@ -6096,24 +6117,28 @@ class LedgerService:
         )
         session.add(revision)
         session.flush()
-        result = session.execute(
-            update(Task)
-            .where(
-                Task.id == task.id,
-                Task.current_revision_no == expected_revision_no,
-                Task.version == task.version,
-            )
-            .values(
-                title=title,
-                goal=goal,
-                priority=priority,
-                difficulty=difficulty,
-                current_revision_id=revision.id,
-                current_revision_no=new_no,
-                version=Task.version + 1,
-                updated_at=now(),
-            )
-        )
+        values = {
+            "title": title,
+            "goal": goal,
+            "priority": priority,
+            "difficulty": difficulty,
+            "current_revision_id": revision.id,
+            "current_revision_no": new_no,
+            "version": Task.version + 1,
+            "updated_at": now(),
+        }
+        where_clause = [
+            Task.id == task.id,
+            Task.current_revision_no == expected_revision_no,
+            Task.version == task.version,
+        ]
+        if claim_owner_id is not None:
+            values["current_owner_id"] = claim_owner_id
+            values["owner_actor_id"] = claim_owner_id
+            values["owner_version"] = Task.owner_version + 1
+            if expected_owner_version is not None:
+                where_clause.append(Task.owner_version == expected_owner_version)
+        result = session.execute(update(Task).where(*where_clause).values(**values))
         if result.rowcount != 1:
             raise DomainError("revision_conflict", "current revision changed before this request")
         session.refresh(task)
@@ -6153,10 +6178,17 @@ class LedgerService:
         target_release_risk: str | None = None,
         merge_level: str | None = None,
         release_level: str | None = None,
+        origin_type: str | None = None,
+        origin_ref: str | None = None,
+        current_owner_id: str | None = None,
         idempotency_key: str | None,
     ) -> dict:
+        resolved_origin_type = origin_type or "human"
+        if resolved_origin_type not in ("human", "agent_event", "subtask", "bug_case"):
+            raise DomainError("validation_error", "invalid origin_type", 422)
         merge_risk = target_merge_risk or "M1"
         release_risk = target_release_risk or "R0"
+        difficulty = _normalize_legacy_difficulty(difficulty)
         _validate_dmr_fields(
             difficulty=difficulty,
             target_merge_risk=merge_risk,
@@ -6174,6 +6206,9 @@ class LedgerService:
             "constraints": constraints,
             "target_merge_risk": merge_risk,
             "target_release_risk": release_risk,
+            "origin_type": resolved_origin_type,
+            "origin_ref": origin_ref,
+            "current_owner_id": current_owner_id,
             "created_by": actor.actor_id,
         }
         with self.database.session() as session, session.begin():
@@ -6181,6 +6216,17 @@ class LedgerService:
 
             def action():
                 self._require(session, Project, project_id, "project")
+                actor_identity = session.get(AgentIdentity, actor.actor_id)
+                initiator_id = None
+                if (
+                    resolved_origin_type == "human"
+                    and actor_identity is not None
+                    and actor_identity.kind == "human"
+                ):
+                    initiator_id = actor.actor_id
+                resolved_owner_id = current_owner_id
+                if resolved_owner_id is None and initiator_id is not None:
+                    resolved_owner_id = initiator_id
                 task = Task(
                     id=new_id("TASK"),
                     project_id=project_id,
@@ -6199,7 +6245,12 @@ class LedgerService:
                     release_status="not_applicable",
                     acceptance_status="pending",
                     created_by=actor.actor_id,
-                    owner_actor_id=actor.actor_id,
+                    owner_actor_id=resolved_owner_id,
+                    initiator_id=initiator_id,
+                    current_owner_id=resolved_owner_id,
+                    origin_type=resolved_origin_type,
+                    origin_ref=origin_ref,
+                    owner_version=1,
                     current_revision_id=None,
                     current_revision_no=0,
                     version=1,
@@ -6332,6 +6383,8 @@ class LedgerService:
         goal: str,
         acceptance_criteria: list[str],
         constraints: list[str],
+        claim_ownership: bool = False,
+        expected_owner_version: int | None = None,
         idempotency_key: str | None,
     ) -> dict:
         payload = {
@@ -6341,6 +6394,8 @@ class LedgerService:
             "goal": goal,
             "acceptance_criteria": acceptance_criteria,
             "constraints": constraints,
+            "claim_ownership": bool(claim_ownership),
+            "expected_owner_version": expected_owner_version,
             "actor_id": actor.actor_id,
         }
         try:
@@ -6350,6 +6405,19 @@ class LedgerService:
 
                 def action():
                     task = self._require(session, Task, task_id, "task")
+                    if claim_ownership:
+                        self._require_owner_eligible(
+                            session, actor, task.project_id, actor.actor_id
+                        )
+                        if (
+                            expected_owner_version is None
+                            or task.owner_version != expected_owner_version
+                        ):
+                            raise DomainError(
+                                "ownership_version_conflict",
+                                "owner version changed before this request",
+                                409,
+                            )
                     return self._new_revision(
                         session,
                         actor,
@@ -6362,6 +6430,8 @@ class LedgerService:
                         acceptance_criteria=acceptance_criteria,
                         constraints=constraints,
                         idempotency_key=idempotency_key,
+                        claim_owner_id=actor.actor_id if claim_ownership else None,
+                        expected_owner_version=expected_owner_version,
                     )
                 return self._idempotent(
                     session, f"task.revision:{task_id}", idempotency_key, payload, action
@@ -6385,8 +6455,11 @@ class LedgerService:
         target_release_risk: str | None = None,
         merge_level: str | None = None,
         release_level: str | None = None,
+        claim_ownership: bool = False,
+        expected_owner_version: int | None = None,
         idempotency_key: str | None,
     ) -> dict:
+        difficulty = _normalize_legacy_difficulty(difficulty)
         _validate_dmr_fields(
             difficulty=difficulty,
             target_merge_risk=target_merge_risk,
@@ -6405,6 +6478,8 @@ class LedgerService:
             "constraints": constraints,
             "target_merge_risk": target_merge_risk,
             "target_release_risk": target_release_risk,
+            "claim_ownership": bool(claim_ownership),
+            "expected_owner_version": expected_owner_version,
             "actor_id": actor.actor_id,
         }
         try:
@@ -6419,6 +6494,19 @@ class LedgerService:
                         raise DomainError(
                             "revision_conflict", "current revision changed before this request"
                         )
+                    if claim_ownership:
+                        self._require_owner_eligible(
+                            session, actor, task.project_id, actor.actor_id
+                        )
+                        if (
+                            expected_owner_version is None
+                            or task.owner_version != expected_owner_version
+                        ):
+                            raise DomainError(
+                                "ownership_version_conflict",
+                                "owner version changed before this request",
+                                409,
+                            )
                     result = self._new_revision(
                         session,
                         actor,
@@ -6435,6 +6523,8 @@ class LedgerService:
                         ),
                         constraints=constraints if constraints is not None else current.constraints,
                         idempotency_key=idempotency_key,
+                        claim_owner_id=actor.actor_id if claim_ownership else None,
+                        expected_owner_version=expected_owner_version,
                     )
                     refreshed = self._require(session, Task, task_id, "task")
                     if target_merge_risk is not None:
@@ -7364,10 +7454,6 @@ class LedgerService:
             task_probe = self._require(session, Task, attempt_probe.task_id, "task")
             self._authorize(session, actor, "attempt.transition", task_probe.project_id)
             self._task_writeback_gate(task_probe)
-            if attempt_probe.revision_id != task_probe.current_revision_id:
-                raise DomainError(
-                    "revision_mismatch", "attempt revision is not current", 409
-                )
             if not lease_id or lease_epoch is None:
                 raise DomainError("lease_required", "lease id and epoch are required")
             if int(lease_epoch) < self._max_fencing_token(session, task_probe.id):
@@ -7375,6 +7461,10 @@ class LedgerService:
                     "stale_fencing_token", "fencing token is stale", 409
                 )
             self._active_lease(session, lease_id, lease_epoch)
+            if attempt_probe.revision_id != task_probe.current_revision_id:
+                raise DomainError(
+                    "revision_mismatch", "attempt revision is not current", 409
+                )
             lease_probe = self._require(session, ExecutionLease, lease_id, "lease")
             worker_probe = self._require(session, Worker, lease_probe.worker_id, "worker")
             self._check_execution_owner(session, actor, worker_probe, task_probe.project_id)
@@ -13631,6 +13721,1023 @@ class LedgerService:
                 "released": released_ids,
                 "conservative_held": held_ids,
             }
+
+    # ------------------------------------------------------------------
+    # Phase 1 Slice C: ADR-08 §4 human ownership / §5 unowned autonomy
+    # ------------------------------------------------------------------
+
+    def _require_owner_eligible(
+        self,
+        session: Session,
+        actor: ActorContext,
+        project_id: str,
+        candidate_id: str,
+    ) -> AgentIdentity:
+        identity = session.get(AgentIdentity, candidate_id)
+        if identity is None or identity.kind != "human" or identity.status != "active":
+            raise DomainError(
+                "invalid_task_owner_role",
+                "task owner must be an enabled human identity",
+                403,
+            )
+        if identity.actor_type == SUPREME:
+            return identity
+        membership = session.execute(
+            select(ProjectMembership).where(
+                ProjectMembership.project_id == project_id,
+                ProjectMembership.actor_id == candidate_id,
+            )
+        ).scalar_one_or_none()
+        if membership is None or membership.project_role not in (
+            "project_lead",
+            "developer",
+        ):
+            raise DomainError(
+                "invalid_task_owner_role",
+                "task owner must be an in-project development lead/developer",
+                403,
+            )
+        return identity
+
+    def change_task_ownership(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        mode: str,
+        expected_owner_version: int,
+        target_owner_id: str | None = None,
+        reason: str = "",
+        idempotency_key: str | None,
+    ) -> dict:
+        """项目内有权人类成员自然接手/转接；单事务乐观锁，绝不中断 Worker，
+        绝不修改已签发 Mandate 或预算上限（ADR-08 §3.8 / 契约 §4）。"""
+        if mode not in ("takeover", "transfer"):
+            raise DomainError("validation_error", "invalid ownership mode", 422)
+        payload = {
+            "task_id": task_id,
+            "mode": mode,
+            "expected_owner_version": expected_owner_version,
+            "target_owner_id": target_owner_id,
+            "reason": reason,
+            "actor_id": actor.actor_id,
+        }
+        try:
+            with self.database.session() as probe_session:
+                task_probe = self._require(probe_session, Task, task_id, "task")
+                self._require_owner_eligible(
+                    probe_session, actor, task_probe.project_id, actor.actor_id
+                )
+            with self._immediate_write_session() as session:
+
+                def action():
+                    task = self._require(session, Task, task_id, "task")
+                    if mode == "takeover":
+                        new_owner = actor.actor_id
+                    else:
+                        if not target_owner_id:
+                            raise DomainError(
+                                "validation_error",
+                                "target_owner_id is required for transfer",
+                                422,
+                            )
+                        new_owner = target_owner_id
+                    self._require_owner_eligible(
+                        session, actor, task.project_id, new_owner
+                    )
+                    if task.owner_version != expected_owner_version:
+                        raise DomainError(
+                            "ownership_version_conflict",
+                            "owner version changed before this request",
+                            409,
+                        )
+                    previous = task.current_owner_id
+                    task.current_owner_id = new_owner
+                    task.owner_actor_id = new_owner
+                    task.owner_version += 1
+                    task.version += 1
+                    task.updated_at = now()
+                    event_type = (
+                        "task.ownership.takeover"
+                        if mode == "takeover"
+                        else "task.ownership.transfer"
+                    )
+                    self._task_event(
+                        session,
+                        task_id=task.id,
+                        event_type=event_type,
+                        actor_id=actor.actor_id,
+                        payload={
+                            "previous_owner_id": previous,
+                            "current_owner_id": new_owner,
+                            "mode": mode,
+                            "reason": reason,
+                        },
+                    )
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action=event_type,
+                        object_type="task",
+                        object_id=task.id,
+                        project_id=task.project_id,
+                        payload={
+                            "previous_owner_id": previous,
+                            "current_owner_id": new_owner,
+                        },
+                    )
+                    queue_row = session.execute(
+                        select(UnownedClaimQueue).where(
+                            UnownedClaimQueue.task_id == task.id,
+                            UnownedClaimQueue.status.in_(
+                                ("awaiting_claim", "timed_out_suspended")
+                            ),
+                        )
+                    ).scalars().first()
+                    if queue_row is not None:
+                        queue_row.status = "claimed"
+                        queue_row.claimed_by = new_owner
+                        queue_row.claimed_at = now()
+                        queue_row.version += 1
+                    session.flush()
+                    return {
+                        "task": _task(task),
+                        "previous_owner_id": previous,
+                        "current_owner_id": new_owner,
+                    }
+
+                return self._idempotent(
+                    session, f"task.ownership:{task_id}", idempotency_key, payload, action
+                )
+        except DomainError as exc:
+            self._record_rejection(actor, "task.ownership", "task", task_id, exc.code)
+            raise
+
+    def _require_human_project_lead(
+        self, session: Session, actor: ActorContext, project_id: str
+    ) -> None:
+        identity = session.get(AgentIdentity, actor.actor_id)
+        if identity is None or identity.kind != "human" or identity.status != "active":
+            self._deny(actor, "autonomous_policy.manage", project_id, "human identity required")
+        if identity.actor_type == SUPREME:
+            return
+        membership = session.execute(
+            select(ProjectMembership).where(
+                ProjectMembership.project_id == project_id,
+                ProjectMembership.actor_id == actor.actor_id,
+            )
+        ).scalar_one_or_none()
+        if membership is None or membership.project_role != "project_lead":
+            self._deny(
+                actor,
+                "autonomous_policy.manage",
+                project_id,
+                "project_lead role required",
+            )
+
+    @staticmethod
+    def _policy_view(row: ProjectAutonomousPolicy) -> dict:
+        return {
+            "id": row.id,
+            "project_id": row.project_id,
+            "status": row.status,
+            "allowed_event_sources": list(row.allowed_event_sources_json),
+            "allowed_actions": list(row.allowed_actions_json),
+            "allowed_tools": list(row.allowed_tools_json),
+            "allowed_executors": list(row.allowed_executors_json),
+            "allowed_path_prefixes": list(row.allowed_path_prefixes_json),
+            "max_difficulty": row.max_difficulty,
+            "max_merge_risk": row.max_merge_risk,
+            "max_release_risk": row.max_release_risk,
+            "max_concurrent_slots": row.max_concurrent_slots,
+            "max_calls": row.max_calls,
+            "max_total_tokens": row.max_total_tokens,
+            "max_cost_micros": row.max_cost_micros,
+            "escalation_timeout_seconds": row.escalation_timeout_seconds,
+            "approved_by_human_id": row.approved_by_human_id,
+            "created_at": row.created_at,
+            "updated_at": row.updated_at,
+            "version": row.version,
+        }
+
+    _DIFFICULTY_RANK = {"D1": 1, "D2": 2, "D3": 3}
+    _MERGE_RANK = {"M0": 0, "M1": 1, "M2": 2, "M3": 3}
+    _RELEASE_RANK = {"R0": 0, "R1": 1, "R2": 2, "R3": 3}
+
+    def upsert_project_autonomous_policy(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        allowed_event_sources: list[str],
+        allowed_actions: list[str],
+        allowed_tools: list[str],
+        allowed_executors: list[str],
+        allowed_path_prefixes: list[str],
+        max_difficulty: str = "D2",
+        max_merge_risk: str = "M1",
+        max_release_risk: str = "R0",
+        max_concurrent_slots: int = 1,
+        max_calls: int,
+        max_total_tokens: int,
+        max_cost_micros: int = 0,
+        escalation_timeout_seconds: int = 900,
+        status: str = "active",
+        idempotency_key: str | None,
+    ) -> dict:
+        if max_difficulty not in ("D1", "D2"):
+            raise DomainError(
+                "autonomous_policy_ceiling_exceeded",
+                "max_difficulty cannot exceed D2",
+                403,
+            )
+        if max_merge_risk not in ("M0", "M1"):
+            raise DomainError(
+                "autonomous_policy_ceiling_exceeded",
+                "max_merge_risk cannot exceed M1",
+                403,
+            )
+        if max_release_risk not in ("R0", "R1"):
+            raise DomainError(
+                "autonomous_policy_ceiling_exceeded",
+                "max_release_risk cannot exceed R1",
+                403,
+            )
+        if status not in ("active", "disabled"):
+            raise DomainError("validation_error", "invalid policy status", 422)
+        self._budget_int(max_concurrent_slots, "max_concurrent_slots", minimum=1)
+        self._budget_int(max_calls, "max_calls")
+        self._budget_int(max_total_tokens, "max_total_tokens")
+        self._budget_int(max_cost_micros, "max_cost_micros")
+        self._budget_int(escalation_timeout_seconds, "escalation_timeout_seconds", minimum=1)
+        payload = {
+            "project_id": project_id,
+            "allowed_event_sources": list(allowed_event_sources),
+            "allowed_actions": list(allowed_actions),
+            "allowed_tools": list(allowed_tools),
+            "allowed_executors": list(allowed_executors),
+            "allowed_path_prefixes": list(allowed_path_prefixes),
+            "max_difficulty": max_difficulty,
+            "max_merge_risk": max_merge_risk,
+            "max_release_risk": max_release_risk,
+            "max_concurrent_slots": max_concurrent_slots,
+            "max_calls": max_calls,
+            "max_total_tokens": max_total_tokens,
+            "max_cost_micros": max_cost_micros,
+            "escalation_timeout_seconds": escalation_timeout_seconds,
+            "status": status,
+            "actor_id": actor.actor_id,
+        }
+        try:
+            with self.database.session() as session, session.begin():
+                self._require(session, Project, project_id, "project")
+                self._require_human_project_lead(session, actor, project_id)
+
+                def action():
+                    row = session.execute(
+                        select(ProjectAutonomousPolicy).where(
+                            ProjectAutonomousPolicy.project_id == project_id
+                        )
+                    ).scalar_one_or_none()
+                    ts = now()
+                    if row is None:
+                        row = ProjectAutonomousPolicy(
+                            id=new_id("PAP"),
+                            project_id=project_id,
+                            status=status,
+                            allowed_event_sources_json=list(allowed_event_sources),
+                            allowed_actions_json=list(allowed_actions),
+                            allowed_tools_json=list(allowed_tools),
+                            allowed_executors_json=list(allowed_executors),
+                            allowed_path_prefixes_json=list(allowed_path_prefixes),
+                            max_difficulty=max_difficulty,
+                            max_merge_risk=max_merge_risk,
+                            max_release_risk=max_release_risk,
+                            max_concurrent_slots=max_concurrent_slots,
+                            max_calls=max_calls,
+                            max_total_tokens=max_total_tokens,
+                            max_cost_micros=max_cost_micros,
+                            escalation_timeout_seconds=escalation_timeout_seconds,
+                            approved_by_human_id=actor.actor_id,
+                            created_at=ts,
+                            updated_at=ts,
+                            version=1,
+                        )
+                        session.add(row)
+                    else:
+                        row.status = status
+                        row.allowed_event_sources_json = list(allowed_event_sources)
+                        row.allowed_actions_json = list(allowed_actions)
+                        row.allowed_tools_json = list(allowed_tools)
+                        row.allowed_executors_json = list(allowed_executors)
+                        row.allowed_path_prefixes_json = list(allowed_path_prefixes)
+                        row.max_difficulty = max_difficulty
+                        row.max_merge_risk = max_merge_risk
+                        row.max_release_risk = max_release_risk
+                        row.max_concurrent_slots = max_concurrent_slots
+                        row.max_calls = max_calls
+                        row.max_total_tokens = max_total_tokens
+                        row.max_cost_micros = max_cost_micros
+                        row.escalation_timeout_seconds = escalation_timeout_seconds
+                        row.approved_by_human_id = actor.actor_id
+                        row.updated_at = ts
+                        row.version += 1
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="autonomous_policy.upserted",
+                        object_type="project_autonomous_policy",
+                        object_id=row.id,
+                        project_id=project_id,
+                        payload={"status": status, "max_merge_risk": max_merge_risk},
+                    )
+                    session.flush()
+                    return {"policy": self._policy_view(row)}
+
+                return self._idempotent(
+                    session, f"autonomous.policy:{project_id}", idempotency_key, payload, action
+                )
+        except DomainError:
+            raise
+
+    def create_autonomous_task(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        event_source: str,
+        origin_ref: str,
+        title: str,
+        goal: str,
+        priority_band: str = "background",
+        difficulty: str = "D1",
+        target_profile_id: str,
+        requested_actions: list[str],
+        requested_tools: list[str],
+        requested_executors: list[str],
+        requested_path_prefixes: list[str],
+        requested_budget: dict,
+        acceptance_criteria: list[str],
+        constraints: list[str],
+        initiator_id: str | None = None,
+        requested_merge_risk: str | None = None,
+        requested_release_risk: str | None = None,
+        pool_id: str | None = None,
+        idempotency_key: str | None,
+    ) -> dict:
+        """基于已授权环境事件创建 initiator_id=None/current_owner_id=None 的无主
+        任务及受 ProjectAutonomousPolicy 封顶的 Task Mandate 与预算信封。"""
+        if actor.actor_type not in {SUPREME, DEVELOPER, AGENT}:
+            raise DomainError(
+                "forbidden", "actor is not permitted to create autonomous task", 403
+            )
+        if initiator_id is not None and str(initiator_id).strip():
+            raise DomainError(
+                "forged_human_initiator_rejected",
+                "agent_event task must not carry a human initiator",
+                422,
+            )
+        payload = {
+            "project_id": project_id,
+            "event_source": event_source,
+            "origin_ref": origin_ref,
+            "title": title,
+            "goal": goal,
+            "difficulty": difficulty,
+            "target_profile_id": target_profile_id,
+            "requested_actions": list(requested_actions),
+            "requested_tools": list(requested_tools),
+            "requested_executors": list(requested_executors),
+            "requested_path_prefixes": list(requested_path_prefixes),
+            "requested_budget": dict(requested_budget),
+            "requested_merge_risk": requested_merge_risk,
+            "requested_release_risk": requested_release_risk,
+            "initiator_id": initiator_id,
+            "pool_id": pool_id,
+            "actor_id": actor.actor_id,
+        }
+        try:
+            with self.database.session() as session, session.begin():
+                if idempotency_key:
+                    existing = session.execute(
+                        select(IdempotencyKey).where(
+                            IdempotencyKey.scope == f"autonomous.task:{project_id}",
+                            IdempotencyKey.key == idempotency_key,
+                        )
+                    ).scalar_one_or_none()
+                    if existing is not None:
+                        return json.loads(existing.response_json)
+                policy = session.execute(
+                    select(ProjectAutonomousPolicy).where(
+                        ProjectAutonomousPolicy.project_id == project_id
+                    )
+                ).scalar_one_or_none()
+                if policy is None or policy.status != "active":
+                    raise DomainError(
+                        "autonomous_policy_missing_or_disabled",
+                        "project autonomous policy is missing or disabled",
+                        403,
+                    )
+                if event_source not in list(policy.allowed_event_sources_json):
+                    raise DomainError(
+                        "unauthorized_autonomous_event_source",
+                        "event source is not whitelisted by policy",
+                        403,
+                    )
+                if difficulty not in self._DIFFICULTY_RANK or (
+                    self._DIFFICULTY_RANK[difficulty]
+                    > self._DIFFICULTY_RANK[policy.max_difficulty]
+                ):
+                    raise DomainError(
+                        "autonomous_policy_ceiling_exceeded",
+                        "requested difficulty exceeds policy ceiling",
+                        403,
+                    )
+                merge_req = requested_merge_risk or policy.max_merge_risk
+                release_req = requested_release_risk or policy.max_release_risk
+                if (
+                    merge_req not in self._MERGE_RANK
+                    or self._MERGE_RANK[merge_req] > self._MERGE_RANK[policy.max_merge_risk]
+                ):
+                    raise DomainError(
+                        "autonomous_policy_ceiling_exceeded",
+                        "requested merge risk exceeds policy ceiling",
+                        403,
+                    )
+                if (
+                    release_req not in self._RELEASE_RANK
+                    or self._RELEASE_RANK[release_req]
+                    > self._RELEASE_RANK[policy.max_release_risk]
+                ):
+                    raise DomainError(
+                        "autonomous_policy_ceiling_exceeded",
+                        "requested release risk exceeds policy ceiling",
+                        403,
+                    )
+                if not set(requested_actions) <= set(policy.allowed_actions_json):
+                    raise DomainError(
+                        "autonomous_policy_ceiling_exceeded",
+                        "requested actions exceed policy ceiling",
+                        403,
+                    )
+                if not set(requested_tools) <= set(policy.allowed_tools_json):
+                    raise DomainError(
+                        "autonomous_policy_ceiling_exceeded",
+                        "requested tools exceed policy ceiling",
+                        403,
+                    )
+                if not set(requested_executors) <= set(policy.allowed_executors_json):
+                    raise DomainError(
+                        "autonomous_policy_ceiling_exceeded",
+                        "requested executors exceed policy ceiling",
+                        403,
+                    )
+                allowed_prefixes = list(policy.allowed_path_prefixes_json)
+                for prefix in requested_path_prefixes:
+                    if not any(
+                        prefix == ap or prefix.startswith(ap + "/") or prefix == ap
+                        for ap in allowed_prefixes
+                    ) and not any(
+                        prefix.startswith(ap) for ap in allowed_prefixes
+                    ):
+                        raise DomainError(
+                            "autonomous_policy_ceiling_exceeded",
+                            "requested path prefix exceeds policy ceiling",
+                            403,
+                        )
+                budget = self._validate_budget_envelope(requested_budget)
+                if (
+                    budget["max_concurrent_slots"] > policy.max_concurrent_slots
+                    or budget["max_calls"] > policy.max_calls
+                    or budget["max_total_tokens"] > policy.max_total_tokens
+                    or budget["max_cost_micros"] > policy.max_cost_micros
+                ):
+                    raise DomainError(
+                        "autonomous_policy_ceiling_exceeded",
+                        "requested budget exceeds policy ceiling",
+                        403,
+                    )
+                if pool_id is None:
+                    pool = session.execute(
+                        select(BudgetPool)
+                        .where(
+                            BudgetPool.project_id == project_id,
+                            BudgetPool.status == "active",
+                        )
+                        .order_by(BudgetPool.created_at)
+                    ).scalars().first()
+                else:
+                    pool = self._require(session, BudgetPool, pool_id, "budget pool")
+                    if pool.project_id != project_id:
+                        raise DomainError(
+                            "validation_error", "budget pool belongs to another project", 422
+                        )
+                if pool is None or pool.status != "active":
+                    raise DomainError(
+                        "budget_pool_not_active", "no active budget pool available", 409
+                    )
+                profile = self._require(
+                    session, AgentProfile, target_profile_id, "agent profile"
+                )
+                if profile.project_id != project_id:
+                    raise DomainError(
+                        "cross_project_mandate_denied",
+                        "profile belongs to another project",
+                        403,
+                    )
+                ts = now()
+                task = Task(
+                    id=new_id("TASK"),
+                    project_id=project_id,
+                    title=title,
+                    goal=goal,
+                    priority=PRIORITY_BAND_TO_LEGACY.get(priority_band, "P2"),
+                    difficulty=difficulty,
+                    priority_band=priority_band,
+                    target_merge_risk=policy.max_merge_risk,
+                    target_release_risk=policy.max_release_risk,
+                    lifecycle_status="draft",
+                    execution_status="pending",
+                    test_status="pending",
+                    merge_status="not_applicable",
+                    build_status="not_applicable",
+                    release_status="not_applicable",
+                    acceptance_status="pending",
+                    created_by=actor.actor_id,
+                    owner_actor_id=None,
+                    initiator_id=None,
+                    current_owner_id=None,
+                    origin_type="agent_event",
+                    origin_ref=origin_ref,
+                    owner_version=1,
+                    current_revision_id=None,
+                    current_revision_no=0,
+                    version=1,
+                    created_at=ts,
+                    updated_at=ts,
+                )
+                session.add(task)
+                session.flush()
+                revision = TaskRevision(
+                    id=new_id("REV"),
+                    task_id=task.id,
+                    revision_no=1,
+                    title=title,
+                    goal=goal,
+                    constraints=constraints,
+                    acceptance_criteria=acceptance_criteria,
+                    created_by=actor.actor_id,
+                    created_at=ts,
+                    content_hash=content_hash(
+                        {
+                            "title": title,
+                            "goal": goal,
+                            "constraints": constraints,
+                            "acceptance_criteria": acceptance_criteria,
+                            "difficulty": difficulty,
+                        }
+                    ),
+                )
+                session.add(revision)
+                session.flush()
+                task.current_revision_id = revision.id
+                task.current_revision_no = 1
+                mandate_id = new_id("MND")
+                mandate = TaskMandate(
+                    id=mandate_id,
+                    project_id=project_id,
+                    task_id=task.id,
+                    revision_id=revision.id,
+                    parent_mandate_id=None,
+                    root_mandate_id=mandate_id,
+                    granted_by_actor_id=actor.actor_id,
+                    human_grantor_id=policy.approved_by_human_id,
+                    target_profile_id=target_profile_id,
+                    allowed_actions=list(requested_actions),
+                    allowed_tools=list(requested_tools),
+                    allowed_executors=list(requested_executors),
+                    allowed_path_prefixes=list(requested_path_prefixes),
+                    max_merge_risk=policy.max_merge_risk,
+                    max_release_risk=policy.max_release_risk,
+                    budget_envelope=budget,
+                    status="active",
+                    mandate_version=1,
+                    created_at=ts,
+                    updated_at=ts,
+                )
+                session.add(mandate)
+                session.flush()
+                envelope_id = new_id("ENV")
+                envelope = TaskBudgetEnvelope(
+                    id=envelope_id,
+                    project_id=project_id,
+                    pool_id=pool.id,
+                    task_id=task.id,
+                    mandate_id=mandate.id,
+                    parent_envelope_id=None,
+                    root_envelope_id=envelope_id,
+                    max_concurrent_slots=budget["max_concurrent_slots"],
+                    max_calls=budget["max_calls"],
+                    max_total_tokens=budget["max_total_tokens"],
+                    max_cost_micros=budget["max_cost_micros"],
+                    active_slots_held=0,
+                    reserved_calls=0,
+                    settled_calls=0,
+                    conservative_held_calls=0,
+                    reserved_tokens=0,
+                    settled_tokens=0,
+                    conservative_held_tokens=0,
+                    reserved_cost_micros=0,
+                    settled_cost_micros=0,
+                    conservative_held_cost_micros=0,
+                    version=1,
+                    created_at=ts,
+                    updated_at=ts,
+                )
+                session.add(envelope)
+                session.flush()
+                self._task_event(
+                    session,
+                    task_id=task.id,
+                    event_type="task.autonomous.created",
+                    actor_id=actor.actor_id,
+                    payload={
+                        "revision_id": revision.id,
+                        "mandate_id": mandate.id,
+                        "event_source": event_source,
+                    },
+                )
+                self._audit(
+                    session,
+                    actor_type=actor.actor_type,
+                    actor_id=actor.actor_id,
+                    action="task.autonomous.created",
+                    object_type="task",
+                    object_id=task.id,
+                    project_id=project_id,
+                    payload={"mandate_id": mandate.id, "event_source": event_source},
+                )
+                session.flush()
+                result = {
+                    "task": _task(task),
+                    "revision": _revision(revision),
+                    "mandate": _mandate(mandate),
+                    "envelope": self._budget_envelope_view(envelope),
+                }
+                if idempotency_key:
+                    session.add(
+                        IdempotencyKey(
+                            scope=f"autonomous.task:{project_id}",
+                            key=idempotency_key,
+                            request_hash=payload_hash(payload),
+                            response_status=200,
+                            response_json=json.dumps(result, ensure_ascii=False),
+                            created_at=now(),
+                        )
+                    )
+                return result
+        except DomainError:
+            raise
+
+    def escalate_unowned_task(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        escalation_reason: str,
+        summary: str,
+        idempotency_key: str | None,
+    ) -> dict:
+        if escalation_reason not in (
+            "task_blocked",
+            "budget_warning",
+            "human_decision_required",
+            "policy_ceiling_hit",
+        ):
+            raise DomainError("validation_error", "invalid escalation_reason", 422)
+        payload = {
+            "task_id": task_id,
+            "escalation_reason": escalation_reason,
+            "summary": summary,
+            "actor_id": actor.actor_id,
+        }
+        with self.database.session() as session, session.begin():
+            task_probe = self._require(session, Task, task_id, "task")
+            self._authorize(session, actor, "task.read", task_probe.project_id)
+
+            def action():
+                task = self._require(session, Task, task_id, "task")
+                if task.current_owner_id is not None:
+                    raise DomainError(
+                        "task_not_unowned", "task already has an owner", 409
+                    )
+                if not task.current_revision_id:
+                    raise DomainError(
+                        "validation_error", "task has no current revision", 422
+                    )
+                policy = session.execute(
+                    select(ProjectAutonomousPolicy).where(
+                        ProjectAutonomousPolicy.project_id == task.project_id
+                    )
+                ).scalar_one_or_none()
+                timeout_seconds = (
+                    policy.escalation_timeout_seconds if policy is not None else 900
+                )
+                ts = now()
+                report_sha256 = content_hash(
+                    {
+                        "task_id": task.id,
+                        "escalation_reason": escalation_reason,
+                        "summary": summary,
+                    }
+                )
+                report = CabinetReport(
+                    id=new_id("CBR"),
+                    project_id=task.project_id,
+                    task_id=task.id,
+                    revision_id=task.current_revision_id,
+                    revision_no=task.current_revision_no,
+                    report_type="blocked",
+                    target_channel="group_chat",
+                    summary=summary,
+                    related_object_refs=[task.id],
+                    reported_by=actor.actor_id,
+                    report_sha256=report_sha256,
+                    idempotency_key=idempotency_key or "",
+                    created_at=ts,
+                )
+                session.add(report)
+                session.flush()
+                timeout_at = (
+                    datetime.fromisoformat(ts) + timedelta(seconds=timeout_seconds)
+                ).isoformat()
+                claim = UnownedClaimQueue(
+                    id=new_id("UCQ"),
+                    project_id=task.project_id,
+                    task_id=task.id,
+                    revision_id=task.current_revision_id,
+                    escalation_reason=escalation_reason,
+                    cabinet_report_id=report.id,
+                    status="awaiting_claim",
+                    escalated_at=ts,
+                    timeout_at=timeout_at,
+                    resource_settlement_json={},
+                    version=1,
+                )
+                session.add(claim)
+                session.flush()
+                self._task_event(
+                    session,
+                    task_id=task.id,
+                    event_type="task.unowned.escalated",
+                    actor_id=actor.actor_id,
+                    payload={
+                        "claim_entry_id": claim.id,
+                        "escalation_reason": escalation_reason,
+                    },
+                )
+                self._audit(
+                    session,
+                    actor_type=actor.actor_type,
+                    actor_id=actor.actor_id,
+                    action="task.unowned.escalated",
+                    object_type="unowned_claim_queue",
+                    object_id=claim.id,
+                    project_id=task.project_id,
+                    payload={"escalation_reason": escalation_reason},
+                )
+                session.flush()
+                return {
+                    "cabinet_report": {
+                        "id": report.id,
+                        "report_type": report.report_type,
+                        "target_channel": report.target_channel,
+                        "summary": report.summary,
+                        "report_sha256": report.report_sha256,
+                    },
+                    "claim_entry": {
+                        "id": claim.id,
+                        "task_id": claim.task_id,
+                        "status": claim.status,
+                        "escalated_at": claim.escalated_at,
+                        "timeout_at": claim.timeout_at,
+                    },
+                }
+
+            return self._idempotent(
+                session, f"unowned.escalate:{task_id}", idempotency_key, payload, action
+            )
+
+    def suspend_timed_out_unowned_task(
+        self,
+        actor: ActorContext,
+        claim_entry_id: str,
+        *,
+        process_terminated_verified: bool,
+        now_override: str | None = None,
+        idempotency_key: str | None,
+    ) -> dict:
+        payload = {
+            "claim_entry_id": claim_entry_id,
+            "process_terminated_verified": bool(process_terminated_verified),
+            "now_override": now_override,
+            "actor_id": actor.actor_id,
+        }
+        try:
+            with self._immediate_write_session() as session:
+                claim_probe = self._require(
+                    session, UnownedClaimQueue, claim_entry_id, "unowned claim entry"
+                )
+                self._authorize(session, actor, "task.update", claim_probe.project_id)
+
+                def action():
+                    claim = self._require(
+                        session, UnownedClaimQueue, claim_entry_id, "unowned claim entry"
+                    )
+                    if claim.status != "awaiting_claim":
+                        raise DomainError(
+                            "invalid_claim_status",
+                            "claim entry is not awaiting claim",
+                            409,
+                        )
+                    current = (
+                        datetime.fromisoformat(now_override)
+                        if now_override
+                        else datetime.fromisoformat(now())
+                    )
+                    timeout_at = datetime.fromisoformat(claim.timeout_at)
+                    if current < timeout_at:
+                        raise DomainError(
+                            "claim_timeout_not_reached",
+                            "claim timeout has not been reached",
+                            409,
+                        )
+                    task = self._require(session, Task, claim.task_id, "task")
+                    if task.current_owner_id is not None:
+                        raise DomainError(
+                            "task_already_owned", "task already has an owner", 409
+                        )
+                    ts = now()
+                    previous = task.lifecycle_status
+                    self._revoke_active_leases(
+                        session, task_id=task.id, reason="unowned_escalation_timeout"
+                    )
+                    self._cancel_queued_for_task(
+                        session,
+                        task,
+                        reason="unowned_escalation_timeout",
+                        actor_id=actor.actor_id,
+                    )
+                    task.lifecycle_status = "paused"
+                    task.paused_from_status = previous
+                    task.pause_reason = "unowned_escalation_timeout"
+                    task.version += 1
+                    task.updated_at = ts
+                    active_instances = session.execute(
+                        select(AgentInstance).where(
+                            AgentInstance.bound_task_id == task.id,
+                            AgentInstance.lifecycle_status.notin_(
+                                AGENT_INSTANCE_TERMINAL_STATUSES
+                            ),
+                        )
+                    ).scalars().all()
+                    for inst in active_instances:
+                        if inst.lifecycle_status != "paused":
+                            inst.lifecycle_status = "paused"
+                            inst.stop_reason = "unowned_escalation_timeout"
+                            inst.updated_at = ts
+                            inst.version += 1
+                    reservations = session.execute(
+                        select(BudgetReservation).where(
+                            BudgetReservation.task_id == task.id,
+                            BudgetReservation.status == "reserved",
+                        )
+                    ).scalars().all()
+                    released_ids: list[str] = []
+                    held_ids: list[str] = []
+                    released_tokens = 0
+                    held_tokens = 0
+                    for res in reservations:
+                        pool = self._require(
+                            session, BudgetPool, res.pool_id, "budget pool"
+                        )
+                        envelope = self._require(
+                            session, TaskBudgetEnvelope, res.envelope_id, "task budget envelope"
+                        )
+                        chain = self._lock_budget_chain(session, pool, envelope)
+                        if res.dispatch_committed == 0:
+                            pool.active_slots_held -= res.reserved_slots
+                            pool.reserved_calls -= res.reserved_calls
+                            pool.reserved_tokens -= res.reserved_tokens
+                            pool.reserved_cost_micros -= res.reserved_cost_micros
+                            for env_row in chain:
+                                env_row.active_slots_held -= res.reserved_slots
+                                env_row.reserved_calls -= res.reserved_calls
+                                env_row.reserved_tokens -= res.reserved_tokens
+                                env_row.reserved_cost_micros -= res.reserved_cost_micros
+                                env_row.version += 1
+                                env_row.updated_at = ts
+                            res.status = "released"
+                            res.active_slot_held = 0
+                            res.usage_kind = "unknown"
+                            released_ids.append(res.id)
+                            released_tokens += res.reserved_tokens
+                        else:
+                            if not process_terminated_verified:
+                                raise DomainError(
+                                    "process_termination_unverified",
+                                    "dispatched unknown usage requires verified process termination",
+                                    409,
+                                )
+                            pool.active_slots_held -= res.reserved_slots
+                            pool.reserved_calls -= res.reserved_calls
+                            pool.reserved_tokens -= res.reserved_tokens
+                            pool.reserved_cost_micros -= res.reserved_cost_micros
+                            pool.conservative_held_calls += res.reserved_calls
+                            pool.conservative_held_tokens += res.reserved_tokens
+                            pool.conservative_held_cost_micros += res.reserved_cost_micros
+                            for env_row in chain:
+                                env_row.active_slots_held -= res.reserved_slots
+                                env_row.reserved_calls -= res.reserved_calls
+                                env_row.reserved_tokens -= res.reserved_tokens
+                                env_row.reserved_cost_micros -= res.reserved_cost_micros
+                                env_row.conservative_held_calls += res.reserved_calls
+                                env_row.conservative_held_tokens += res.reserved_tokens
+                                env_row.conservative_held_cost_micros += res.reserved_cost_micros
+                                env_row.version += 1
+                                env_row.updated_at = ts
+                            res.held_calls = res.reserved_calls
+                            res.held_tokens = res.reserved_tokens
+                            res.held_cost_micros = res.reserved_cost_micros
+                            res.status = "conservative_held"
+                            res.active_slot_held = 0
+                            res.usage_kind = "unknown"
+                            held_ids.append(res.id)
+                            held_tokens += res.reserved_tokens
+                        pool.version += 1
+                        pool.updated_at = ts
+                        res.version += 1
+                        res.updated_at = ts
+                    settlement = {
+                        "released_reservation_ids": released_ids,
+                        "released_tokens": released_tokens,
+                        "conservative_held_reservation_ids": held_ids,
+                        "conservative_held_tokens": held_tokens,
+                        "freed_slots": len(released_ids) + len(held_ids),
+                    }
+                    claim.status = "timed_out_suspended"
+                    claim.suspended_at = ts
+                    claim.resource_settlement_json = settlement
+                    claim.version += 1
+                    self._task_event(
+                        session,
+                        task_id=task.id,
+                        event_type="task.unowned.suspended",
+                        actor_id=actor.actor_id,
+                        payload={
+                            "claim_entry_id": claim.id,
+                            "resource_settlement": settlement,
+                        },
+                    )
+                    self._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="task.unowned.suspended",
+                        object_type="unowned_claim_queue",
+                        object_id=claim.id,
+                        project_id=task.project_id,
+                        payload={"resource_settlement": settlement},
+                    )
+                    session.flush()
+                    return {
+                        "claim_entry": {
+                            "id": claim.id,
+                            "status": claim.status,
+                            "suspended_at": claim.suspended_at,
+                            "resource_settlement": settlement,
+                        },
+                        "task": _task(task),
+                    }
+
+                return self._idempotent(
+                    session,
+                    f"unowned.suspend:{claim_entry_id}",
+                    idempotency_key,
+                    payload,
+                    action,
+                )
+        except DomainError as exc:
+            self._record_rejection(
+                actor,
+                "unowned.suspend",
+                "unowned_claim_queue",
+                claim_entry_id,
+                exc.code,
+            )
+            raise
 
     def health(self) -> dict:
         state = self.database.schema_state()
