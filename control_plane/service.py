@@ -10,6 +10,7 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import Callable
 
 from sqlalchemy import create_engine, event, func, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -7133,6 +7134,524 @@ class LedgerService:
             )
             raise
 
+    def _worktree_head_sha(self, worktree_dir) -> str:
+        import subprocess
+        from pathlib import Path
+
+        try:
+            completed = subprocess.run(
+                ["git", "-C", str(Path(worktree_dir)), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                shell=False,
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise DomainError(
+                "invalid_worktree", "worktree git head is unavailable", 422
+            ) from exc
+        head = (completed.stdout or "").strip()
+        if completed.returncode != 0 or re.fullmatch(r"[0-9a-f]{40}", head) is None:
+            raise DomainError(
+                "invalid_worktree", "worktree git head is unavailable", 422
+            )
+        return head
+
+    def _verify_executor_turn_binding(
+        self,
+        *,
+        task_id: str,
+        revision_id: str,
+        revision_no: int,
+        mandate_id: str,
+        expected_mandate_version: int,
+        lease_id: str | None,
+        lease_epoch: int | None,
+        fencing_token: int | None,
+        worktree_dir,
+        expected_base_sha: str,
+    ) -> None:
+        """T2 锁外执行后的只读复核；任一项过期即 409，结算前零账本写。"""
+        with self.database.session() as session:
+            task = self._require(session, Task, task_id, "task")
+            if task.cancellation_state != "none" or task.lifecycle_status in {
+                "cancelling",
+                "cancelled",
+            }:
+                raise DomainError(
+                    "lease_revoked",
+                    "task entered cancellation during external execution",
+                    409,
+                )
+            if (
+                task.current_revision_id != revision_id
+                or int(task.current_revision_no) != int(revision_no)
+            ):
+                raise DomainError(
+                    "revision_mismatch",
+                    "task revision moved during external execution",
+                    409,
+                )
+            mandate = self._require(session, TaskMandate, mandate_id, "task mandate")
+            if (
+                mandate.task_id != task_id
+                or mandate.revision_id != revision_id
+                or mandate.status != "active"
+            ):
+                raise DomainError(
+                    "mandate_superseded",
+                    "mandate is no longer active for this revision",
+                    409,
+                )
+            if int(mandate.mandate_version) != int(expected_mandate_version):
+                raise DomainError(
+                    "mandate_superseded",
+                    "mandate version moved during external execution",
+                    409,
+                )
+            if lease_id is not None:
+                lease = self._require(
+                    session, ExecutionLease, lease_id, "execution lease"
+                )
+                if lease.task_id != task_id or lease.revision_id != revision_id:
+                    raise DomainError(
+                        "stale_fencing_token", "lease binding is stale", 409
+                    )
+                if lease.status != "active":
+                    raise DomainError(
+                        "lease_revoked", "lease is no longer active", 409
+                    )
+                if lease_epoch is None or fencing_token is None:
+                    raise DomainError(
+                        "stale_fencing_token",
+                        "lease epoch or fencing token is missing",
+                        409,
+                    )
+                if (
+                    int(lease.epoch) != int(lease_epoch)
+                    or int(lease.fencing_token or 0) != int(fencing_token)
+                ):
+                    raise DomainError(
+                        "stale_fencing_token", "fencing token is stale", 409
+                    )
+        head = self._worktree_head_sha(worktree_dir)
+        if head != expected_base_sha:
+            raise DomainError(
+                "revision_mismatch",
+                "worktree base moved during external execution",
+                409,
+            )
+
+    def run_codex_executor_turn(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        revision_id: str,
+        revision_no: int,
+        mandate_id: str,
+        expected_mandate_version: int,
+        profile_id: str,
+        agent_instance_id: str,
+        session_id: str,
+        envelope_id: str,
+        prompt: str,
+        expected_base_sha: str,
+        lease_id: str | None = None,
+        lease_epoch: int | None = None,
+        fencing_token: int | None = None,
+        attempt_id: str | None = None,
+        capability_key: str = "codex.exec",
+        model_id: str = "codex-cli",
+        model_capabilities: list[str] | None = None,
+        available_tools: list[str] | None = None,
+        env_fingerprint: str = "local-sandbox",
+        required_capabilities: list[str] | None = None,
+        required_tools: list[str] | None = None,
+        slots: int = 1,
+        calls: int = 1,
+        bound_tokens: int = 1000,
+        bound_cost_micros: int = 0,
+        timeout_seconds: float = 30.0,
+        settlement_idempotency_key: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict:
+        """P2-EXE 两阶段编排：准入/预留/派发 → 锁外执行 → T2 复核 → 幂等结算。
+
+        T1 阶段只调用既有原子预算原语，任何外部调用前已持久化
+        ``dispatch_committed=1``；派发标记失败时即时补偿释放预留。外部执行
+        期间不持写事务锁，T2 以只读事务复核修订、Mandate、租约纪元与 Fencing
+        后才写结算账本。
+        """
+        from pathlib import Path
+
+        from .adapters.boundaries import AuthorizedTurnRequest
+        from .git_adapter import GitAdapterError, _validate_repo
+
+        self._verify_kernel_gate()
+
+        with self.database.session() as session:
+            task = self._require(session, Task, task_id, "task")
+            self._authorize(
+                session, actor, "capability.admission.evaluate", task.project_id
+            )
+            instance = self._require(
+                session, AgentInstance, agent_instance_id, "agent instance"
+            )
+            if instance.project_id != task.project_id:
+                raise DomainError(
+                    "forbidden",
+                    "agent instance belongs to another project",
+                    403,
+                )
+            node_id = instance.node_id
+            daemon_instance_id = instance.daemon_instance_id
+
+        if lease_id is not None and (
+            isinstance(lease_epoch, bool)
+            or not isinstance(lease_epoch, int)
+            or isinstance(fencing_token, bool)
+            or not isinstance(fencing_token, int)
+        ):
+            raise DomainError(
+                "validation_error",
+                "lease_epoch and fencing_token must be integers when lease_id is provided",
+                422,
+            )
+        if re.fullmatch(r"[0-9a-f]{40}", expected_base_sha or "") is None:
+            raise DomainError(
+                "revision_mismatch",
+                "expected_base_sha must be a 40-character lowercase hex sha",
+                422,
+            )
+
+        adapters, _guard = self._ensure_runtime_bindings()
+        executors = getattr(adapters, "executors", None) or {}
+        executor = executors.get("codex_cli") if hasattr(executors, "get") else None
+        if executor is None:
+            raise DomainError(
+                "executor_not_found", "codex_cli executor is not mounted", 404
+            )
+        waiter = getattr(executor, "wait_turn", None)
+        if not callable(waiter):
+            raise DomainError(
+                "invalid_adapter_contract",
+                "codex_cli executor must provide deterministic wait_turn",
+                503,
+            )
+        caps = executor.probe_capabilities()
+        if getattr(caps, "executor_kind", None) != "codex_cli":
+            raise DomainError(
+                "invalid_adapter_contract", "executor kind is not codex_cli", 503
+            )
+        bound_mode = str(getattr(caps, "bound_enforcement_mode", ""))
+        if bound_mode != "unenforceable":
+            raise DomainError(
+                "invalid_adapter_contract",
+                "codex_cli must honestly declare unenforceable bounds",
+                503,
+            )
+        worktree_dir = getattr(executor, "worktree_dir", None)
+        evidence_dir = getattr(executor, "evidence_dir", None)
+        if worktree_dir is None or evidence_dir is None:
+            raise DomainError(
+                "invalid_adapter_contract",
+                "codex_cli worktree/evidence binding is missing",
+                503,
+            )
+
+        try:
+            repo = _validate_repo(Path(worktree_dir))
+        except GitAdapterError as exc:
+            if exc.code == "forbidden_repo":
+                raise DomainError(
+                    "forbidden_repo",
+                    "executor worktree must be an isolated repository",
+                    403,
+                ) from exc
+            raise DomainError("invalid_worktree", str(exc), 422) from exc
+        head = self._worktree_head_sha(repo)
+        if head != expected_base_sha:
+            raise DomainError(
+                "revision_mismatch",
+                "worktree base does not match expected_base_sha",
+                409,
+            )
+
+        try:
+            admission = self.evaluate_capability_admission(
+                actor,
+                task_id=task_id,
+                revision_id=revision_id,
+                profile_id=profile_id,
+                mandate_id=mandate_id,
+                node_id=node_id,
+                daemon_instance_id=daemon_instance_id,
+                executor_kind="codex_cli",
+                model_id=model_id,
+                model_capabilities=list(model_capabilities or [capability_key]),
+                available_tools=list(available_tools or []),
+                env_fingerprint=env_fingerprint,
+                required_capabilities=list(
+                    required_capabilities or [capability_key]
+                ),
+                required_tools=required_tools,
+                agent_instance_id=agent_instance_id,
+                idempotency_key=(
+                    f"{idempotency_key}:admission" if idempotency_key else None
+                ),
+            )
+        except DomainError as exc:
+            if exc.code == "capability_evidence_missing":
+                raise DomainError(exc.code, exc.message, 403) from exc
+            raise
+
+        reservation = self.reserve_budget(
+            actor,
+            envelope_id=envelope_id,
+            mandate_id=mandate_id,
+            expected_mandate_version=expected_mandate_version,
+            agent_instance_id=agent_instance_id,
+            session_id=session_id,
+            lease_id=lease_id,
+            attempt_id=attempt_id,
+            executor_kind="codex_cli",
+            bound_enforcement_mode=bound_mode,
+            slots=slots,
+            calls=calls,
+            bound_tokens=bound_tokens,
+            bound_cost_micros=bound_cost_micros,
+            idempotency_key=(
+                f"{idempotency_key}:reserve" if idempotency_key else None
+            ),
+        )["reservation"]
+        try:
+            self.mark_reservation_dispatched(
+                actor,
+                reservation["id"],
+                external_request_ref=f"reservation://{reservation['id']}",
+                idempotency_key=(
+                    f"{idempotency_key}:dispatch" if idempotency_key else None
+                ),
+            )
+        except DomainError:
+            self.release_budget_reservation(
+                actor,
+                reservation["id"],
+                reason="dispatch_failed",
+                idempotency_key=(
+                    f"{idempotency_key}:release" if idempotency_key else None
+                ),
+            )
+            raise
+
+        settlement_key = settlement_idempotency_key or (
+            f"{idempotency_key}:settle" if idempotency_key else None
+        )
+        try:
+            handle = executor.start_turn(
+                AuthorizedTurnRequest(
+                    project_id=instance.project_id,
+                    actor_id=actor.actor_id,
+                    task_id=task_id,
+                    prompt=prompt,
+                )
+            )
+        except Exception as exc:
+            self.hold_unknown_usage(
+                actor,
+                reservation["id"],
+                process_terminated_verified=True,
+                reason="executor_start_failed",
+                evidence_ref=None,
+                idempotency_key=(
+                    f"{idempotency_key}:hold_start" if idempotency_key else None
+                ),
+            )
+            raise DomainError(
+                "executor_start_failed", "external executor could not start", 503
+            ) from exc
+
+        wait_result = waiter(handle, timeout_seconds=timeout_seconds)
+        usage = executor.collect_usage(handle)
+        terminated = bool(wait_result.get("terminated", True))
+        if not terminated:
+            raise DomainError(
+                "cancel_termination_unverified",
+                "executor termination is not verified; active slot stays frozen",
+                422,
+            )
+
+        events_path = None
+        events_ref = ""
+        events_sha = ""
+        path_getter = getattr(executor, "events_path", None)
+        if callable(path_getter):
+            events_path = path_getter(handle)
+        ref_getter = getattr(executor, "evidence_ref", None)
+        if callable(ref_getter):
+            events_ref = ref_getter(handle)
+        sha_getter = getattr(executor, "evidence_sha256", None)
+        if callable(sha_getter):
+            events_sha = sha_getter(handle)
+        if events_sha and events_ref:
+            evidence_ref = f"{events_ref}#sha256:{events_sha}"
+        else:
+            evidence_ref = events_ref or "events://unknown/events.jsonl"
+
+        self._verify_executor_turn_binding(
+            task_id=task_id,
+            revision_id=revision_id,
+            revision_no=revision_no,
+            mandate_id=mandate_id,
+            expected_mandate_version=expected_mandate_version,
+            lease_id=lease_id,
+            lease_epoch=lease_epoch,
+            fencing_token=fencing_token,
+            worktree_dir=repo,
+            expected_base_sha=expected_base_sha,
+        )
+
+        def _pre_write_check(session) -> None:
+            """在结算/占位同一写事务内复核修订、取消态、租约与 Mandate，消除 TOCTOU。"""
+            task_row = self._require(session, Task, task_id, "task")
+            if task_row.cancellation_state != "none" or task_row.lifecycle_status in {
+                "cancelling",
+                "cancelled",
+            }:
+                raise DomainError(
+                    "lease_revoked",
+                    "task entered cancellation during external execution",
+                    409,
+                )
+            if (
+                task_row.current_revision_id != revision_id
+                or int(task_row.current_revision_no) != int(revision_no)
+            ):
+                raise DomainError(
+                    "revision_mismatch",
+                    "task revision moved during external execution",
+                    409,
+                )
+            mandate_row = self._require(
+                session, TaskMandate, mandate_id, "task mandate"
+            )
+            if (
+                mandate_row.task_id != task_id
+                or mandate_row.revision_id != revision_id
+                or mandate_row.status != "active"
+                or int(mandate_row.mandate_version) != int(expected_mandate_version)
+            ):
+                raise DomainError(
+                    "mandate_superseded",
+                    "mandate is no longer active for this revision",
+                    409,
+                )
+            if lease_id is not None:
+                lease_row = self._require(
+                    session, ExecutionLease, lease_id, "execution lease"
+                )
+                if (
+                    lease_row.task_id != task_id
+                    or lease_row.revision_id != revision_id
+                ):
+                    raise DomainError(
+                        "stale_fencing_token", "lease binding is stale", 409
+                    )
+                if lease_row.status != "active":
+                    raise DomainError(
+                        "lease_revoked", "lease is no longer active", 409
+                    )
+                if lease_epoch is None or fencing_token is None:
+                    raise DomainError(
+                        "stale_fencing_token",
+                        "lease epoch or fencing token is missing",
+                        409,
+                    )
+                if (
+                    int(lease_row.epoch) != int(lease_epoch)
+                    or int(lease_row.fencing_token or 0) != int(fencing_token)
+                ):
+                    raise DomainError(
+                        "stale_fencing_token", "fencing token is stale", 409
+                    )
+
+        timed_out = bool(wait_result.get("timed_out"))
+        exit_code = wait_result.get("exit_code")
+        usage_kind = usage.usage_kind
+        if timed_out or exit_code not in (0, None) or usage_kind not in (
+            "actual",
+            "estimated",
+        ):
+            settlement = self.hold_unknown_usage(
+                actor,
+                reservation["id"],
+                process_terminated_verified=True,
+                reason="executor_usage_unknown",
+                evidence_ref=evidence_ref,
+                idempotency_key=settlement_key,
+                _pre_write_check=_pre_write_check,
+            )
+            final_kind = "unknown"
+        elif usage_kind == "actual":
+            settlement = self.settle_budget_reservation(
+                actor,
+                reservation["id"],
+                usage_kind="actual",
+                actual_calls=usage.calls,
+                actual_tokens=usage.tokens,
+                actual_cost_micros=usage.cost_micros,
+                evidence_ref=evidence_ref,
+                idempotency_key=settlement_key,
+                _pre_write_check=_pre_write_check,
+            )
+            final_kind = "actual"
+        else:
+            settlement = self.settle_budget_reservation(
+                actor,
+                reservation["id"],
+                usage_kind="estimated",
+                actual_calls=usage.calls,
+                actual_tokens=usage.tokens,
+                actual_cost_micros=usage.cost_micros,
+                evidence_ref=evidence_ref,
+                idempotency_key=settlement_key,
+                _pre_write_check=_pre_write_check,
+            )
+            final_kind = "estimated"
+
+        return {
+            "task_id": task_id,
+            "revision_id": revision_id,
+            "turn_id": handle.turn_id,
+            "executor_kind": "codex_cli",
+            "worktree": str(repo),
+            "admission": admission,
+            "reservation": reservation,
+            "usage": {
+                "kind": final_kind,
+                "calls": usage.calls,
+                "tokens": usage.tokens,
+                "cost_micros": usage.cost_micros,
+            },
+            "events": {
+                "path": str(events_path) if events_path is not None else None,
+                "ref": evidence_ref,
+                "sha256": events_sha,
+            },
+            "termination": {
+                "terminated": terminated,
+                "residual_pids": list(wait_result.get("residual_pids") or []),
+                "terminated_pids": list(
+                    getattr(wait_result.get("receipt"), "terminated_pids", ()) or ()
+                ),
+                "timed_out": timed_out,
+            },
+            "settlement": settlement,
+        }
+
     def transition_agent_instance(
         self,
         actor: ActorContext,
@@ -13168,6 +13687,7 @@ class LedgerService:
         actual_cost_micros: int = 0,
         evidence_ref: str,
         idempotency_key: str | None,
+        _pre_write_check: Callable[[Session], None] | None = None,
     ) -> dict:
         payload = {
             "reservation_id": reservation_id,
@@ -13192,6 +13712,8 @@ class LedgerService:
                     res = self._require(
                         session, BudgetReservation, reservation_id, "budget reservation"
                     )
+                    if _pre_write_check is not None:
+                        _pre_write_check(session)
                     if usage_kind not in ("actual", "estimated"):
                         raise DomainError(
                             "invalid_reservation_transition",
@@ -13474,6 +13996,7 @@ class LedgerService:
         reason: str,
         evidence_ref: str | None = None,
         idempotency_key: str | None,
+        _pre_write_check: Callable[[Session], None] | None = None,
     ) -> dict:
         payload = {
             "reservation_id": reservation_id,
@@ -13496,6 +14019,8 @@ class LedgerService:
                     res = self._require(
                         session, BudgetReservation, reservation_id, "budget reservation"
                     )
+                    if _pre_write_check is not None:
+                        _pre_write_check(session)
                     if not isinstance(reason, str) or not reason.strip():
                         raise DomainError(
                             "validation_error",

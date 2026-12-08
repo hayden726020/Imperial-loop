@@ -1,4 +1,9 @@
 from .base import HostAdapter, LocalOnlyAdapter
+from .codex_cli import (
+    CodexCliExecutorAdapter,
+    build_codex_cli_registry,
+    parse_codex_jsonl_usage,
+)
 from .boundaries import (
     AdapterRegistry,
     AuthorizedModelRequest,
@@ -33,6 +38,9 @@ __all__ = [
     "HostAdapter",
     "LocalOnlyAdapter",
     "AdapterRegistry",
+    "CodexCliExecutorAdapter",
+    "parse_codex_jsonl_usage",
+    "build_codex_cli_registry",
     "AuthorizedModelRequest",
     "AuthorizedToolCall",
     "AuthorizedTurnRequest",
