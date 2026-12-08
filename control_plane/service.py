@@ -7845,6 +7845,7 @@ class LedgerService:
         from .git_adapter import GitAdapterError, _validate_repo
 
         self._verify_kernel_gate()
+        self._precheck_actor_type(actor, "capability.admission.evaluate")
 
         with self.database.session() as session:
             task = self._require(session, Task, task_id, "task")
