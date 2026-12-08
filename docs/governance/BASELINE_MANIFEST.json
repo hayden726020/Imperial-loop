@@ -117,6 +117,10 @@
                                {
                                    "path":  "docs/contracts/phase2-runtime-gui-p0-contracts.md",
                                    "sha256":  "808d8ca09cccbc63baa15e50f0850c7e7dc4d0f17843fdaa43f9a160aa89bd00"
+                               },
+                               {
+                                   "path":  "docs/contracts/phase3-event-communication-contracts.md",
+                                   "sha256":  "9e33cd994c44828fcd3ba14d5509ff77948c837a841cb00128878a87019c7f5e"
                                }
                                ]
 }

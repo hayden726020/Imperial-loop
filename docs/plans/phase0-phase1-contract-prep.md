@@ -128,3 +128,39 @@
 - **禁止改动**：白名单文件中的全部旧业务断言；历史 `migrations/001`–`017` 的原字节及 `db.py` checksum 校验值；旧 ID、外键与既有触发器；三份冻结契约原字节（SHA-256 已登记 [BASELINE_MANIFEST](../governance/BASELINE_MANIFEST.json) `frozen_phase_contracts`）；不得援引本修订批量修改白名单之外的任何文件。
 - **验证方式**：同树实际执行 `python -B scripts/stage1_checks.py`、`python -B scripts/verify_stage0.py`、`python -B scripts/verify_baseline_manifest.py`、`python -B -m unittest discover -s tests -v`、CI 完整 Ruff 与 `git diff --check`；临时隔离库核对迁移版本集合、SHA-256、`PRAGMA foreign_keys=1`、`integrity_check` 与 `foreign_key_check`；除 `P2-S1` 自身新增/改动文件与 3 份 Phase 1 迁移字面量同步外，白名单外旧 Stage 测试 `git diff` 必须为空。
 - **回滚边界**：本修订仅对 `018_phase2_runtime_router_gui.sql` 单一切片有效，验收通过后自动失效，不得用于任何其他迁移；验收发现白名单外漂移时整笔回滚测试改动，不提供追溯豁免。
+
+## 正式技术任务修订 TR-P3-MIGRATION-ASSERTIONS-001（待 Grok 核证后生效）
+
+2026-12-08 由总管依 [V3.1](../governance/V3.1_AUTONOMY_MANDATE.md) §1.2（内部技术决策权）与已冻结 [Phase 3 最小契约](../contracts/phase3-event-communication-contracts.md) §0.2/§1.2/§1.3/§1.5/§5.5/§6 签发，纯追加登记于本既有准备计划（不改原第 1–130 行、不新增治理文件）；本修订在 Grok 核证通过前不生效，不得据此修改任何测试文件或落盘 `019`。前任 `TR-P1-MIGRATION-ASSERTIONS-001`（`016`）、`TR-P1-MIGRATION-ASSERTIONS-002`（`017`）与 `TR-P2-MIGRATION-ASSERTIONS-001`（`018`）均已随对应切片验收自动失效，本修订为 Phase 3 单份纯追加迁移 `019` 的唯一有效授权。
+
+- **目标**：对 [phase1-core-d3d4-contracts](../contracts/phase1-core-d3d4-contracts.md) §5.1(5)（"旧回归零修改"）给予唯一有界例外——为 Phase 3 单份纯追加迁移 `migrations/019_phase3_event_communication.sql`（承载 `event_threads`、`event_thread_events`、`event_subscriptions`、`event_deliveries`、`event_references`、`async_tool_calls` 6 张纯追加旁表、索引与不可变/append-only 触发器，复用 `018` `router_inbox.event_id` 主键且不建第二套消息系统，一次性满足 Phase 3 全部 schema 增量，此后 `P3-S2..S4` 不再新增 `.sql` 迁移）同步更新精确白名单 11 份 Stage 2–7 测试文件的迁移计数与最新版本字面量：`18` → `19`、`"018_phase2_runtime_router_gui"` → `"019_phase3_event_communication"`。
+- **迁移断言规格（`019` 必测验收）**：
+  1. 迁移文件总数 `18` → `19`，`migrations/001`–`018` 原始字节 SHA-256 零变化，`db.py` 已登记校验和验证通过；
+  2. 6 张纯追加新表全部列、外键（`ON DELETE RESTRICT`）与 CHECK 约束存在：
+     - `event_threads`（`thread_id` 主键、`project_id`、`visibility_scope` 4 枚举 `'project_internal','channel_public','personal_private','restricted_test'`、`thread_kind` 3 枚举、`thread_key`、`created_at`、`version`）；
+     - `event_thread_events`（`PRIMARY KEY(event_id, thread_id)`、`project_id`、`visibility_scope` 同 4 枚举、`linked_at`）；
+     - `event_subscriptions`（`subscription_id` 主键、`thread_id`、`subscriber_actor_id` 引用 `agent_identities(id)`、`project_id`、`visibility_scope` 同 4 枚举、`mandate_id`、`status` 3 枚举、`created_by`、`created_at`/`updated_at`/`version`）；
+     - `event_deliveries`（`delivery_id` 主键、`event_id`、`subscription_id`、`project_id`、`status` 8 态 `'pending','waiting','delivered','acked','declined','failed','blocked','dead_letter'`、`attempt_count`、`idempotency_key`、`claim_owner` 引用 `agent_identities(id)`、`claim_at`/`lease_expires_at`/`next_retry_at`/`fencing_token`/`last_error_code`/`created_at`/`updated_at`/`version`）；
+     - `event_references`（`ref_id` 主键、`project_id`、`source_event_id` 可空外键、`source_object_type`/`target_object_type` 11 枚举、`source_object_id`/`target_object_id`、`relation` 7 枚举、`created_at`）；
+     - `async_tool_calls`（`call_id` 主键、`project_id`、`event_id`、`task_id`/`agent_instance_id`/`session_id` 可空外键、`tool_name`、`status` 5 枚举、`request_ref`/`request_sha256` 64 位小写 hex CHECK、`result_ref`/`result_sha256` 非空时 64 位小写 hex CHECK、`cancel_requested_at`、`fencing_token >= 1` 默认 1、`idempotency_key`/`created_at`/`updated_at`/`version`）；
+  3. 5 个具名唯一索引（`uq_event_threads_project_key`、`uq_event_subscriptions_thread_actor`、`uq_event_deliveries_subscription_event`、`uq_event_references_edge`、`uq_async_tool_calls_project_idem`）与 6 个查询索引（`idx_event_deliveries_claim`、`idx_event_deliveries_event`、`idx_event_references_source`、`idx_event_references_target`、`idx_async_tool_calls_event`、`idx_async_tool_calls_status`）均存在；
+  4. 不可变与 append-only 触发器生效：`BEFORE UPDATE` 拒绝改写 `event_threads`（`thread_id`/`project_id`/`thread_key`/`created_at`）、`event_thread_events`（全列含 `visibility_scope`）、`event_subscriptions`（`subscription_id`/`thread_id`/`subscriber_actor_id`/`project_id`/`visibility_scope`/`created_by`/`created_at`）、`event_deliveries`（`delivery_id`/`event_id`/`subscription_id`/`project_id`/`created_at`）、`async_tool_calls`（`call_id`/`event_id`/`project_id`/`created_at`）；`event_references` 的 `BEFORE UPDATE`（全列含 `source_event_id`）与 `BEFORE DELETE` 一律 `ABORT` 拒绝；
+  5. 临时隔离库升级（全量全新迁移及从 `018` 升级至 `019`）及幂等重跑后，`PRAGMA foreign_keys = 1` 且 `PRAGMA integrity_check` 返回 `ok`，`PRAGMA foreign_key_check` 为空。
+- **精确白名单（11 路径，相对仓库根）**：2026-12-08 只读扫描实测 `018_phase2_runtime_router_gui` / 硬编码 `== 18` 迁移计数断言精确落在下列 11 份 Stage 2–7 文件（另有 4 份既有 Phase 1/2 自身迁移测试 `tests/test_phase1_budget.py`、`tests/test_phase1_migration_017.py`、`tests/test_phase1_migration_recovery.py`、`tests/test_phase2_migration_018.py` 随切片按既有形态同步，不属旧 Stage 例外白名单）：
+
+  1. `tests/stage2_cabinet/test_git_merge_cabinet.py`
+  2. `tests/stage2_mvp_e2e/test_stage2_mvp_abc.py`
+  3. `tests/stage2_xingbu/test_xingbu_acceptance.py`
+  4. `tests/stage3_worker_daemon/test_daemon_fencing.py`
+  5. `tests/stage3_worker_fencing/test_fencing_concurrency.py`
+  6. `tests/stage3_worker_pool_queue/test_worker_pool_queue.py`
+  7. `tests/stage4_multimodule_ci/test_multimodule_ci.py`
+  8. `tests/stage5_bug_lifecycle/test_bug_migrations.py`
+  9. `tests/stage5_release_rollback/test_migrations.py`
+  10. `tests/stage6_org_governance/test_migrations.py`
+  11. `tests/stage7_knowledge_skill/test_migrations.py`
+
+- **允许的改动形态（仅限下列三种字面量推进）**：`health["migrations"] == 18` 类计数断言推进到 `19`；`schema_version == "018_phase2_runtime_router_gui"` 类最新版本断言替换为 `"019_phase3_event_communication"`；迁移清单枚举与反向源码扫描断言追加 `"019_phase3_event_communication"` 行（含 `stems[-1]` 最新文件期望更新）。禁止任何超出此形态的 diff。
+- **禁止改动**：白名单文件中的全部旧业务断言；历史 `migrations/001`–`018` 的原字节及 `db.py` checksum 校验值；旧 ID、外键与既有触发器；四份冻结契约原字节（SHA-256 已登记 [BASELINE_MANIFEST](../governance/BASELINE_MANIFEST.json) `frozen_phase_contracts`）；不得援引本修订批量修改白名单之外的任何文件。
+- **验证方式**：同树实际执行 `python -B scripts/stage1_checks.py`、`python -B scripts/verify_stage0.py`、`python -B scripts/verify_baseline_manifest.py`、`python -B -m unittest discover -s tests -v`、CI 完整 Ruff 与 `git diff --check`；临时隔离库核对迁移版本集合、SHA-256、`PRAGMA foreign_keys=1`、`integrity_check` 与 `foreign_key_check`；除 `P3-S1` 自身新增/改动文件与 4 份 Phase 1/2 迁移字面量同步外，白名单外旧 Stage 测试 `git diff` 必须为空。
+- **回滚边界**：本修订仅对 `019_phase3_event_communication.sql` 单一切片有效，P3-S1 验收通过后自动失效，不得用于任何其他迁移；验收发现白名单外漂移时整笔回滚测试改动，不提供追溯豁免。
