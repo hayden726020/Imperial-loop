@@ -426,9 +426,10 @@ def test_mig01_six_migrations_and_schema_version(client):
         "016_phase1_budget_engine",
         "017_phase1_lifecycle_and_adr08",
         "018_phase2_runtime_router_gui",
+        "019_phase3_event_communication",
     ]
-    assert health["migrations"] == 18
-    assert health["schema_version"] == "018_phase2_runtime_router_gui"
+    assert health["migrations"] == 19
+    assert health["schema_version"] == "019_phase3_event_communication"
 
 
 def test_mvp_a_full_chain(client, db_url, git_repo):

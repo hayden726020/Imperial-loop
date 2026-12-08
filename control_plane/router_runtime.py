@@ -14,6 +14,8 @@ from .db import Database
 from .models import (
     AgentIdentity,
     AuditEvent,
+    EventThread,
+    EventThreadEvent,
     Project,
     ProjectMembership,
     RouterInbox,
@@ -153,6 +155,26 @@ class RouterRuntimeService:
             ))
         raise DomainError("forbidden", "actor is not permitted for this operation", 403)
 
+    def _reject_thread_scope(self, actor: ActorContext, project_id: str,
+                             thread_id: str, reason: str) -> None:
+        with self.database.session(allow_reentrant=True) as session, session.begin():
+            session.add(AuditEvent(
+                audit_id=new_id("AUD"),
+                actor_type=actor.actor_type,
+                actor_id=actor.actor_id,
+                action="event.rejected",
+                object_type="thread",
+                object_id=thread_id,
+                project_id=project_id,
+                payload={
+                    "attempted_action": _CREATE_ACTION,
+                    "reason": "thread_event_scope_violation",
+                    "detail": reason,
+                },
+                created_at=now(),
+            ))
+        raise DomainError("thread_event_scope_violation", reason, 422)
+
     def _validate_scope(self, session: Session, project_id: str, conversation_ref: str,
                         visibility_scope: str) -> str:
         if not isinstance(project_id, str) or not _SCOPE_RE.match(project_id):
@@ -223,6 +245,7 @@ class RouterRuntimeService:
                              event_type: str, payload_ref: str, payload_sha256: str,
                              idempotency_key: str, task_id: str | None = None,
                              reference_refs: list | None = None,
+                             thread_id: str | None = None,
                              sender_actor_id: str | None = None,
                              permission_source: str | None = None) -> dict:
         if not isinstance(idempotency_key, str) or not idempotency_key.strip():
@@ -235,6 +258,35 @@ class RouterRuntimeService:
             allowed, reason = self._router_entry_allowed(
                 session, actor, _CREATE_ACTION, project_id
             )
+            if thread_id is not None:
+                link_allowed, link_reason = self._router_entry_allowed(
+                    session, actor, "event.thread.link", project_id
+                )
+                if not link_allowed:
+                    self._deny(actor, "event.thread.link", project_id,
+                               link_reason)
+                if allowed:
+                    thread = session.get(EventThread, thread_id)
+                    if thread is None:
+                        raise DomainError("not_found", "thread not found", 404)
+                    if thread.project_id != project_id:
+                        can_visit = actor.actor_type == SUPREME
+                        if not can_visit:
+                            can_visit = session.execute(
+                                select(ProjectMembership).where(
+                                    ProjectMembership.project_id == thread.project_id,
+                                    ProjectMembership.actor_id == actor.actor_id,
+                                )
+                            ).scalar_one_or_none() is not None
+                        if not can_visit:
+                            raise DomainError("not_found", "thread not found", 404)
+                        self._reject_thread_scope(
+                            actor, project_id, thread_id,
+                            "event and thread cross project")
+                    if thread.visibility_scope != visibility_scope:
+                        self._reject_thread_scope(
+                            actor, project_id, thread_id,
+                            "event and thread visibility mismatch")
         if not allowed:
             self._deny(actor, _CREATE_ACTION, project_id, reason)
         if (sender_actor_id is not None and sender_actor_id != actor.actor_id
@@ -289,6 +341,16 @@ class RouterRuntimeService:
                 status="pending", created_at=now(), updated_at=now())
             session.add(row)
             session.flush()
+            if thread_id is not None:
+                thread = session.get(EventThread, thread_id)
+                if thread is None:
+                    raise DomainError("not_found", "thread not found", 404)
+                if session.get(EventThreadEvent, (row.event_id, thread_id)) is None:
+                    session.add(EventThreadEvent(
+                        event_id=row.event_id, thread_id=thread_id,
+                        project_id=project_id,
+                        visibility_scope=visibility_scope, linked_at=now()))
+                    session.flush()
             return {"event": _event(row), "event_id": row.event_id, "scope_key": scope_key,
                     "router_session_id": session_id, "seq_id": seq_id, "deduped": False}
 

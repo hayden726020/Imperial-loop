@@ -61,6 +61,10 @@ from .schemas import (
     ChannelCreate,
     ChannelUpdate,
     DispatchGateRequest,
+    EventLinkCreate,
+    EventReferenceCreate,
+    EventSubscriptionCreate,
+    EventThreadCreate,
     RouterMessageCreate,
     SubPrdCreate,
 )
@@ -93,6 +97,7 @@ from .schemas import (
     SkillSubmit,
     SkillVersionCreate,
 )
+from .events import EventRuntimeService
 from .service import ActorContext, DomainError, LedgerService
 from .adapters.boundaries import (
     AdapterRegistry,
@@ -2128,6 +2133,7 @@ def router_message_create(
         idempotency_key=key,
         task_id=body.task_id,
         reference_refs=body.references,
+        thread_id=body.thread_id,
     )
 
 
@@ -2139,6 +2145,106 @@ def router_inbox_get(
     runtime=Depends(get_router_runtime),
 ):
     return runtime.get_router_inbox_event(actor, event_id, project_id=project_id)
+
+
+def get_event_runtime(request: Request):
+    return request.app.state.events
+
+
+@router.post("/projects/{project_id}/threads")
+def create_event_thread(
+    project_id: str,
+    body: EventThreadCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    events=Depends(get_event_runtime),
+):
+    return events.create_event_thread(
+        actor, project_id, thread_key=body.thread_key,
+        thread_kind=body.thread_kind, visibility_scope=body.visibility_scope,
+        idempotency_key=idempotency_key or "")
+
+
+@router.get("/threads/{thread_id}")
+def get_event_thread(
+    thread_id: str,
+    actor: ActorContext = Depends(get_actor),
+    events=Depends(get_event_runtime),
+):
+    return events.get_event_thread(actor, thread_id)
+
+
+@router.post("/threads/{thread_id}/events")
+def link_event_thread(
+    thread_id: str,
+    body: EventLinkCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    events=Depends(get_event_runtime),
+):
+    return events.link_event_thread(
+        actor, body.event_id, thread_id,
+        idempotency_key=idempotency_key or "")
+
+
+@router.post("/threads/{thread_id}/subscriptions")
+def subscribe_thread(
+    thread_id: str,
+    body: EventSubscriptionCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    events=Depends(get_event_runtime),
+):
+    return events.subscribe_thread(
+        actor, thread_id, subscriber_actor_id=body.subscriber_actor_id,
+        mandate_id=body.mandate_id,
+        idempotency_key=idempotency_key or body.idempotency_key or "")
+
+
+@router.delete("/threads/{thread_id}/subscriptions/{subscription_id}")
+def unsubscribe_thread(
+    thread_id: str,
+    subscription_id: str,
+    reason: str | None = Query(default=None),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    events=Depends(get_event_runtime),
+):
+    return events.unsubscribe_thread(
+        actor, subscription_id, thread_id=thread_id, reason=reason,
+        idempotency_key=idempotency_key or "")
+
+
+@router.post("/projects/{project_id}/references")
+def create_event_reference(
+    project_id: str,
+    body: EventReferenceCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    events=Depends(get_event_runtime),
+):
+    return events.create_event_reference(
+        actor, project_id,
+        source_object_type=body.source_object_type,
+        source_object_id=body.source_object_id,
+        target_object_type=body.target_object_type,
+        target_object_id=body.target_object_id,
+        relation=body.relation,
+        idempotency_key=idempotency_key or body.idempotency_key or "")
+
+
+@router.get("/projects/{project_id}/references")
+def list_event_references(
+    project_id: str,
+    object_type: str | None = Query(default=None),
+    object_id: str | None = Query(default=None),
+    relation: str | None = Query(default=None),
+    actor: ActorContext = Depends(get_actor),
+    events=Depends(get_event_runtime),
+):
+    return events.list_event_references(
+        actor, project_id, object_type=object_type,
+        object_id=object_id, relation=relation)
 
 
 class _AdapterGuardedState(State):
@@ -2245,6 +2351,7 @@ def create_app(
     app.state.database = database
     app.state.service = service
     app.state.router_runtime = RouterRuntimeService(database)
+    app.state.events = EventRuntimeService(database)
     app.state.migration_report = migration_report
     app.state.adapters = registry
     app.state.kernel_guard = kernel_guard

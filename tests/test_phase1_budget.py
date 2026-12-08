@@ -950,8 +950,8 @@ class Phase1BudgetEngineContractTest(unittest.TestCase):
             db2.migrate()
             db2.migrate()
             state = db2.schema_state()
-            self.assertEqual(state["migrations"], 18)
-            self.assertEqual(state["schema_version"], "018_phase2_runtime_router_gui")
+            self.assertEqual(state["migrations"], 19)
+            self.assertEqual(state["schema_version"], "019_phase3_event_communication")
         finally:
             db2.dispose()
         with contextlib.closing(sqlite3.connect(self.db_path)) as conn:

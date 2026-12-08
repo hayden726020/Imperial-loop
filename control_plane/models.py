@@ -1705,3 +1705,112 @@ class RouterInbox(Base):
     created_at: Mapped[str] = mapped_column(String, nullable=False)
     updated_at: Mapped[str] = mapped_column(String, nullable=False)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class EventThread(Base):
+    __tablename__ = "event_threads"
+
+    thread_id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    visibility_scope: Mapped[str] = mapped_column(String, nullable=False)
+    thread_kind: Mapped[str] = mapped_column(String, nullable=False)
+    thread_key: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class EventThreadEvent(Base):
+    __tablename__ = "event_thread_events"
+
+    event_id: Mapped[str] = mapped_column(
+        ForeignKey("router_inbox.event_id"), primary_key=True)
+    thread_id: Mapped[str] = mapped_column(
+        ForeignKey("event_threads.thread_id"), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    visibility_scope: Mapped[str] = mapped_column(String, nullable=False)
+    linked_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class EventSubscription(Base):
+    __tablename__ = "event_subscriptions"
+
+    subscription_id: Mapped[str] = mapped_column(String, primary_key=True)
+    thread_id: Mapped[str] = mapped_column(
+        ForeignKey("event_threads.thread_id"), nullable=False)
+    subscriber_actor_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    visibility_scope: Mapped[str] = mapped_column(String, nullable=False)
+    mandate_id: Mapped[str | None] = mapped_column(
+        ForeignKey("task_mandates.id"), nullable=True)
+    status: Mapped[str] = mapped_column(String, default="active", nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class EventDelivery(Base):
+    __tablename__ = "event_deliveries"
+
+    delivery_id: Mapped[str] = mapped_column(String, primary_key=True)
+    event_id: Mapped[str] = mapped_column(
+        ForeignKey("router_inbox.event_id"), nullable=False)
+    subscription_id: Mapped[str] = mapped_column(
+        ForeignKey("event_subscriptions.subscription_id"), nullable=False)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    status: Mapped[str] = mapped_column(String, default="pending", nullable=False)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    claim_owner: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=True)
+    claim_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    lease_expires_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    next_retry_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    fencing_token: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_error_code: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class EventReference(Base):
+    __tablename__ = "event_references"
+
+    ref_id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    source_event_id: Mapped[str | None] = mapped_column(
+        ForeignKey("router_inbox.event_id"), nullable=True)
+    source_object_type: Mapped[str] = mapped_column(String, nullable=False)
+    source_object_id: Mapped[str] = mapped_column(String, nullable=False)
+    target_object_type: Mapped[str] = mapped_column(String, nullable=False)
+    target_object_id: Mapped[str] = mapped_column(String, nullable=False)
+    relation: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class AsyncToolCall(Base):
+    __tablename__ = "async_tool_calls"
+
+    call_id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    event_id: Mapped[str] = mapped_column(
+        ForeignKey("router_inbox.event_id"), nullable=False)
+    task_id: Mapped[str | None] = mapped_column(ForeignKey("tasks.id"), nullable=True)
+    agent_instance_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_instances.id"), nullable=True)
+    session_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_sessions.id"), nullable=True)
+    tool_name: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, default="pending", nullable=False)
+    request_ref: Mapped[str] = mapped_column(String, nullable=False)
+    request_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    result_ref: Mapped[str | None] = mapped_column(String, nullable=True)
+    result_sha256: Mapped[str | None] = mapped_column(String, nullable=True)
+    cancel_requested_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    fencing_token: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)

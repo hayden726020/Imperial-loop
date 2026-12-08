@@ -668,3 +668,33 @@ class RouterMessageCreate(BaseModel):
     idempotency_key: str | None = Field(default=None, max_length=200)
     task_id: str | None = Field(default=None, max_length=200)
     references: list = Field(default_factory=list)
+    thread_id: str | None = Field(default=None, max_length=200)
+
+
+class EventThreadCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    thread_key: str = Field(min_length=1, max_length=200)
+    thread_kind: str = Field(min_length=1, max_length=32)
+    visibility_scope: str = Field(min_length=1, max_length=64)
+
+
+class EventLinkCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    event_id: str = Field(min_length=1, max_length=200)
+
+
+class EventSubscriptionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    subscriber_actor_id: str = Field(min_length=1, max_length=200)
+    mandate_id: str | None = Field(default=None, max_length=200)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class EventReferenceCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source_object_type: str = Field(min_length=1, max_length=32)
+    source_object_id: str = Field(min_length=1, max_length=200)
+    target_object_type: str = Field(min_length=1, max_length=32)
+    target_object_id: str = Field(min_length=1, max_length=200)
+    relation: str = Field(min_length=1, max_length=32)
+    idempotency_key: str | None = Field(default=None, max_length=200)

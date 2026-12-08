@@ -22,8 +22,8 @@ ORG_TRIGGERS = (
 
 def test_mig_org01_tables_and_triggers(client, db_url):
     health = client.get("/health").json()
-    assert health["migrations"] == 18
-    assert health["schema_version"] == "018_phase2_runtime_router_gui"
+    assert health["migrations"] == 19
+    assert health["schema_version"] == "019_phase3_event_communication"
     tables = s4.table_names(db_url)
     for name in ORG_TABLES:
         assert name in tables
@@ -63,5 +63,5 @@ def test_mig_org03_assertions_track_013():
         assert "011_release_rollback_ledger" in text, path
         assert "012_org_governance_ledger" in text, path
         assert "013_knowledge_skill_ledger" in text, path
-        assert "018_phase2_runtime_router_gui" in text, path
-        assert "== 18" in text, path
+        assert "019_phase3_event_communication" in text, path
+        assert "== 19" in text, path
