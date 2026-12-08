@@ -469,6 +469,25 @@ def get_task(
     return service.get_task(actor, task_id)
 
 
+@router.get("/tasks/{task_id}/delivery-summary")
+def get_task_delivery_summary(
+    task_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_task_delivery_summary(actor, task_id)
+
+
+@router.get("/projects/{project_id}/agent-activity")
+def list_project_agent_activity(
+    project_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_project_agent_activity(actor, project_id, limit=limit)
+
+
 @router.post("/tasks/{task_id}/pause")
 def pause_task(
     task_id: str,

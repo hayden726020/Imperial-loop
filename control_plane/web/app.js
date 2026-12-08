@@ -30,6 +30,7 @@ const STATUS_FIELDS = [
   ["release_status", "发布"],
   ["acceptance_status", "用户验收"]
 ];
+const PRIORITY_BAND_LABELS = { urgent: "加急", normal: "普通", background: "后台" };
 const FILTERS = {
   pending_start: ["draft", "ready"],
   in_progress: [
@@ -86,6 +87,12 @@ const TRANSITION_FROM = {
   block: ["draft", "ready", "running", "awaiting_test", "testing", "merge_pending", "build_pending", "release_pending", "awaiting_acceptance"],
   cancel: ["draft", "ready", "running", "awaiting_test", "testing", "merge_pending", "build_pending", "release_pending", "awaiting_acceptance", "blocked"]
 };
+const RISKY_TRANSITION_PROMPTS = {
+  cancel: "取消任务不可逆，将终止该任务后续执行。确认取消？",
+  merge: "完成合并会把当前交付并入目标分支，影响范围不可逆。确认合并？",
+  user_accepted: "接受后任务进入已验收终态，不可撤销。确认接受？",
+  user_rejected: "拒绝后任务进入返工状态，确认拒绝？"
+};
 
 const state = {
   token: sessionStorage.getItem(TOKEN_KEY) || "",
@@ -98,6 +105,8 @@ const state = {
   revisions: [],
   events: [],
   audit: [],
+  delivery: null,
+  activity: [],
   tab: "revisions",
   view: "workbench",
   theme: localStorage.getItem(THEME_KEY) || "light",
@@ -197,7 +206,10 @@ function switchView(view) {
     tab.classList.toggle("active", tab.dataset.view === view);
   });
   if (view === "workers") loadWorkers().catch(showError);
-  if (view === "workbench") renderWorkbench();
+  if (view === "workbench") {
+    renderWorkbench();
+    loadAgentActivity().catch(showError);
+  }
 }
 
 function sessionHeader() {
@@ -285,12 +297,18 @@ function logout() {
   state.allTasks = [];
   state.tasks = [];
   state.current = null;
+  state.delivery = null;
+  state.activity = [];
   state.workers = [];
   state.instances = [];
   sessionStorage.removeItem(TOKEN_KEY);
   $("bootstrap-token-wrap").classList.add("hidden");
   clear($("task-list"));
   clear($("workbench-list"));
+  clear($("chat-log"));
+  $("chat-log").appendChild(node("div", "empty compact", "登录后开始对话。"));
+  clear($("delivery-summary"));
+  clear($("agent-activity"));
   clear($("project-select"));
   clear($("worker-instances"));
   clear($("worker-instances"));
@@ -412,6 +430,9 @@ async function loadTasks() {
     clear($("task-list"));
     clear($("workbench-list"));
     $("task-empty").classList.remove("hidden");
+    state.activity = [];
+    clear($("agent-activity"));
+    $("agent-activity").appendChild(node("div", "empty compact", "选择项目后显示 Agent 活动。"));
     renderWorkbench();
     return;
   }
@@ -420,6 +441,7 @@ async function loadTasks() {
   try {
     state.allTasks = await api(`/api/v1/tasks?project_id=${encodeURIComponent(state.projectId)}&limit=100`);
     renderTasks();
+    loadAgentActivity().catch(showError);
     if (state.current && state.allTasks.some((task) => task.id === state.current.id)) {
       await selectTask(state.current.id, true);
     }
@@ -446,7 +468,11 @@ function taskCard(task, onSelect) {
   top.appendChild(node("strong", "", task.title));
   top.appendChild(node("span", "pill neutral", task.lifecycle_status));
   card.appendChild(top);
-  card.appendChild(node("small", "", `${task.priority} · ${task.difficulty} · ${task.id}`));
+  const band = task.priority_band || "normal";
+  const meta = node("div", "task-card-meta");
+  meta.appendChild(node("span", `band band-${band}`, priorityBandLabel(task)));
+  meta.appendChild(node("small", "", `${task.priority} · ${task.difficulty} · ${task.id}`));
+  card.appendChild(meta);
   card.addEventListener("click", onSelect);
   return card;
 }
@@ -553,6 +579,11 @@ async function selectTask(taskId, quiet = false) {
     state.revisions = revisions;
     state.events = events;
     state.audit = [];
+    try {
+      state.delivery = await api(`/api/v1/tasks/${taskId}/delivery-summary`);
+    } catch (_error) {
+      state.delivery = null;
+    }
     $("detail-empty").classList.add("hidden");
     $("detail-root").classList.remove("hidden");
     renderDetail();
@@ -569,6 +600,7 @@ function renderDetail() {
   $("detail-title").textContent = task.title;
   $("detail-goal").textContent = task.goal;
   $("detail-priority").textContent = task.priority;
+  $("detail-priority-band").textContent = priorityBandLabel(task);
   $("detail-difficulty").textContent = task.difficulty;
   $("detail-creator").textContent = task.created_by || "—";
   $("detail-revision").textContent = String(task.current_revision_no);
@@ -582,6 +614,10 @@ function renderDetail() {
   $("patch-goal").value = task.goal;
   $("patch-priority").value = task.priority;
   $("patch-difficulty").value = task.difficulty;
+  renderRisk();
+  renderDelivery();
+  renderOwnershipActions();
+  renderControlActions();
 }
 
 function renderList(element, rows) {
@@ -611,6 +647,338 @@ function toneFor(value) {
   if (["running", "testing", "pending", "in_review", "awaiting_acceptance", "awaiting_test"].includes(value)) return "status-warning";
   if (["not_applicable"].includes(value)) return "subtle";
   return "status-info";
+}
+
+function priorityBandLabel(task) {
+  const band = (task && task.priority_band) || "normal";
+  return PRIORITY_BAND_LABELS[band] || band;
+}
+
+function actionButton(label, handler) {
+  const button = node("button", "ghost compact", label);
+  button.type = "button";
+  button.addEventListener("click", handler);
+  return button;
+}
+
+function renderRisk() {
+  const box = $("risk-warning");
+  clear(box);
+  const summary = state.delivery;
+  const lines = summary && Array.isArray(summary.risk_plain_warning)
+    ? summary.risk_plain_warning
+    : [];
+  if (!lines.length) {
+    box.appendChild(node("p", "subtle", "选择任务查看风险提示。"));
+    return;
+  }
+  lines.forEach((line) => box.appendChild(node("p", "risk-line", line)));
+  const status = summary.external_branch_protection_status || "UNKNOWN";
+  const label = status === "DEFERRED_TO_PHASE_6"
+    ? "外部分支保护：后移 Phase 6（DEFERRED_TO_PHASE_6）"
+    : `外部分支保护：${status}`;
+  box.appendChild(node("p", "risk-status", label));
+}
+
+function renderDelivery() {
+  const box = $("delivery-summary");
+  clear(box);
+  const summary = state.delivery;
+  if (!summary) {
+    box.appendChild(node("div", "empty compact", "选择任务查看交付成果。"));
+    return;
+  }
+  const diff = summary.diff_stat || {};
+  const head = node("div", "delivery-head");
+  const text = node("div", "delivery-text");
+  text.appendChild(node("p", "delivery-summary-line", summary.plain_summary || "尚无摘要。"));
+  text.appendChild(node("p", "subtle", `${diff.changed_files || 0} 个文件 · ${diff.diff_summary || "无变更摘要"}`));
+  head.appendChild(text);
+  head.appendChild(node("span", "machine-badge", summary.machine_status_badge || "机器状态未知"));
+  box.appendChild(head);
+
+  if (summary.try_entry) {
+    const entry = node("p", "try-entry");
+    entry.appendChild(node("span", "status-success", "可试用入口："));
+    const link = node("a", "mono", summary.try_entry.url);
+    link.href = summary.try_entry.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    entry.appendChild(link);
+    box.appendChild(entry);
+  } else {
+    box.appendChild(node("p", "status-warning", `不可用原因：${summary.unavailable_reason || "未提供"}`));
+  }
+
+  const evidence = node("div", "evidence-list");
+  evidence.appendChild(node("h3", "", "证据哈希"));
+  (summary.evidence_refs || []).forEach((item) => {
+    evidence.appendChild(node("p", "mono subtle", `${item.kind} · ${item.ref} · ${item.sha256}`));
+  });
+  box.appendChild(evidence);
+
+  const details = node("details", "advanced");
+  details.appendChild(node("summary", "", "工程详情"));
+  details.appendChild(node("div", "mono subtle", JSON.stringify({
+    delivery_id: summary.delivery_id,
+    source_revision: summary.source_revision,
+    build_ref: summary.build_ref,
+    ci_checks: summary.ci_checks,
+    merge_status: summary.merge_status,
+    m3_approval_status: summary.m3_approval_status,
+    review_status: summary.review_status,
+    gate: summary.gate
+  })));
+  box.appendChild(details);
+}
+
+async function refreshDeliverySummary() {
+  if (!state.current) return;
+  clearError();
+  try {
+    state.delivery = await api(`/api/v1/tasks/${state.current.id}/delivery-summary`);
+    renderDelivery();
+    renderRisk();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+function renderOwnershipActions() {
+  const wrap = $("ownership-actions");
+  clear(wrap);
+  if (!state.current) return;
+  wrap.appendChild(actionButton("接手", () => changeOwnership("takeover")));
+  wrap.appendChild(actionButton("转接", () => changeOwnership("transfer")));
+}
+
+async function changeOwnership(mode) {
+  if (!state.current) return;
+  clearError();
+  const body = {
+    mode,
+    expected_owner_version: state.current.owner_version,
+    reason: `GUI ${mode}`
+  };
+  if (mode === "transfer") {
+    const target = (window.prompt("输入目标 Actor ID") || "").trim();
+    if (!target) return;
+    body.target_owner_id = target;
+  }
+  try {
+    await api(`/api/v1/tasks/${state.current.id}/ownership`, {
+      method: "POST",
+      headers: { "Idempotency-Key": key() },
+      body: JSON.stringify(body)
+    });
+    await selectTask(state.current.id);
+    await loadTasks();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+function renderControlActions() {
+  const wrap = $("control-actions");
+  clear(wrap);
+  if (!state.current) return;
+  const lifecycle = state.current.lifecycle_status;
+  if (["ready", "running", "blocked"].includes(lifecycle)) {
+    wrap.appendChild(actionButton("暂停", pauseTask));
+  }
+  if (state.current.paused_from_status) {
+    wrap.appendChild(actionButton("恢复", resumeTask));
+  }
+  if (!["accepted", "cancelled", "cancelling"].includes(lifecycle)) {
+    wrap.appendChild(actionButton("取消", cancelTask));
+  }
+  if (!wrap.firstChild) {
+    wrap.appendChild(node("span", "subtle", "当前状态无可用控制动作。"));
+  }
+}
+
+async function pauseTask() {
+  if (!state.current) return;
+  clearError();
+  try {
+    await api(`/api/v1/tasks/${state.current.id}/pause`, {
+      method: "POST",
+      headers: { "Idempotency-Key": key() },
+      body: JSON.stringify({ expected_version: state.current.version, reason: "GUI 暂停" })
+    });
+    await selectTask(state.current.id);
+    await loadTasks();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+async function resumeTask() {
+  if (!state.current) return;
+  const mandateId = (window.prompt("输入恢复所用 Mandate ID") || "").trim();
+  if (!mandateId) return;
+  clearError();
+  try {
+    await api(`/api/v1/tasks/${state.current.id}/resume`, {
+      method: "POST",
+      headers: { "Idempotency-Key": key() },
+      body: JSON.stringify({ expected_version: state.current.version, mandate_id: mandateId })
+    });
+    await selectTask(state.current.id);
+    await loadTasks();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+async function cancelTask() {
+  if (!state.current) return;
+  if (!window.confirm("取消任务不可逆，将终止该任务后续执行。确认取消？")) return;
+  clearError();
+  try {
+    await api(`/api/v1/tasks/${state.current.id}/cancel`, {
+      method: "POST",
+      headers: { "Idempotency-Key": key() },
+      body: JSON.stringify({ expected_version: state.current.version, reason: "GUI 取消" })
+    });
+    await selectTask(state.current.id);
+    await loadTasks();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+function appendChat(role, who, text) {
+  const log = $("chat-log");
+  if (log.querySelector(".empty")) clear(log);
+  const item = node("div", `chat-item chat-${role}`);
+  item.appendChild(node("strong", "", who));
+  item.appendChild(node("p", "", text));
+  log.appendChild(item);
+  log.scrollTop = log.scrollHeight;
+}
+
+function describeIntent(body) {
+  if (!body) return "无回执。";
+  if (body.classification === "command" && body.task) {
+    return `已创建任务「${body.task.title}」（${body.task.id}）。`;
+  }
+  if (body.classification === "query") {
+    const items = body.items || [];
+    return items.length ? `查询到 ${items.length} 条结果。` : "查询完成，暂无结果。";
+  }
+  if (body.code === "clarification_required") {
+    return `需要澄清：${body.reason_code || "请补充信息"}。`;
+  }
+  if (body.code === "not_task") {
+    return "已记录为讨论，不触发执行。";
+  }
+  return `意图结果：${body.classification || "unknown"} / ${body.status || "unknown"}。`;
+}
+
+async function sha256Hex(text) {
+  if (!window.crypto || !window.crypto.subtle) {
+    throw new Error("当前环境不支持 SHA-256");
+  }
+  const data = new TextEncoder().encode(text);
+  const digest = await window.crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function sendChat(event) {
+  event.preventDefault();
+  clearError();
+  const text = $("chat-input").value.trim();
+  if (!text) return;
+  if (!state.actor) {
+    showError({ code: "not_signed_in", message: "请先登录" });
+    return;
+  }
+  if (!state.projectId) {
+    showError({ code: "no_project", message: "请先选择项目" });
+    return;
+  }
+  appendChat("user", "你", text);
+  $("chat-input").value = "";
+  try {
+    const intent = await api("/api/v1/intents", {
+      method: "POST",
+      headers: { "Idempotency-Key": key() },
+      body: JSON.stringify({ project_id: state.projectId, intent_text: text })
+    });
+    appendChat("assistant", "中央控制面", describeIntent(intent));
+    const digest = await sha256Hex(text);
+    const eventType = intent.classification === "command" ? "control" : "chat";
+    const payload = {
+      conversation_ref: `workbench:${state.actor.id}`,
+      visibility_scope: "personal_private",
+      event_type: eventType,
+      payload_ref: `chat:${Date.now()}`,
+      payload_sha256: digest
+    };
+    if (intent.task && intent.task.id) payload.task_id = intent.task.id;
+    const queued = await api(`/api/v1/projects/${state.projectId}/router/messages`, {
+      method: "POST",
+      headers: { "Idempotency-Key": key() },
+      body: JSON.stringify(payload)
+    });
+    appendChat("meta", "Router", `已入队 ${queued.event_id} · ${queued.scope_key}`);
+    await loadTasks();
+  } catch (error) {
+    appendChat("assistant", "错误", `[${error.code}] ${error.message}`);
+    showError(error);
+  }
+}
+
+async function loadAgentActivity() {
+  const box = $("agent-activity");
+  if (!state.actor || !state.projectId) {
+    clear(box);
+    box.appendChild(node("div", "empty compact", "登录并选择项目后显示 Agent 活动。"));
+    return;
+  }
+  try {
+    const data = await api(`/api/v1/projects/${encodeURIComponent(state.projectId)}/agent-activity`);
+    state.activity = data.items || [];
+    renderAgentActivity();
+  } catch (error) {
+    clear(box);
+    box.appendChild(node("div", "empty compact", `Agent 活动不可用：[${error.code}] ${error.message}`));
+  }
+}
+
+function renderAgentActivity() {
+  const box = $("agent-activity");
+  clear(box);
+  if (!state.activity.length) {
+    box.appendChild(node("div", "empty compact", "暂无 Agent 活动。"));
+    return;
+  }
+  state.activity.forEach((item) => {
+    const card = node("div", "activity-card");
+    const head = node("div", "activity-head");
+    head.appendChild(node("strong", "", item.task_title || item.task_id));
+    head.appendChild(node("span", "pill neutral", item.lifecycle_status || "unknown"));
+    card.appendChild(head);
+    card.appendChild(node("p", "activity-action", item.current_action || "—"));
+    card.appendChild(node("p", "subtle", item.progress || "—"));
+    if (item.failure_reason) {
+      card.appendChild(node("p", "status-danger", `失败原因：${item.failure_reason}`));
+    }
+    if (item.next_step) {
+      card.appendChild(node("p", "subtle", `下一步：${item.next_step}`));
+    }
+    if (item.outcome) {
+      card.appendChild(node("p", "status-success", `成果：${item.outcome}`));
+    }
+    const details = node("details", "advanced");
+    details.appendChild(node("summary", "", "工程详情"));
+    details.appendChild(node("div", "mono subtle", JSON.stringify(item.engineering_details || {})));
+    card.appendChild(details);
+    box.appendChild(card);
+  });
 }
 
 function actorRoleForProject() {
@@ -654,6 +1022,8 @@ function renderTransitions() {
 
 async function performTransition(transition) {
   if (!state.current) return;
+  const prompt = RISKY_TRANSITION_PROMPTS[transition];
+  if (prompt && !window.confirm(prompt)) return;
   clearError();
   try {
     await api(`/api/v1/tasks/${state.current.id}/transitions`, {
@@ -943,6 +1313,9 @@ function bind() {
   $("refresh-tasks").addEventListener("click", loadTasks);
   $("workbench-refresh").addEventListener("click", () => loadTasks());
   $("refresh-workers").addEventListener("click", loadWorkers);
+  $("chat-form").addEventListener("submit", sendChat);
+  $("agent-activity-refresh").addEventListener("click", () => loadAgentActivity());
+  $("delivery-refresh").addEventListener("click", () => refreshDeliverySummary());
   $("theme-toggle").addEventListener("click", toggleTheme);
   $("project-select").addEventListener("change", switchProject);
   $("worker-select").addEventListener("change", () => {

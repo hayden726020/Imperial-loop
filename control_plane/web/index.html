@@ -77,6 +77,28 @@
 
     <section class="views">
       <div id="view-workbench" class="view">
+        <section class="panel chat-panel">
+          <div class="section-heading">
+            <h2>对话 · 自然语言控制</h2>
+            <span class="hint">意图识别后复用同一控制入口，结果回奏本区</span>
+          </div>
+          <div id="chat-log" class="chat-log" role="log" aria-live="polite">
+            <div class="empty compact">输入自然语言指令，例如「创建任务：标题：「…」；目标：「…」；验收：「…」」。</div>
+          </div>
+          <form id="chat-form" class="chat-form">
+            <input id="chat-input" type="text" placeholder="对中央控制面说…" aria-label="对话输入" autocomplete="off">
+            <button type="submit" class="primary">发送</button>
+          </form>
+        </section>
+
+        <section class="panel">
+          <div class="section-heading">
+            <h2>Agent 直白活动</h2>
+            <button type="button" id="agent-activity-refresh" class="ghost compact">刷新</button>
+          </div>
+          <div id="agent-activity" class="activity-list"></div>
+        </section>
+
         <section class="panel">
           <div class="section-heading">
             <h2>个人工作台</h2>
@@ -187,6 +209,7 @@
                 <p id="detail-goal" class="goal"></p>
                 <dl class="meta-grid">
                   <div><dt>优先级</dt><dd id="detail-priority"></dd></div>
+                  <div><dt>优先级档位</dt><dd id="detail-priority-band"></dd></div>
                   <div><dt>难度</dt><dd id="detail-difficulty"></dd></div>
                   <div><dt>创建者</dt><dd id="detail-creator" class="mono"></dd></div>
                   <div><dt>当前版本</dt><dd id="detail-revision"></dd></div>
@@ -203,6 +226,31 @@
                   <h3>推进状态</h3>
                   <div id="transition-buttons" class="button-cloud"></div>
                 </div>
+              </section>
+
+              <section class="panel">
+                <h2>风险提示</h2>
+                <div id="risk-warning" class="risk-warning"></div>
+              </section>
+
+              <section class="panel">
+                <h2>协作与控制</h2>
+                <div class="detail-block">
+                  <h3>接手 / 转接</h3>
+                  <div id="ownership-actions" class="button-cloud"></div>
+                </div>
+                <div class="detail-block">
+                  <h3>暂停 / 恢复 / 取消</h3>
+                  <div id="control-actions" class="button-cloud"></div>
+                </div>
+              </section>
+
+              <section class="panel">
+                <div class="section-heading">
+                  <h2>交付成果</h2>
+                  <button type="button" id="delivery-refresh" class="ghost compact">刷新</button>
+                </div>
+                <div id="delivery-summary" class="delivery-summary"></div>
               </section>
 
               <section class="panel">

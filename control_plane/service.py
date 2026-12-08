@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable
+from urllib.parse import urlparse
 
 from sqlalchemy import create_engine, event, func, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -38,6 +39,7 @@ from .models import (
     CapabilityEvidenceRecord,
     CiCheckResult,
     DeliveryModuleSnapshot,
+    EnvironmentActiveRelease,
     ExecutionAttempt,
     ExecutionLease,
     GitDelivery,
@@ -51,6 +53,9 @@ from .models import (
     ProjectAutonomousPolicy,
     ProjectMembership,
     ProjectModuleRule,
+    ReleaseApproval,
+    ReleaseBuild,
+    ReleaseDeployment,
     ReviewLayerResult,
     RuntimeCapabilityAdmission,
     SchedulerFairnessState,
@@ -193,6 +198,8 @@ ACTION_ROLES = {
     "scheduler.fairness.configure": {SUPREME, DEVELOPER},
     "dmr.evaluate": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "git.delivery.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "delivery.summary.read": {SUPREME, DEVELOPER, TESTER, AGENT},
+    "agent.activity.read": {SUPREME, DEVELOPER, TESTER, AGENT},
     "merge.record.create": {SUPREME, AGENT},
     "merge.record.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "cabinet.report.create": {SUPREME, AGENT},
@@ -488,6 +495,29 @@ LEGACY_TO_PRIORITY_BAND = {
     "P1": "normal",
     "P2": "normal",
     "P3": "background",
+}
+ACTIVITY_ACTION_TEXT = {
+    "draft": "整理任务草稿",
+    "ready": "等待启动执行",
+    "running": "正在执行任务",
+    "awaiting_test": "等待测试",
+    "testing": "正在测试",
+    "test_passed": "测试已通过，等待合并",
+    "test_failed": "测试失败，等待返工",
+    "failed": "执行失败，等待返工",
+    "merge_pending": "正在合并",
+    "merged": "已合并",
+    "build_pending": "正在构建",
+    "built": "构建完成",
+    "build_failed": "构建失败，等待返工",
+    "release_pending": "正在发布",
+    "released": "已发布，等待验收",
+    "awaiting_acceptance": "等待用户验收",
+    "accepted": "已通过验收",
+    "acceptance_rejected": "验收未通过，等待返工",
+    "blocked": "受阻，等待处理",
+    "cancelling": "正在取消",
+    "cancelled": "已取消",
 }
 DMR_DIFFICULTIES = frozenset({"D1", "D2", "D3", "D4"})
 DMR_MERGE_RISKS = frozenset({"M1", "M2", "M3"})
@@ -968,6 +998,18 @@ def _path_matches(prefix: str, path: str) -> bool:
     if prefix.endswith("/"):
         return path.startswith(prefix)
     return path == prefix
+
+
+def _is_https_entry(value) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    parsed = urlparse(value)
+    return (
+        parsed.scheme == "https"
+        and bool(parsed.netloc)
+        and not parsed.username
+        and not parsed.password
+    )
 
 
 def _delivery_snapshot(session: Session, delivery: GitDelivery | None):
@@ -1454,6 +1496,16 @@ class LedgerService:
                 payload={"reason": reason},
             )
         raise DomainError("unauthorized", "valid actor token is required", 401)
+
+    def _precheck_actor_type(self, actor: ActorContext, action: str) -> None:
+        """在读取目标资源前先做全局角色预检。
+
+        越权角色不得通过 404/403 的差异探测目标资源是否存在；有权角色仍
+        随后由 ``_require`` 与 ``_authorize`` 处理存在性与项目隔离。
+        """
+        allowed = ACTION_ROLES.get(action)
+        if allowed is None or actor.actor_type not in allowed:
+            self._deny(actor, action, None, "role not allowed")
 
     def _authorize(
         self,
@@ -6350,6 +6402,508 @@ class LedgerService:
             else:
                 result["revision"] = None
             return result
+
+    def get_task_delivery_summary(self, actor: ActorContext, task_id: str) -> dict:
+        """契约 §4.3：``DeliverySummary`` 权威只读投影。
+
+        可用性、门禁、风险与证据全部取自权威账本；``try_entry`` 仅当权威
+        门禁全通过且存在真实部署记录时给出，否则 ``unavailable_reason``
+        必填，两者严格互斥。模型或备注自述不得覆盖门禁结论。
+        """
+        from . import xingbu
+
+        with self.database.session() as session:
+            self._precheck_actor_type(actor, "delivery.summary.read")
+            task = self._require(session, Task, task_id, "task")
+            self._authorize(session, actor, "delivery.summary.read", task.project_id)
+
+            delivery = session.execute(
+                select(GitDelivery)
+                .where(
+                    GitDelivery.task_id == task.id,
+                    GitDelivery.revision_id == task.current_revision_id,
+                )
+                .order_by(GitDelivery.created_at.desc(), GitDelivery.id.desc())
+            ).scalars().first()
+
+            generated_at = now()
+            risk_warnings = [
+                "外部分支保护未配置，已按 ADR-09_FINAL 后移至 Phase 6；当前状态不得视为 PASS。"
+            ]
+            authority = {
+                "read_only": True,
+                "sources": [
+                    "git_deliveries",
+                    "ci_check_results",
+                    "merge_records",
+                    "merge_approvals",
+                    "acceptance_reviews",
+                    "release_builds",
+                    "release_deployments",
+                    "environment_active_releases",
+                    "release_approvals",
+                ],
+            }
+
+            if delivery is None:
+                risk_warnings.append("当前无已验证可试用入口：no_delivery_record")
+                return {
+                    "task_id": task.id,
+                    "delivery_id": None,
+                    "artifact_ref": None,
+                    "build_ref": None,
+                    "source_revision": None,
+                    "plain_summary": "该任务尚无交付记录。",
+                    "diff_stat": {
+                        "changed_files": 0,
+                        "diff_summary": "",
+                        "file_list": [],
+                    },
+                    "machine_status_badge": (
+                        "0 个文件变更 · 尚无自动检查记录 · 合并门禁未评估"
+                    ),
+                    "try_entry": None,
+                    "unavailable_reason": "no_delivery_record",
+                    "risk_plain_warning": risk_warnings,
+                    "evidence_refs": [],
+                    "external_branch_protection_status": "DEFERRED_TO_PHASE_6",
+                    "ci_checks": {
+                        "total": 0,
+                        "passed": 0,
+                        "failed": 0,
+                        "pending": 0,
+                        "all_passed": False,
+                    },
+                    "merge_status": {
+                        "merged": False,
+                        "merge_id": None,
+                        "merge_sha": None,
+                        "merge_level": None,
+                    },
+                    "m3_approval_status": "not_required",
+                    "review_status": "missing",
+                    "r3_approval_status": "not_required",
+                    "gate": {
+                        "allowed": False,
+                        "reasons": ["missing_delivery_record"],
+                    },
+                    "available": False,
+                    "generated_at": generated_at,
+                    "authority": authority,
+                }
+
+            changed = list(delivery.changed_files or [])
+            ci_rows = session.execute(
+                select(CiCheckResult)
+                .where(
+                    CiCheckResult.delivery_id == delivery.id,
+                    CiCheckResult.head_sha == delivery.head_sha,
+                )
+                .order_by(CiCheckResult.created_at, CiCheckResult.id)
+            ).scalars().all()
+            ci_passed = sum(1 for row in ci_rows if row.status == "passed")
+            ci_failed = sum(1 for row in ci_rows if row.status == "failed")
+            ci_pending = sum(1 for row in ci_rows if row.status == "pending")
+            ci_all_passed = bool(ci_rows) and ci_passed == len(ci_rows)
+
+            reasons, latest_review = xingbu.evaluate_merge_gate(
+                self,
+                session,
+                task,
+                expected_revision_no=task.current_revision_no,
+                base_sha=delivery.base_sha,
+                head_sha=delivery.head_sha,
+            )
+            requirements = evaluate_multimodule_requirements(session, delivery)
+            if latest_review is not None:
+                reasons.extend(
+                    module_gate_reasons(session, delivery, latest_review.id)
+                )
+
+            effective_merge = self._effective_merge_risk(session, task, delivery)
+            m3_required = effective_merge == "M3" or (
+                requirements["min_merge_tier"] == "M3"
+                and bool(requirements["matched_modules"])
+            )
+            if m3_required:
+                m3_codes = m3_approval_reasons(
+                    session, delivery, task.current_revision_no
+                )
+                if "m3_approval_stale" in m3_codes:
+                    m3_status = "stale"
+                elif "m3_approval_missing" in m3_codes:
+                    m3_status = "missing"
+                else:
+                    m3_status = "approved"
+                reasons.extend(m3_codes)
+            else:
+                m3_status = "not_required"
+
+            if not ci_all_passed:
+                reasons.append("ci_checks_not_passed")
+            reasons = list(dict.fromkeys(reasons))
+            gate_allowed = not reasons
+
+            merge = session.execute(
+                select(MergeRecord)
+                .where(MergeRecord.delivery_id == delivery.id)
+                .order_by(MergeRecord.created_at.desc(), MergeRecord.id.desc())
+            ).scalars().first()
+
+            build = session.execute(
+                select(ReleaseBuild)
+                .where(
+                    ReleaseBuild.project_id == task.project_id,
+                    ReleaseBuild.git_commit_sha == delivery.head_sha,
+                )
+                .order_by(ReleaseBuild.created_at.desc(), ReleaseBuild.id.desc())
+            ).scalars().first()
+            deployment = None
+            if build is not None:
+                deployment = session.execute(
+                    select(ReleaseDeployment)
+                    .where(
+                        ReleaseDeployment.project_id == task.project_id,
+                        ReleaseDeployment.build_id == build.id,
+                    )
+                    .order_by(
+                        ReleaseDeployment.deployed_at.desc(),
+                        ReleaseDeployment.id.desc(),
+                    )
+                ).scalars().first()
+
+            active_release = None
+            r3_approval = None
+            r3_required = task.target_release_risk == "R3" or (
+                deployment is not None
+                and (
+                    deployment.target_env == "production"
+                    or deployment.release_level == "R3"
+                )
+            )
+            if deployment is not None and build is not None:
+                active_release = session.execute(
+                    select(EnvironmentActiveRelease).where(
+                        EnvironmentActiveRelease.project_id == task.project_id,
+                        EnvironmentActiveRelease.target_env == deployment.target_env,
+                        EnvironmentActiveRelease.active_build_id == build.id,
+                        EnvironmentActiveRelease.active_deployment_id == deployment.id,
+                    )
+                ).scalars().first()
+                if r3_required:
+                    r3_approval = session.execute(
+                        select(ReleaseApproval)
+                        .where(
+                            ReleaseApproval.project_id == task.project_id,
+                            ReleaseApproval.build_id == build.id,
+                            ReleaseApproval.artifact_sha256 == build.artifact_sha256,
+                            ReleaseApproval.target_env == deployment.target_env,
+                            ReleaseApproval.release_level == "R3",
+                        )
+                        .order_by(
+                            ReleaseApproval.created_at.desc(),
+                            ReleaseApproval.id.desc(),
+                        )
+                    ).scalars().first()
+            r3_status = (
+                "approved"
+                if r3_approval is not None
+                else ("missing" if r3_required else "not_required")
+            )
+
+            evidence_refs = [
+                {
+                    "kind": "delivery",
+                    "ref": delivery.id,
+                    "sha256": delivery.delivery_sha256,
+                }
+            ]
+            for row in ci_rows:
+                evidence_refs.append(
+                    {"kind": "ci_check", "ref": row.id, "sha256": row.evidence_sha256}
+                )
+            if latest_review is not None:
+                evidence_refs.append(
+                    {
+                        "kind": "acceptance_review",
+                        "ref": latest_review.id,
+                        "sha256": latest_review.evidence_sha256,
+                    }
+                )
+            if merge is not None:
+                evidence_refs.append(
+                    {
+                        "kind": "merge_record",
+                        "ref": merge.id,
+                        "sha256": merge.merge_sha256,
+                    }
+                )
+            if build is not None:
+                evidence_refs.append(
+                    {
+                        "kind": "release_build",
+                        "ref": build.id,
+                        "sha256": build.artifact_sha256,
+                    }
+                )
+            if deployment is not None:
+                evidence_refs.append(
+                    {
+                        "kind": "release_deployment",
+                        "ref": deployment.id,
+                        "sha256": deployment.artifact_sha256,
+                    }
+                )
+
+            try_entry = None
+            unavailable_reason = None
+            if not gate_allowed:
+                unavailable_reason = (
+                    "authoritative_gate_denied:" + ",".join(reasons)
+                )
+            elif build is None:
+                unavailable_reason = "no_verified_build_record"
+            elif build.status != "verified" or build.signature_status != "verified":
+                unavailable_reason = "build_not_verified_or_revoked"
+            elif deployment is None:
+                unavailable_reason = "no_verified_deployment_record"
+            elif (
+                deployment.artifact_sha256 != build.artifact_sha256
+                or active_release is None
+            ):
+                unavailable_reason = "deployment_not_active_or_rolled_back"
+            elif r3_status == "missing":
+                unavailable_reason = "r3_approval_missing"
+            elif not _is_https_entry(deployment.deployment_ref):
+                unavailable_reason = "no_verified_preview_url"
+            else:
+                try_entry = {
+                    "kind": "deployment",
+                    "url": deployment.deployment_ref,
+                    "ref": deployment.id,
+                    "build_id": build.id,
+                    "target_env": deployment.target_env,
+                    "release_level": deployment.release_level,
+                }
+
+            if gate_allowed:
+                risk_warnings.append(
+                    "自动检查与权威门禁已通过；真实试用入口以权威部署记录为准。"
+                )
+            else:
+                risk_warnings.append(
+                    "权威合并门禁未通过：" + "、".join(reasons)
+                )
+            if m3_status in {"missing", "stale"}:
+                risk_warnings.append("M3 审批未完成：" + m3_status)
+            if unavailable_reason == "build_not_verified_or_revoked":
+                risk_warnings.append(
+                    "构建未验证或已撤销（build_not_verified_or_revoked），"
+                    "不得给出可试用入口。"
+                )
+            if unavailable_reason == "deployment_not_active_or_rolled_back":
+                risk_warnings.append(
+                    "部署非活跃或已回滚（deployment_not_active_or_rolled_back），"
+                    "不得给出可试用入口。"
+                )
+            if r3_status == "missing":
+                risk_warnings.append("R3 审批未完成：r3_approval_missing")
+            if unavailable_reason is not None:
+                risk_warnings.append(
+                    "当前无已验证可试用入口：" + unavailable_reason
+                )
+
+            plain_summary = (
+                f"本次交付修改 {len(changed)} 个文件（{delivery.diff_summary}）；"
+                f"自动检查 {ci_passed}/{len(ci_rows)} 通过；"
+                f"证据 {len(evidence_refs)} 份。"
+            )
+            machine_status_badge = (
+                f"{len(changed)} 个文件变更 · "
+                f"自动检查 {ci_passed}/{len(ci_rows)} 通过 · "
+                f"合并门禁 {'通过' if gate_allowed else '未通过'}"
+            )
+
+            return {
+                "task_id": task.id,
+                "delivery_id": delivery.id,
+                "artifact_ref": f"{delivery.branch_name}@{delivery.head_sha}",
+                "build_ref": build.id if build is not None else None,
+                "source_revision": {
+                    "revision_no": delivery.revision_no,
+                    "head_sha": delivery.head_sha,
+                },
+                "plain_summary": plain_summary,
+                "diff_stat": {
+                    "changed_files": len(changed),
+                    "diff_summary": delivery.diff_summary,
+                    "file_list": changed,
+                },
+                "machine_status_badge": machine_status_badge,
+                "try_entry": try_entry,
+                "unavailable_reason": unavailable_reason,
+                "risk_plain_warning": risk_warnings,
+                "evidence_refs": evidence_refs,
+                "external_branch_protection_status": "DEFERRED_TO_PHASE_6",
+                "ci_checks": {
+                    "total": len(ci_rows),
+                    "passed": ci_passed,
+                    "failed": ci_failed,
+                    "pending": ci_pending,
+                    "all_passed": ci_all_passed,
+                },
+                "merge_status": {
+                    "merged": merge is not None,
+                    "merge_id": merge.id if merge is not None else None,
+                    "merge_sha": merge.merge_sha if merge is not None else None,
+                    "merge_level": merge.merge_level if merge is not None else None,
+                },
+                "m3_approval_status": m3_status,
+                "review_status": (
+                    latest_review.verdict
+                    if latest_review is not None
+                    else "missing"
+                ),
+                "r3_approval_status": r3_status,
+                "gate": {"allowed": gate_allowed, "reasons": reasons},
+                "available": try_entry is not None,
+                "generated_at": generated_at,
+                "authority": authority,
+            }
+
+    def list_project_agent_activity(
+        self, actor: ActorContext, project_id: str, *, limit: int = 50
+    ) -> dict:
+        """契约 §4.2：从权威任务/事件/交付只读投影 Agent 直白活动。
+
+        ``failure_reason`` 与 ``next_step`` 仅取自权威事件 payload，不编造。
+        """
+        with self.database.session() as session:
+            self._precheck_actor_type(actor, "agent.activity.read")
+            project = self._require(session, Project, project_id, "project")
+            self._authorize(session, actor, "agent.activity.read", project.id)
+            tasks = session.execute(
+                select(Task)
+                .where(Task.project_id == project_id)
+                .order_by(Task.updated_at.desc(), Task.id.desc())
+                .limit(limit)
+            ).scalars().all()
+
+            items = []
+            for task in tasks:
+                latest_event = session.execute(
+                    select(TaskEvent)
+                    .where(TaskEvent.task_id == task.id)
+                    .order_by(TaskEvent.created_at.desc(), TaskEvent.id.desc())
+                ).scalars().first()
+                payload = latest_event.payload if latest_event is not None else {}
+                if not isinstance(payload, dict):
+                    payload = {}
+
+                failure_reason = payload.get("failure_reason")
+                if not isinstance(failure_reason, str) or not failure_reason.strip():
+                    failure_reason = None
+                next_step = payload.get("next_step")
+                if not isinstance(next_step, str) or not next_step.strip():
+                    next_step = None
+
+                delivery = session.execute(
+                    select(GitDelivery)
+                    .where(GitDelivery.task_id == task.id)
+                    .order_by(GitDelivery.created_at.desc(), GitDelivery.id.desc())
+                ).scalars().first()
+                merge = session.execute(
+                    select(MergeRecord)
+                    .where(MergeRecord.task_id == task.id)
+                    .order_by(MergeRecord.created_at.desc(), MergeRecord.id.desc())
+                ).scalars().first()
+
+                agent_id = (
+                    (latest_event.actor_id if latest_event is not None else None)
+                    or task.current_owner_id
+                    or task.owner_actor_id
+                    or task.created_by
+                )
+                identity = (
+                    session.get(AgentIdentity, agent_id) if agent_id else None
+                )
+
+                outcome = None
+                if merge is not None:
+                    outcome = (
+                        f"已合并 {merge.merge_sha[:12]}（{merge.merge_level}）"
+                    )
+                elif delivery is not None:
+                    outcome = (
+                        f"已提交交付 {delivery.id}"
+                        f"（{len(delivery.changed_files or [])} 个文件）"
+                    )
+                elif task.lifecycle_status == "accepted":
+                    outcome = "已通过用户验收"
+
+                items.append(
+                    {
+                        "task_id": task.id,
+                        "task_title": task.title,
+                        "project_id": task.project_id,
+                        "lifecycle_status": task.lifecycle_status,
+                        "agent_actor_id": agent_id,
+                        "agent_name": identity.name if identity is not None else None,
+                        "current_action": ACTIVITY_ACTION_TEXT.get(
+                            task.lifecycle_status, f"状态：{task.lifecycle_status}"
+                        ),
+                        "progress": (
+                            f"版本 {task.version} · 修订 {task.current_revision_no} · "
+                            f"执行 {task.execution_status} · 测试 {task.test_status}"
+                        ),
+                        "failure_reason": failure_reason,
+                        "next_step": next_step,
+                        "outcome": outcome,
+                        "engineering_details": {
+                            "priority_band": task.priority_band,
+                            "difficulty": task.difficulty,
+                            "revision_no": task.current_revision_no,
+                            "execution_status": task.execution_status,
+                            "test_status": task.test_status,
+                            "merge_status": task.merge_status,
+                            "build_status": task.build_status,
+                            "release_status": task.release_status,
+                            "acceptance_status": task.acceptance_status,
+                            "delivery_id": (
+                                delivery.id if delivery is not None else None
+                            ),
+                            "head_sha": (
+                                delivery.head_sha if delivery is not None else None
+                            ),
+                            "merge_id": merge.id if merge is not None else None,
+                            "latest_event_type": (
+                                latest_event.event_type
+                                if latest_event is not None
+                                else None
+                            ),
+                            "latest_event_at": (
+                                latest_event.created_at
+                                if latest_event is not None
+                                else None
+                            ),
+                        },
+                    }
+                )
+
+            return {
+                "project_id": project_id,
+                "generated_at": now(),
+                "items": items,
+                "authority": {
+                    "read_only": True,
+                    "sources": [
+                        "tasks",
+                        "task_events",
+                        "git_deliveries",
+                        "merge_records",
+                    ],
+                },
+            }
 
     def list_revisions(self, actor: ActorContext, task_id: str) -> list[dict]:
         with self.database.session() as session:
