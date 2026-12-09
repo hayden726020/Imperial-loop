@@ -66,6 +66,9 @@ from .schemas import (
     EventDeliveryDecline,
     EventDeliveryFail,
     EventLinkCreate,
+    AsyncToolCancel,
+    AsyncToolComplete,
+    AsyncToolStart,
     EventReferenceCreate,
     EventSubscriptionCreate,
     EventThreadCreate,
@@ -2313,6 +2316,59 @@ def decline_event_delivery(
         actor, delivery_id, fencing_token=body.fencing_token,
         reason=body.reason, idempotency_key=idempotency_key or "",
         expected_version=body.expected_version)
+
+
+@router.post("/events/{event_id}/async-tools")
+def start_async_tool_call(
+    event_id: str,
+    body: AsyncToolStart,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    events=Depends(get_event_runtime),
+):
+    return events.start_async_tool_call(
+        actor, event_id, tool_name=body.tool_name,
+        request_ref=body.request_ref, request_sha256=body.request_sha256,
+        task_id=body.task_id, agent_instance_id=body.agent_instance_id,
+        session_id=body.session_id, idempotency_key=idempotency_key or "")
+
+
+@router.post("/async-tools/{call_id}/complete")
+def complete_async_tool_call(
+    call_id: str,
+    body: AsyncToolComplete,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    events=Depends(get_event_runtime),
+):
+    return events.complete_async_tool_call(
+        actor, call_id, fencing_token=body.fencing_token,
+        result_ref=body.result_ref, result_sha256=body.result_sha256,
+        expected_version=body.expected_version,
+        idempotency_key=idempotency_key or "")
+
+
+@router.post("/async-tools/{call_id}/cancel")
+def cancel_async_tool_call(
+    call_id: str,
+    body: AsyncToolCancel,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    events=Depends(get_event_runtime),
+):
+    return events.cancel_async_tool_call(
+        actor, call_id, reason=body.reason,
+        expected_version=body.expected_version,
+        idempotency_key=idempotency_key or "")
+
+
+@router.get("/async-tools/{call_id}")
+def get_async_tool_call(
+    call_id: str,
+    actor: ActorContext = Depends(get_actor),
+    events=Depends(get_event_runtime),
+):
+    return events.get_async_tool_call(actor, call_id)
 
 
 class _AdapterGuardedState(State):

@@ -4,8 +4,10 @@ P3-S1 (§5.5) implements the thread/subscription/reference primitives, P3-S2
 (§3.3/§3.4) the deterministic pass-through / fallback route, and P3-S3
 (§1.2.4/§4.1-§4.5) persistent delivery, idempotent consumption, retry /
 dead-letter, decline / blocked, bounded backpressure and wake-up recovery.
-P3-S4 (§4.6) async tool calls (``async_tool_calls`` / ``event.async.*``) are
-not implemented here.
+P3-S4 (§4.4-§4.5) async tool calls (``async_tool_calls`` / ``event.async.*``)
+implement start/complete/cancel/read with cancel-priority, stale fencing and
+restart recovery; result and cancellation each emit a NEW ``router_inbox`` row
+linked to ``call_id`` through ``event_references``.
 
 Authorization follows the frozen §5.3 rule: role precheck first (403 with
 zero reads), then single-object resolution; a missing object or a project the
@@ -131,6 +133,29 @@ def _reference(row: EventReference) -> dict:
     }
 
 
+def _async_tool(row: AsyncToolCall) -> dict:
+    return {
+        "call_id": row.call_id,
+        "project_id": row.project_id,
+        "event_id": row.event_id,
+        "task_id": row.task_id,
+        "agent_instance_id": row.agent_instance_id,
+        "session_id": row.session_id,
+        "tool_name": row.tool_name,
+        "status": row.status,
+        "request_ref": row.request_ref,
+        "request_sha256": row.request_sha256,
+        "result_ref": row.result_ref,
+        "result_sha256": row.result_sha256,
+        "cancel_requested_at": row.cancel_requested_at,
+        "fencing_token": row.fencing_token,
+        "idempotency_key": row.idempotency_key,
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
+        "version": row.version,
+    }
+
+
 def _mandate_expired(expires_at: str | None) -> bool:
     if not expires_at:
         return False
@@ -162,6 +187,26 @@ class _RouteBackpressure(Exception):
         self.project_id = project_id
         self.event_id = event_id
         self.message = message
+
+
+class _AsyncReject(Exception):
+    """Internal signal: an async-tool transition is rejected for policy (409).
+
+    Raised inside the write transaction so the caller can leave it (rolling
+    back and releasing the SQLite write lock) before auditing the rejection
+    through an independent session, avoiding a file-database lock deadlock.
+    """
+
+    def __init__(self, project_id: str, call_id: str, code: str,
+                 message: str, status_code: int,
+                 details: dict | None = None) -> None:
+        super().__init__(message)
+        self.project_id = project_id
+        self.call_id = call_id
+        self.code = code
+        self.message = message
+        self.status_code = status_code
+        self.details = details
 
 
 class EventRuntimeService:
@@ -1699,3 +1744,397 @@ class EventRuntimeService:
                 ]
             return {"references": [_reference(row) for row in rows],
                     "count": len(rows)}
+
+    # ------------------------------------------------------------------
+    # P3-S4 async tool calls (§4.4-§4.5)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _valid_sha256(value: str | None) -> bool:
+        return (isinstance(value, str) and len(value) == 64
+                and all(char in "0123456789abcdef" for char in value))
+
+    def start_async_tool_call(self, actor: ActorContext, event_id: str, *,
+                              tool_name: str, request_ref: str,
+                              request_sha256: str, task_id: str | None = None,
+                              agent_instance_id: str | None = None,
+                              session_id: str | None = None,
+                              idempotency_key: str) -> dict:
+        self._precheck(actor, "event.async.start")
+        self._require_idempotency(idempotency_key)
+        if not isinstance(tool_name, str) or not tool_name.strip():
+            raise DomainError("validation_error", "tool_name is required", 422)
+        if not isinstance(request_ref, str) or not request_ref.strip():
+            raise DomainError("validation_error", "request_ref is required", 422)
+        if not self._valid_sha256(request_sha256):
+            raise DomainError(
+                "validation_error",
+                "request_sha256 must be 64 lowercase hex", 422)
+        try:
+            with self.database.session() as session, session.begin():
+                event = session.get(RouterInbox, event_id)
+                if event is None or not self._can_visit(
+                        session, actor, event.project_id):
+                    raise DomainError("not_found", "event not found", 404)
+                self._authorize_write(
+                    session, actor, "event.async.start", event.project_id)
+                scope = f"event.async.start:{event.project_id}"
+                payload = {
+                    "event_id": event_id,
+                    "tool_name": tool_name,
+                    "request_ref": request_ref,
+                    "request_sha256": request_sha256,
+                    "task_id": task_id,
+                    "agent_instance_id": agent_instance_id,
+                    "session_id": session_id,
+                }
+                return self._idempotent(
+                    session, scope, idempotency_key, payload,
+                    lambda: self._start_async_row(
+                        session, actor, event, tool_name, request_ref,
+                        request_sha256, task_id, agent_instance_id,
+                        session_id, idempotency_key),
+                )
+        except _AsyncReject as exc:
+            self._reject(
+                actor, "event.async.start", exc.project_id, "async_tool",
+                exc.call_id, exc.code, exc.message, exc.status_code,
+                exc.details)
+
+    def _start_async_row(self, session: Session, actor: ActorContext,
+                         event: RouterInbox, tool_name: str, request_ref: str,
+                         request_sha256: str, task_id: str | None,
+                         agent_instance_id: str | None,
+                         session_id: str | None,
+                         idempotency_key: str) -> dict:
+        linked_objects = (
+            ("task", task_id),
+            ("agent_instance", agent_instance_id),
+            ("agent_session", session_id),
+        )
+        for object_type, object_id in linked_objects:
+            if object_id is None:
+                continue
+            found, other_project = self._object_project(
+                session, object_type, object_id)
+            if not found or self._hidden_for_worker(
+                    session, actor, object_type, object_id):
+                raise DomainError("not_found", "object not found", 404)
+            if other_project is not None and other_project != event.project_id:
+                if not self._can_visit(session, actor, other_project):
+                    raise DomainError("not_found", "object not found", 404)
+                raise _AsyncReject(
+                    event.project_id, object_id, "validation_error",
+                    f"{object_type} crosses project", 422,
+                    {"object_type": object_type, "object_id": object_id})
+        call_id = "CALL-" + hashlib.sha256(
+            f"{event.event_id}|{idempotency_key}".encode()).hexdigest()[:24]
+        row = AsyncToolCall(
+            call_id=call_id, project_id=event.project_id,
+            event_id=event.event_id, task_id=task_id,
+            agent_instance_id=agent_instance_id, session_id=session_id,
+            tool_name=tool_name, status="running", request_ref=request_ref,
+            request_sha256=request_sha256, result_ref=None,
+            result_sha256=None, cancel_requested_at=None, fencing_token=1,
+            idempotency_key=idempotency_key,
+            created_at=now(), updated_at=now(), version=1)
+        session.add(row)
+        session.flush()
+        self._link_async_reference(
+            session, row.project_id, row.event_id, row.event_id, call_id)
+        session.add(AuditEvent(
+            audit_id=new_id("AUD"), actor_type=actor.actor_type,
+            actor_id=actor.actor_id, action="event.async.started",
+            object_type="async_tool", object_id=call_id,
+            project_id=row.project_id,
+            payload={
+                "call_id": call_id, "event_id": row.event_id,
+                "tool_name": tool_name, "request_sha256": request_sha256,
+            },
+            created_at=now()))
+        session.flush()
+        return {**_async_tool(row), "deduped": False}
+
+    def complete_async_tool_call(self, actor: ActorContext, call_id: str, *,
+                                 fencing_token: int, result_ref: str,
+                                 result_sha256: str,
+                                 expected_version: int | None = None,
+                                 idempotency_key: str) -> dict:
+        self._precheck(actor, "event.async.complete")
+        self._require_idempotency(idempotency_key)
+        if (not isinstance(fencing_token, int)
+                or isinstance(fencing_token, bool) or fencing_token < 1):
+            raise DomainError("validation_error", "fencing_token is invalid", 422)
+        if not isinstance(result_ref, str) or not result_ref.strip():
+            raise DomainError("validation_error", "result_ref is required", 422)
+        if not self._valid_sha256(result_sha256):
+            raise DomainError(
+                "validation_error",
+                "result_sha256 must be 64 lowercase hex", 422)
+        with self.database.session() as session:
+            call = session.get(AsyncToolCall, call_id)
+            if call is None or not self._can_visit(
+                    session, actor, call.project_id):
+                raise DomainError(
+                    "async_tool_not_found", "async tool call not found", 404)
+            self._authorize_write(
+                session, actor, "event.async.complete", call.project_id)
+        try:
+            with self._immediate_write_session() as session:
+                call = session.get(AsyncToolCall, call_id)
+                if call is None:
+                    raise DomainError(
+                        "async_tool_not_found", "async tool call not found", 404)
+                scope = f"event.async.complete:{call_id}"
+                payload = {
+                    "call_id": call_id,
+                    "fencing_token": fencing_token,
+                    "result_ref": result_ref,
+                    "result_sha256": result_sha256,
+                    "expected_version": expected_version,
+                }
+                return self._idempotent(
+                    session, scope, idempotency_key, payload,
+                    lambda: self._complete_async_row(
+                        session, actor, call, fencing_token, result_ref,
+                        result_sha256, expected_version, idempotency_key),
+                )
+        except _AsyncReject as exc:
+            self._reject(
+                actor, "event.async.complete", exc.project_id, "async_tool",
+                exc.call_id, exc.code, exc.message, exc.status_code,
+                exc.details)
+
+    def _complete_async_row(self, session: Session, actor: ActorContext,
+                            call: AsyncToolCall, fencing_token: int,
+                            result_ref: str, result_sha256: str,
+                            expected_version: int | None,
+                            idempotency_key: str) -> dict:
+        if call.status == "cancelled":
+            raise _AsyncReject(
+                call.project_id, call.call_id, "async_tool_cancelled",
+                "async tool call is cancelled", 409)
+        if call.status in ("completed", "failed"):
+            raise _AsyncReject(
+                call.project_id, call.call_id, "async_tool_result_stale",
+                "async tool call is already terminal", 409,
+                {"status": call.status})
+        if fencing_token != call.fencing_token:
+            raise _AsyncReject(
+                call.project_id, call.call_id, "async_tool_result_stale",
+                "fencing token is stale", 409,
+                {"provided_fencing_token": fencing_token,
+                 "current_fencing_token": call.fencing_token})
+        if expected_version is not None and expected_version != call.version:
+            raise _AsyncReject(
+                call.project_id, call.call_id, "async_tool_result_stale",
+                "async tool call version is stale", 409,
+                {"expected_version": expected_version,
+                 "current_version": call.version})
+        event = session.get(RouterInbox, call.event_id)
+        updated = session.execute(
+            update(AsyncToolCall).where(
+                AsyncToolCall.call_id == call.call_id,
+                AsyncToolCall.version == call.version,
+                ~AsyncToolCall.status.in_(
+                    ("cancelled", "completed", "failed")),
+            ).values(
+                status="completed", result_ref=result_ref,
+                result_sha256=result_sha256, updated_at=now(),
+                version=call.version + 1,
+            ))
+        if updated.rowcount != 1:
+            raise _AsyncReject(
+                call.project_id, call.call_id, "async_tool_result_stale",
+                "async tool call version is stale", 409)
+        session.expire(call)
+        row = session.get(AsyncToolCall, call.call_id)
+        emitted = self._emit_async_event(
+            session, actor, row, event, "tool.result",
+            result_ref, result_sha256, idempotency_key)
+        self._link_async_reference(
+            session, row.project_id, emitted.event_id, emitted.event_id,
+            row.call_id)
+        session.add(AuditEvent(
+            audit_id=new_id("AUD"), actor_type=actor.actor_type,
+            actor_id=actor.actor_id, action="event.async.completed",
+            object_type="async_tool", object_id=row.call_id,
+            project_id=row.project_id,
+            payload={
+                "call_id": row.call_id, "event_id": row.event_id,
+                "result_event_id": emitted.event_id,
+                "result_sha256": result_sha256,
+                "fencing_token": row.fencing_token, "version": row.version,
+            },
+            created_at=now()))
+        session.flush()
+        return {**_async_tool(row), "result_event_id": emitted.event_id,
+                "deduped": False}
+
+    def cancel_async_tool_call(self, actor: ActorContext, call_id: str, *,
+                               reason: str,
+                               expected_version: int | None = None,
+                               idempotency_key: str) -> dict:
+        self._precheck(actor, "event.async.cancel")
+        self._require_idempotency(idempotency_key)
+        if not isinstance(reason, str) or not reason.strip():
+            raise DomainError("validation_error", "reason is required", 422)
+        with self.database.session() as session:
+            call = session.get(AsyncToolCall, call_id)
+            if call is None or not self._can_visit(
+                    session, actor, call.project_id):
+                raise DomainError(
+                    "async_tool_not_found", "async tool call not found", 404)
+            self._authorize_write(
+                session, actor, "event.async.cancel", call.project_id)
+        try:
+            with self._immediate_write_session() as session:
+                call = session.get(AsyncToolCall, call_id)
+                if call is None:
+                    raise DomainError(
+                        "async_tool_not_found", "async tool call not found", 404)
+                scope = f"event.async.cancel:{call_id}"
+                payload = {
+                    "call_id": call_id,
+                    "reason": reason,
+                    "expected_version": expected_version,
+                }
+                return self._idempotent(
+                    session, scope, idempotency_key, payload,
+                    lambda: self._cancel_async_row(
+                        session, actor, call, reason, expected_version,
+                        idempotency_key),
+                )
+        except _AsyncReject as exc:
+            self._reject(
+                actor, "event.async.cancel", exc.project_id, "async_tool",
+                exc.call_id, exc.code, exc.message, exc.status_code,
+                exc.details)
+
+    def _cancel_async_row(self, session: Session, actor: ActorContext,
+                          call: AsyncToolCall, reason: str,
+                          expected_version: int | None,
+                          idempotency_key: str) -> dict:
+        if call.status in ("completed", "failed"):
+            raise _AsyncReject(
+                call.project_id, call.call_id, "async_tool_result_stale",
+                "async tool call is already terminal", 409,
+                {"status": call.status})
+        if call.status == "cancelled":
+            raise _AsyncReject(
+                call.project_id, call.call_id, "async_tool_cancelled",
+                "async tool call is already cancelled", 409)
+        if expected_version is not None and expected_version != call.version:
+            raise _AsyncReject(
+                call.project_id, call.call_id, "async_tool_result_stale",
+                "async tool call version is stale", 409,
+                {"expected_version": expected_version,
+                 "current_version": call.version})
+        event = session.get(RouterInbox, call.event_id)
+        updated = session.execute(
+            update(AsyncToolCall).where(
+                AsyncToolCall.call_id == call.call_id,
+                AsyncToolCall.version == call.version,
+                AsyncToolCall.status.in_(("pending", "running")),
+            ).values(
+                status="cancelled", cancel_requested_at=now(),
+                fencing_token=call.fencing_token + 1, updated_at=now(),
+                version=call.version + 1,
+            ))
+        if updated.rowcount != 1:
+            raise _AsyncReject(
+                call.project_id, call.call_id, "async_tool_result_stale",
+                "async tool call version is stale", 409)
+        session.expire(call)
+        row = session.get(AsyncToolCall, call.call_id)
+        reason_sha256 = hashlib.sha256(reason.encode()).hexdigest()
+        emitted = self._emit_async_event(
+            session, actor, row, event, "tool.cancelled",
+            f"async-cancel:{row.call_id}", reason_sha256, idempotency_key)
+        self._link_async_reference(
+            session, row.project_id, emitted.event_id, emitted.event_id,
+            row.call_id)
+        session.add(AuditEvent(
+            audit_id=new_id("AUD"), actor_type=actor.actor_type,
+            actor_id=actor.actor_id, action="event.async.cancelled",
+            object_type="async_tool", object_id=row.call_id,
+            project_id=row.project_id,
+            payload={
+                "call_id": row.call_id, "event_id": row.event_id,
+                "cancel_event_id": emitted.event_id, "reason": reason,
+                "fencing_token": row.fencing_token, "version": row.version,
+            },
+            created_at=now()))
+        session.flush()
+        return {**_async_tool(row), "cancel_event_id": emitted.event_id,
+                "deduped": False}
+
+    def get_async_tool_call(self, actor: ActorContext, call_id: str) -> dict:
+        self._precheck(actor, "event.async.read")
+        with self.database.session() as session:
+            call = session.get(AsyncToolCall, call_id)
+            if call is None or not self._can_visit(
+                    session, actor, call.project_id):
+                raise DomainError(
+                    "async_tool_not_found", "async tool call not found", 404)
+            if self._hidden_for_worker(session, actor, "async_tool", call_id):
+                raise DomainError(
+                    "async_tool_not_found", "async tool call not found", 404)
+            return _async_tool(call)
+
+    def _emit_async_event(self, session: Session, actor: ActorContext,
+                          call: AsyncToolCall, event: RouterInbox | None,
+                          event_type: str, payload_ref: str,
+                          payload_sha256: str,
+                          idempotency_key: str) -> RouterInbox:
+        seq_id = (session.execute(
+            select(func.coalesce(func.max(RouterInbox.seq_id), 0))).scalar()
+            or 0) + 1
+        event_id = "EVT-" + hashlib.sha256(
+            f"{call.call_id}|{event_type}|{idempotency_key}".encode()
+        ).hexdigest()[:24]
+        row = RouterInbox(
+            event_id=event_id, event_type=event_type, seq_id=seq_id,
+            sender_actor_id=actor.actor_id,
+            permission_source=f"{actor.actor_type}:{actor.actor_id}",
+            project_id=call.project_id,
+            task_id=event.task_id if event is not None else call.task_id,
+            reference_refs=[],
+            scope_key=(event.scope_key if event is not None
+                       else f"async:{call.project_id}"),
+            visibility_scope=(event.visibility_scope if event is not None
+                              else "project_internal"),
+            conversation_ref=(event.conversation_ref if event is not None
+                              else f"async:{call.call_id}"),
+            idempotency_key=f"{call.call_id}:{event_type}:{idempotency_key}",
+            payload_ref=payload_ref, payload_sha256=payload_sha256,
+            status="pending", created_at=now(), updated_at=now())
+        session.add(row)
+        session.flush()
+        return row
+
+    def _link_async_reference(self, session: Session, project_id: str,
+                              source_event_id: str, source_object_id: str,
+                              call_id: str) -> EventReference:
+        existing = session.execute(
+            select(EventReference).where(
+                EventReference.project_id == project_id,
+                EventReference.source_object_type == "event",
+                EventReference.source_object_id == source_object_id,
+                EventReference.target_object_type == "async_tool",
+                EventReference.target_object_id == call_id,
+                EventReference.relation == "async_tool",
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            return existing
+        row = EventReference(
+            ref_id="REF-" + hashlib.sha256(
+                (f"{project_id}|event|{source_object_id}|async_tool|"
+                 f"{call_id}|async_tool").encode()).hexdigest()[:24],
+            project_id=project_id, source_event_id=source_event_id,
+            source_object_type="event", source_object_id=source_object_id,
+            target_object_type="async_tool", target_object_id=call_id,
+            relation="async_tool", created_at=now())
+        session.add(row)
+        session.flush()
+        return row

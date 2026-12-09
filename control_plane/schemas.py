@@ -726,3 +726,27 @@ class EventDeliveryDecline(BaseModel):
     fencing_token: int = Field(ge=1)
     reason: str = Field(min_length=1, max_length=500)
     expected_version: int | None = None
+
+
+class AsyncToolStart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tool_name: str = Field(min_length=1, max_length=200)
+    request_ref: str = Field(min_length=1, max_length=500)
+    request_sha256: str = Field(min_length=64, max_length=64)
+    task_id: str | None = Field(default=None, max_length=200)
+    agent_instance_id: str | None = Field(default=None, max_length=200)
+    session_id: str | None = Field(default=None, max_length=200)
+
+
+class AsyncToolComplete(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    fencing_token: int = Field(ge=1)
+    result_ref: str = Field(min_length=1, max_length=500)
+    result_sha256: str = Field(min_length=64, max_length=64)
+    expected_version: int | None = Field(default=None, ge=1)
+
+
+class AsyncToolCancel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=1, max_length=500)
+    expected_version: int | None = Field(default=None, ge=1)
