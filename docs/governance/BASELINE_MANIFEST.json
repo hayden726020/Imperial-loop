@@ -121,6 +121,10 @@
                                {
                                    "path":  "docs/contracts/phase3-event-communication-contracts.md",
                                    "sha256":  "9e33cd994c44828fcd3ba14d5509ff77948c837a841cb00128878a87019c7f5e"
+                               },
+                               {
+                                   "path":  "docs/contracts/phase4-memory-context-contracts.md",
+                                   "sha256":  "4d04e92ede8746775007b97fc16f37e089110a5c2ba7fad7b377c700fc88d2d1"
                                }
                                ]
 }
