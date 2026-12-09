@@ -7,8 +7,8 @@ ROOT = r.s4.ROOT
 
 def test_mig_rel01_011_tables_and_triggers(client, db_url):
     health = client.get("/health").json()
-    assert health["migrations"] == 19
-    assert health["schema_version"] == "019_phase3_event_communication"
+    assert health["migrations"] == 20
+    assert health["schema_version"] == "020_phase4_memory_context"
     tables = r.s4.table_names(db_url)
     for name in (
         "release_builds",
@@ -59,20 +59,20 @@ def test_mig_rel03_assertions_track_013_and_keep_009_010_011_012():
         assert "011_release_rollback_ledger" in text, path
         assert "012_org_governance_ledger" in text, path
         assert "013_knowledge_skill_ledger" in text, path
-        assert "019_phase3_event_communication" in text, path
+        assert "020_phase4_memory_context" in text, path
         assert "010_bug_lifecycle_ledger" in text, path
         assert "009_multimodule_ci_merge_tier" in text, path
-        assert "== 19" in text, path
+        assert "== 20" in text, path
     stage4 = (
         ROOT / "tests/stage4_multimodule_ci/test_multimodule_ci.py"
     ).read_text(encoding="utf-8")
     assert "011_release_rollback_ledger" in stage4
     assert "012_org_governance_ledger" in stage4
     assert "013_knowledge_skill_ledger" in stage4
-    assert "019_phase3_event_communication" in stage4
+    assert "020_phase4_memory_context" in stage4
     assert "010_bug_lifecycle_ledger" in stage4
     assert "009_multimodule_ci_merge_tier" in stage4
-    assert "== 19" in stage4
+    assert "== 20" in stage4
 
 
 def test_reg_rel01_existing_task_flow_still_works(client):

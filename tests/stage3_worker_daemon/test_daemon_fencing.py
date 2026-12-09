@@ -427,8 +427,8 @@ def test_lock01b_heartbeat_not_blocked_by_abort_callback(client):
 
 def test_daemon05_health_and_legacy_fake_client(client, db_url):
     health = client.get("/health").json()
-    assert health["migrations"] == 19
-    assert health["schema_version"] == "019_phase3_event_communication"
+    assert health["migrations"] == 20
+    assert health["schema_version"] == "020_phase4_memory_context"
     assert "009_multimodule_ci_merge_tier" in {row[0] for row in sqlite3.connect(db_url.removeprefix("sqlite:///")).execute("SELECT version FROM schema_migrations")}
     assert "010_bug_lifecycle_ledger" in {row[0] for row in sqlite3.connect(db_url.removeprefix("sqlite:///")).execute("SELECT version FROM schema_migrations")}
     assert "011_release_rollback_ledger" in {row[0] for row in sqlite3.connect(db_url.removeprefix("sqlite:///")).execute("SELECT version FROM schema_migrations")}

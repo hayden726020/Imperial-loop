@@ -1814,3 +1814,180 @@ class AsyncToolCall(Base):
     created_at: Mapped[str] = mapped_column(String, nullable=False)
     updated_at: Mapped[str] = mapped_column(String, nullable=False)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class MemoryArtifact(Base):
+    __tablename__ = "memory_artifacts"
+
+    artifact_id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str | None] = mapped_column(ForeignKey("tasks.id"), nullable=True)
+    session_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_sessions.id"), nullable=True)
+    event_id: Mapped[str | None] = mapped_column(
+        ForeignKey("router_inbox.event_id"), nullable=True)
+    artifact_kind: Mapped[str] = mapped_column(String, nullable=False)
+    storage_mode: Mapped[str] = mapped_column(
+        String, default="inline", nullable=False)
+    storage_ref: Mapped[str] = mapped_column(String, nullable=False)
+    storage_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    raw_preserved: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    token_estimate: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    measurement_kind: Mapped[str] = mapped_column(
+        String, default="unknown", nullable=False)
+    visibility_scope: Mapped[str] = mapped_column(String, nullable=False)
+    retention_class: Mapped[str] = mapped_column(String, nullable=False)
+    ttl_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    credential_scan: Mapped[str] = mapped_column(
+        String, default="clean", nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class MemoryReference(Base):
+    __tablename__ = "memory_references"
+
+    mem_ref_id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    source_artifact_id: Mapped[str] = mapped_column(
+        ForeignKey("memory_artifacts.artifact_id"), nullable=False)
+    target_object_type: Mapped[str] = mapped_column(String, nullable=False)
+    target_object_id: Mapped[str] = mapped_column(String, nullable=False)
+    relation: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class ContextAssessment(Base):
+    __tablename__ = "context_assessments"
+
+    assessment_id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    revision_id: Mapped[str | None] = mapped_column(
+        ForeignKey("task_revisions.id"), nullable=True)
+    scope_score: Mapped[int] = mapped_column(Integer, nullable=False)
+    dependency_score: Mapped[int] = mapped_column(Integer, nullable=False)
+    clarity_score: Mapped[int] = mapped_column(Integer, nullable=False)
+    verification_score: Mapped[int] = mapped_column(Integer, nullable=False)
+    difficulty: Mapped[str] = mapped_column(String, nullable=False)
+    evidence_complete: Mapped[int] = mapped_column(Integer, nullable=False)
+    policy_version: Mapped[str] = mapped_column(String, nullable=False)
+    superseded_by: Mapped[str | None] = mapped_column(
+        ForeignKey("context_assessments.assessment_id"), nullable=True)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class SessionBudgetConfig(Base):
+    __tablename__ = "session_budget_configs"
+
+    config_id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    profile_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_profiles.id"), nullable=False)
+    difficulty: Mapped[str] = mapped_column(String, nullable=False)
+    context_capacity_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    output_reserve_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    soft_compress_ratio: Mapped[int] = mapped_column(Integer, nullable=False)
+    hard_rotate_ratio: Mapped[int] = mapped_column(Integer, nullable=False)
+    policy_version: Mapped[str] = mapped_column(String, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class SessionCheckpoint(Base):
+    __tablename__ = "session_checkpoints"
+
+    checkpoint_id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    session_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_sessions.id"), nullable=False)
+    artifact_id: Mapped[str] = mapped_column(
+        ForeignKey("memory_artifacts.artifact_id"), nullable=False)
+    checkpoint_seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class SessionContextState(Base):
+    __tablename__ = "session_context_states"
+
+    session_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_sessions.id"), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    profile_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_profiles.id"), nullable=False)
+    difficulty: Mapped[str] = mapped_column(String, nullable=False)
+    config_id: Mapped[str | None] = mapped_column(
+        ForeignKey("session_budget_configs.config_id"), nullable=True)
+    context_capacity_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    output_reserve_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    soft_compress_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    hard_rotate_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    used_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    conservative_upper_bound_tokens: Mapped[int | None] = mapped_column(
+        Integer, nullable=True)
+    measurement_kind: Mapped[str] = mapped_column(
+        String, default="unknown", nullable=False)
+    state: Mapped[str] = mapped_column(String, default="normal", nullable=False)
+    last_checkpoint_id: Mapped[str | None] = mapped_column(
+        ForeignKey("session_checkpoints.checkpoint_id"), nullable=True)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class SessionHandoffPacket(Base):
+    __tablename__ = "session_handoff_packets"
+
+    handoff_id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str | None] = mapped_column(ForeignKey("tasks.id"), nullable=True)
+    revision_id: Mapped[str | None] = mapped_column(
+        ForeignKey("task_revisions.id"), nullable=True)
+    mandate_id: Mapped[str | None] = mapped_column(
+        ForeignKey("task_mandates.id"), nullable=True)
+    previous_session_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_sessions.id"), nullable=False)
+    new_session_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_sessions.id"), nullable=False)
+    old_lease_end_proof: Mapped[str] = mapped_column(String, nullable=False)
+    goal_acceptance_ref: Mapped[str] = mapped_column(String, nullable=False)
+    git_sha: Mapped[str] = mapped_column(String, nullable=False)
+    changed_refs_json: Mapped[str] = mapped_column(
+        String, default="[]", nullable=False)
+    evidence_refs_json: Mapped[str] = mapped_column(
+        String, default="[]", nullable=False)
+    unfinished_json: Mapped[str] = mapped_column(
+        String, default="[]", nullable=False)
+    environment_json: Mapped[str] = mapped_column(
+        String, default="{}", nullable=False)
+    knowledge_refs_json: Mapped[str] = mapped_column(
+        String, default="[]", nullable=False)
+    spill_refs_json: Mapped[str] = mapped_column(
+        String, default="[]", nullable=False)
+    pending_external_side_effects_json: Mapped[str] = mapped_column(
+        String, default="[]", nullable=False)
+    credential_scan: Mapped[str] = mapped_column(
+        String, default="clean", nullable=False)
+    recovery_status: Mapped[str] = mapped_column(
+        String, default="pending", nullable=False)
+    blocked_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)

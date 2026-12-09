@@ -21,7 +21,7 @@ from control_plane.db import Database
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _MIGRATIONS = _REPO_ROOT / "migrations"
 _TS = "2026-12-07T00:00:00+00:00"
-_NEW_VERSION = "019_phase3_event_communication"
+_NEW_VERSION = "020_phase4_memory_context"
 _MIGRATION_SHA256 = {
     "001_initial.sql": "46229244dbea461058cd7f16679b8c26b4106fc428938660332dad6ce1399d1e",
     "002_ledger_v01.sql": "1d29d99031d92e51020226a869c7752681cb014cbb0ff1bc91f80146b1776994",
@@ -108,7 +108,7 @@ class Phase2Migration018Test(unittest.TestCase):
         try:
             database.migrate(migrations_dir=_MIGRATIONS)
             self.assertEqual(database.schema_state(),
-                             {"migrations": 19, "schema_version": _NEW_VERSION})
+                             {"migrations": 20, "schema_version": _NEW_VERSION})
             inbox = _columns(db_path, "router_inbox")
             for column in _INBOX_COLUMNS:
                 self.assertIn(column, inbox, column)
@@ -146,7 +146,7 @@ class Phase2Migration018Test(unittest.TestCase):
             self.assertTrue(report["verification"]["ok"])
             self.assertEqual(report["verification"]["foreign_key_violations"], [])
             self.assertEqual(report["schema_state"],
-                             {"migrations": 19, "schema_version": _NEW_VERSION})
+                             {"migrations": 20, "schema_version": _NEW_VERSION})
             database.migrate(migrations_dir=_MIGRATIONS)
             self.assertEqual(_scalar(db_path, "SELECT COUNT(*) FROM router_inbox"), 0)
             self.assertEqual(_scalar(db_path, "PRAGMA integrity_check"), "ok")

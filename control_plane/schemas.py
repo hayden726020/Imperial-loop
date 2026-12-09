@@ -750,3 +750,24 @@ class AsyncToolCancel(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reason: str = Field(min_length=1, max_length=500)
     expected_version: int | None = Field(default=None, ge=1)
+
+
+class ContextAssessmentCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision_id: str | None = Field(default=None, min_length=1, max_length=200)
+    scope: int | None = Field(default=None, ge=0, le=3)
+    dependency: int | None = Field(default=None, ge=0, le=3)
+    clarity: int | None = Field(default=None, ge=0, le=3)
+    verification: int | None = Field(default=None, ge=0, le=3)
+    evidence_complete: bool = True
+    policy_version: str = Field(min_length=1, max_length=200)
+
+
+class SessionBudgetConfigUpsert(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    difficulty: Literal["D1", "D2", "D3", "D4"]
+    context_capacity_tokens: int = Field(ge=1024, le=2097152)
+    output_reserve_tokens: int = Field(ge=0)
+    soft_compress_ratio: int = Field(ge=1, le=99)
+    hard_rotate_ratio: int = Field(ge=1, le=100)
+    policy_version: str = Field(min_length=1, max_length=200)

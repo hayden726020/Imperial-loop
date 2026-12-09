@@ -267,6 +267,9 @@ ACTION_ROLES = {
     "budget.hold_unknown": {SUPREME, DEVELOPER, AGENT, WORKER},
     "budget.reconcile": {SUPREME, DEVELOPER, TESTER, AGENT},
     "budget.recover": {SUPREME, DEVELOPER, AGENT},
+    "memory.context.assess": {SUPREME, DEVELOPER, AGENT},
+    "memory.context.read": {SUPREME, DEVELOPER, AGENT, WORKER, TESTER},
+    "memory.budget.configure": {SUPREME, DEVELOPER},
     "audit.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
 }
 
@@ -10539,6 +10542,68 @@ class LedgerService:
         return knowledge.review_knowledge_entry(
             self, actor, project_id, entry_id,
             payload=payload, idempotency_key=idempotency_key,
+        )
+
+    def assess_task_context(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        revision_id: str | None = None,
+        features: dict,
+        policy_version: str,
+        idempotency_key: str | None,
+        evidence_complete: bool | None = None,
+        expected_version: int | None = None,
+    ) -> dict:
+        from . import memory
+
+        return memory.assess_task_context(
+            self, actor, task_id, revision_id=revision_id,
+            features=features, policy_version=policy_version,
+            idempotency_key=idempotency_key,
+            evidence_complete=evidence_complete,
+            expected_version=expected_version,
+        )
+
+    def resolve_context_budget(
+        self,
+        actor: ActorContext,
+        profile_id: str,
+        *,
+        difficulty: str,
+        policy_version: str | None = None,
+    ) -> dict:
+        from . import memory
+
+        return memory.resolve_context_budget(
+            self, actor, profile_id, difficulty=difficulty,
+            policy_version=policy_version,
+        )
+
+    def upsert_session_budget_config(
+        self,
+        actor: ActorContext,
+        profile_id: str,
+        *,
+        difficulty: str,
+        context_capacity_tokens: int,
+        output_reserve_tokens: int,
+        soft_compress_ratio: int,
+        hard_rotate_ratio: int,
+        policy_version: str,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import memory
+
+        return memory.upsert_session_budget_config(
+            self, actor, profile_id, difficulty=difficulty,
+            context_capacity_tokens=context_capacity_tokens,
+            output_reserve_tokens=output_reserve_tokens,
+            soft_compress_ratio=soft_compress_ratio,
+            hard_rotate_ratio=hard_rotate_ratio,
+            policy_version=policy_version,
+            idempotency_key=idempotency_key,
         )
 
     def search_knowledge(

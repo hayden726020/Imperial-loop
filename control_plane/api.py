@@ -60,6 +60,7 @@ from .schemas import (
     AdmissionCreate,
     ChannelCreate,
     ChannelUpdate,
+    ContextAssessmentCreate,
     DispatchGateRequest,
     EventDeliveryAck,
     EventDeliveryClaim,
@@ -73,6 +74,7 @@ from .schemas import (
     EventSubscriptionCreate,
     EventThreadCreate,
     RouterMessageCreate,
+    SessionBudgetConfigUpsert,
     SubPrdCreate,
 )
 from .schemas import (
@@ -2369,6 +2371,62 @@ def get_async_tool_call(
     events=Depends(get_event_runtime),
 ):
     return events.get_async_tool_call(actor, call_id)
+
+
+@router.post("/tasks/{task_id}/context-assessment")
+def assess_task_context_endpoint(
+    task_id: str,
+    body: ContextAssessmentCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.assess_task_context(
+        actor, task_id,
+        revision_id=body.revision_id,
+        features={
+            "scope": body.scope,
+            "dependency": body.dependency,
+            "clarity": body.clarity,
+            "verification": body.verification,
+        },
+        policy_version=body.policy_version,
+        idempotency_key=idempotency_key or "",
+        evidence_complete=body.evidence_complete,
+    )
+
+
+@router.get("/profiles/{profile_id}/context-budget")
+def resolve_context_budget_endpoint(
+    profile_id: str,
+    difficulty: str = Query(...),
+    policy_version: str | None = Query(default=None),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.resolve_context_budget(
+        actor, profile_id, difficulty=difficulty,
+        policy_version=policy_version)
+
+
+@router.post("/profiles/{profile_id}/context-budget")
+def upsert_session_budget_config_endpoint(
+    profile_id: str,
+    body: SessionBudgetConfigUpsert,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.upsert_session_budget_config(
+        actor, profile_id,
+        difficulty=body.difficulty,
+        context_capacity_tokens=body.context_capacity_tokens,
+        output_reserve_tokens=body.output_reserve_tokens,
+        soft_compress_ratio=body.soft_compress_ratio,
+        hard_rotate_ratio=body.hard_rotate_ratio,
+        policy_version=body.policy_version,
+        idempotency_key=idempotency_key or "",
+    )
 
 
 class _AdapterGuardedState(State):

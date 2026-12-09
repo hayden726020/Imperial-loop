@@ -29,8 +29,8 @@ KS_TRIGGERS = (
 
 def test_mig_ks01_tables_and_triggers(client, db_url):
     health = client.get("/health").json()
-    assert health["migrations"] == 19
-    assert health["schema_version"] == "019_phase3_event_communication"
+    assert health["migrations"] == 20
+    assert health["schema_version"] == "020_phase4_memory_context"
     tables = s4.table_names(db_url)
     for name in KS_TABLES:
         assert name in tables
@@ -69,5 +69,5 @@ def test_mig_ks03_assertions_track_013():
         assert "011_release_rollback_ledger" in text, path
         assert "012_org_governance_ledger" in text, path
         assert "013_knowledge_skill_ledger" in text, path
-        assert "019_phase3_event_communication" in text, path
-        assert "== 19" in text, path
+        assert "020_phase4_memory_context" in text, path
+        assert "== 20" in text, path

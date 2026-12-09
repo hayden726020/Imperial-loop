@@ -852,6 +852,7 @@ def test_cross_project_roles_idempotency_and_dynamic_migration(client):
         "017_phase1_lifecycle_and_adr08",
         "018_phase2_runtime_router_gui",
         "019_phase3_event_communication",
+        "020_phase4_memory_context",
     ]
-    assert health["migrations"] == 19
-    assert health["schema_version"] == "019_phase3_event_communication"
+    assert health["migrations"] == 20
+    assert health["schema_version"] == "020_phase4_memory_context"
