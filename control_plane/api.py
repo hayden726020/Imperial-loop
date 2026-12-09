@@ -2247,6 +2247,17 @@ def list_event_references(
         object_id=object_id, relation=relation)
 
 
+@router.post("/events/{event_id}/route")
+def route_event(
+    event_id: str,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    events=Depends(get_event_runtime),
+):
+    return events.route_event(
+        actor, event_id, idempotency_key=idempotency_key or "")
+
+
 class _AdapterGuardedState(State):
     """启动后禁止重绑/删除 ``adapters`` 的应用状态容器（§6.2 409）。"""
 

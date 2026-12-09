@@ -1,9 +1,8 @@
 """Phase 3 P3-S1 event/thread/subscription/reference service (CORE-017).
 
-Implements only P3-S1 (§5.5): thread create/read, event↔thread link,
-worker subscription create/revoke and Reference Graph create/list. Route,
-delivery, async-tool and pass-through belong to P3-S2..S4 and are not
-implemented here.
+Implements the P3-S1 (§5.5) thread/subscription/reference primitives and the
+P3-S2 (§3.3/§3.4) deterministic pass-through / fallback route. Delivery and
+async-tool wake-up belong to P3-S3/P3-S4 and are not implemented here.
 
 Authorization follows the frozen §5.3 rule: role precheck first (403 with
 zero reads), then single-object resolution; a missing object or a project the
@@ -412,37 +411,37 @@ class EventRuntimeService:
                 raise DomainError("not_found", "thread not found", 404)
             self._authorize_write(session, actor, "event.thread.link",
                                   event.project_id)
-            if thread.project_id != event.project_id:
-                self._reject(
-                    actor, "event.thread.link", event.project_id, "thread",
-                    thread_id, "thread_event_scope_violation",
-                    "event and thread cross project", 422)
-            if thread.visibility_scope != event.visibility_scope:
-                self._reject(
-                    actor, "event.thread.link", event.project_id, "thread",
-                    thread_id, "thread_event_scope_violation",
-                    "event and thread visibility mismatch", 422)
             scope = f"event.thread.link:{event.project_id}"
             payload = {"event_id": event_id, "thread_id": thread_id}
             return self._idempotent(
                 session, scope, idempotency_key, payload,
                 lambda: self._link_thread_row(
-                    session, event_id, thread_id, event.project_id,
-                    event.visibility_scope),
+                    session, actor, event, thread),
             )
 
-    def _link_thread_row(self, session: Session, event_id: str, thread_id: str,
-                         project_id: str, visibility_scope: str) -> dict:
-        existing = session.get(EventThreadEvent, (event_id, thread_id))
+    def _link_thread_row(self, session: Session, actor: ActorContext,
+                         event: RouterInbox, thread: EventThread) -> dict:
+        if thread.project_id != event.project_id:
+            self._reject(
+                actor, "event.thread.link", event.project_id, "thread",
+                thread.thread_id, "thread_event_scope_violation",
+                "event and thread cross project", 422)
+        if thread.visibility_scope != event.visibility_scope:
+            self._reject(
+                actor, "event.thread.link", event.project_id, "thread",
+                thread.thread_id, "thread_event_scope_violation",
+                "event and thread visibility mismatch", 422)
+        existing = session.get(EventThreadEvent,
+                               (event.event_id, thread.thread_id))
         if existing is not None:
-            return {"event_id": event_id, "thread_id": thread_id,
+            return {"event_id": event.event_id, "thread_id": thread.thread_id,
                     "linked": False, "deduped": False}
         session.add(EventThreadEvent(
-            event_id=event_id, thread_id=thread_id,
-            project_id=project_id,
-            visibility_scope=visibility_scope, linked_at=now()))
+            event_id=event.event_id, thread_id=thread.thread_id,
+            project_id=event.project_id,
+            visibility_scope=event.visibility_scope, linked_at=now()))
         session.flush()
-        return {"event_id": event_id, "thread_id": thread_id,
+        return {"event_id": event.event_id, "thread_id": thread.thread_id,
                 "linked": True, "deduped": False}
 
     def subscribe_thread(self, actor: ActorContext, thread_id: str, *,
@@ -583,6 +582,170 @@ class EventRuntimeService:
             session.flush()
         return {"subscription": _subscription(row), "deduped": False}
 
+    # ------------------------------------------------------------------
+    # P3-S2 deterministic pass-through / fallback routing (§3.3, §3.4)
+    # ------------------------------------------------------------------
+    def route_event(self, actor: ActorContext, event_id: str, *,
+                    idempotency_key: str) -> dict:
+        self._precheck(actor, "event.route")
+        self._require_idempotency(idempotency_key)
+        with self.database.session() as session, session.begin():
+            event = session.get(RouterInbox, event_id)
+            if event is None or not self._can_visit(
+                    session, actor, event.project_id):
+                raise DomainError("not_found", "event not found", 404)
+            self._authorize_write(session, actor, "event.route",
+                                  event.project_id)
+            scope = f"event.route:{event.project_id}"
+            payload = {"event_id": event_id}
+            return self._idempotent(
+                session, scope, idempotency_key, payload,
+                lambda: self._route_event_row(
+                    session, actor, event, idempotency_key),
+            )
+
+    def _subscription_deliverable(self, session: Session, actor: ActorContext,
+                                  event: RouterInbox,
+                                  subscription: EventSubscription) -> bool:
+        if subscription.project_id != event.project_id:
+            if not self._can_visit(session, actor, subscription.project_id):
+                raise DomainError("not_found", "event not found", 404)
+            self._reject(
+                actor, "event.route", event.project_id, "event_subscription",
+                subscription.subscription_id, "event_pass_through_scope_violation",
+                "subscription project does not match event", 422)
+        if subscription.visibility_scope != event.visibility_scope:
+            self._reject(
+                actor, "event.route", event.project_id, "event_subscription",
+                subscription.subscription_id, "event_pass_through_scope_violation",
+                "subscription scope does not match event", 422)
+        existing = session.execute(
+            select(EventDelivery).where(
+                EventDelivery.subscription_id == subscription.subscription_id,
+                EventDelivery.event_id == event.event_id,
+            )
+        ).scalar_one_or_none()
+        if existing is not None and existing.status in (
+                "acked", "declined", "dead_letter"):
+            return False
+        subscriber = session.get(AgentIdentity, subscription.subscriber_actor_id)
+        if subscriber is None or subscriber.status != "active":
+            return False
+        if (event.visibility_scope == "restricted_test"
+                and subscriber.actor_type == WORKER):
+            return False
+        if not self._can_visit(
+                session,
+                ActorContext(actor_id=subscription.subscriber_actor_id,
+                             actor_type=subscriber.actor_type,
+                             name=subscriber.name),
+                event.project_id):
+            return False
+        if subscription.mandate_id is not None:
+            mandate = session.get(TaskMandate, subscription.mandate_id)
+            if (mandate is None
+                    or mandate.project_id != event.project_id
+                    or mandate.status != "active"
+                    or _mandate_expired(mandate.expires_at)):
+                return False
+        return True
+
+    def _materialize_delivery(self, session: Session, event: RouterInbox,
+                              subscription: EventSubscription,
+                              idempotency_key: str) -> EventDelivery:
+        existing = session.execute(
+            select(EventDelivery).where(
+                EventDelivery.subscription_id == subscription.subscription_id,
+                EventDelivery.event_id == event.event_id,
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            return existing
+        row = EventDelivery(
+            delivery_id="DLV-" + hashlib.sha256(
+                f"{event.event_id}|{subscription.subscription_id}".encode()
+            ).hexdigest()[:24],
+            event_id=event.event_id,
+            subscription_id=subscription.subscription_id,
+            project_id=event.project_id,
+            status="pending", attempt_count=0,
+            idempotency_key=f"{idempotency_key}:{subscription.subscription_id}",
+            fencing_token=0, created_at=now(), updated_at=now(), version=1)
+        session.add(row)
+        session.flush()
+        return row
+
+    def _audit_route(self, session: Session, actor: ActorContext,
+                     event: RouterInbox, outcome: str, deliveries: list,
+                     subscription_ids: list[str]) -> None:
+        session.add(AuditEvent(
+            audit_id=new_id("AUD"),
+            actor_type=actor.actor_type,
+            actor_id=actor.actor_id,
+            action=("event.route.pass_through" if outcome == "pass_through"
+                    else "event.route.fallback"),
+            object_type="event",
+            object_id=event.event_id,
+            project_id=event.project_id,
+            payload={
+                "event_id": event.event_id,
+                "scope_key": event.scope_key,
+                "seq_id": event.seq_id,
+                "route_outcome": outcome,
+                "delivery_ids": [item["delivery_id"] for item in deliveries],
+                "subscription_ids": subscription_ids,
+            },
+            created_at=now(),
+        ))
+        session.flush()
+
+    def _route_event_row(self, session: Session, actor: ActorContext,
+                         event: RouterInbox, idempotency_key: str) -> dict:
+        linked = session.execute(
+            select(EventThreadEvent).where(
+                EventThreadEvent.event_id == event.event_id,
+                EventThreadEvent.project_id == event.project_id,
+            )
+        ).scalars().all()
+        eligible: list[EventSubscription] = []
+        seen: set[str] = set()
+        for row in linked:
+            subscriptions = session.execute(
+                select(EventSubscription).where(
+                    EventSubscription.thread_id == row.thread_id,
+                    EventSubscription.status == "active",
+                )
+            ).scalars().all()
+            for subscription in subscriptions:
+                if subscription.subscription_id in seen:
+                    continue
+                if self._subscription_deliverable(
+                        session, actor, event, subscription):
+                    seen.add(subscription.subscription_id)
+                    eligible.append(subscription)
+        if not eligible:
+            self._audit_route(
+                session, actor, event, "fallback_to_router", [], [])
+            return {"event_id": event.event_id,
+                    "route_outcome": "fallback_to_router",
+                    "deliveries": [], "deduped": False}
+        deliveries: list[dict] = []
+        for subscription in eligible:
+            delivery = self._materialize_delivery(
+                session, event, subscription, idempotency_key)
+            deliveries.append({
+                "delivery_id": delivery.delivery_id,
+                "subscription_id": delivery.subscription_id,
+                "subscriber_actor_id": subscription.subscriber_actor_id,
+                "status": delivery.status,
+            })
+        self._audit_route(
+            session, actor, event, "pass_through", deliveries,
+            [subscription.subscription_id for subscription in eligible])
+        return {"event_id": event.event_id,
+                "route_outcome": "pass_through",
+                "deliveries": deliveries, "deduped": False}
+
     def _causal_path(self, session: Session, project_id: str,
                      start: tuple[str, str], target: tuple[str, str]) -> bool:
         rows = session.execute(
@@ -638,20 +801,6 @@ class EventRuntimeService:
                 if other_project is not None and other_project != project_id:
                     if not self._can_visit(session, actor, other_project):
                         raise DomainError("not_found", "object not found", 404)
-                    self._reject(
-                        actor, "event.reference.create", project_id, "reference",
-                        target_object_id, "event_reference_scope_violation",
-                        "reference edge crosses project", 422)
-            source_node = (source_object_type, source_object_id)
-            target_node = (target_object_type, target_object_id)
-            if relation == "causal" and (
-                source_node == target_node
-                or self._causal_path(session, project_id, target_node, source_node)
-            ):
-                self._reject(
-                    actor, "event.reference.create", project_id, "reference",
-                    target_object_id, "event_reference_cycle",
-                    "causal reference cycle is forbidden", 422)
             scope = f"event.reference.create:{project_id}"
             payload = {
                 "source_object_type": source_object_type,
@@ -663,14 +812,33 @@ class EventRuntimeService:
             return self._idempotent(
                 session, scope, idempotency_key, payload,
                 lambda: self._create_reference_row(
-                    session, project_id, source_object_type, source_object_id,
-                    target_object_type, target_object_id, relation),
+                    session, actor, project_id, source_object_type,
+                    source_object_id, target_object_type, target_object_id,
+                    relation, source_project, target_project),
             )
 
-    def _create_reference_row(self, session: Session, project_id: str,
-                              source_object_type: str, source_object_id: str,
-                              target_object_type: str, target_object_id: str,
-                              relation: str) -> dict:
+    def _create_reference_row(self, session: Session, actor: ActorContext,
+                              project_id: str, source_object_type: str,
+                              source_object_id: str, target_object_type: str,
+                              target_object_id: str, relation: str,
+                              source_project: str | None,
+                              target_project: str | None) -> dict:
+        for other_project in (source_project, target_project):
+            if other_project is not None and other_project != project_id:
+                self._reject(
+                    actor, "event.reference.create", project_id, "reference",
+                    target_object_id, "event_reference_scope_violation",
+                    "reference edge crosses project", 422)
+        source_node = (source_object_type, source_object_id)
+        target_node = (target_object_type, target_object_id)
+        if relation == "causal" and (
+            source_node == target_node
+            or self._causal_path(session, project_id, target_node, source_node)
+        ):
+            self._reject(
+                actor, "event.reference.create", project_id, "reference",
+                target_object_id, "event_reference_cycle",
+                "causal reference cycle is forbidden", 422)
         existing = session.execute(
             select(EventReference).where(
                 EventReference.project_id == project_id,

@@ -189,6 +189,7 @@ ACTION_ROLES = {
     "event.subscription.manage": {SUPREME, DEVELOPER, AGENT, WORKER},
     "event.reference.create": {SUPREME, DEVELOPER, AGENT},
     "event.reference.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "event.route": {SUPREME, DEVELOPER, AGENT},
     "channel.create": {SUPREME, DEVELOPER},
     "channel.update": {SUPREME, DEVELOPER},
     "channel.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},

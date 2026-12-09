@@ -371,6 +371,7 @@ def _audit_intent(
     action: str = "intent.classified",
     read_object_types: list[str] | None = None,
     include_hash: bool = False,
+    extra_payload: dict | None = None,
 ) -> None:
     query_reasons = {"invalid_object_id", "multiple_object_ids", "unsupported_object_id"}
     if decision.kind == "clarification":
@@ -398,6 +399,8 @@ def _audit_intent(
             payload["read_object_types"] = read_object_types
         if include_hash:
             payload["intent_text_sha256"] = hashlib.sha256(normalized.encode()).hexdigest()
+        if extra_payload:
+            payload.update(extra_payload)
         service._audit(
             session,
             actor_type=actor.actor_type,
@@ -591,9 +594,13 @@ def _query_result(service: LedgerService, actor: ActorContext, project_id: str, 
     }
 
 
-def submit_intent(service: LedgerService, actor: ActorContext, project_id: str, intent_text: str, idempotency_key: str | None) -> tuple[int, dict]:
-    normalized = normalize_intent_text(intent_text)
-    decision = classify_intent(intent_text)
+def submit_decision(service: LedgerService, actor: ActorContext, project_id: str, decision: IntentDecision, idempotency_key: str | None, normalized: str) -> tuple[int, dict]:
+    """Route an already-classified decision through the unified gates.
+
+    Both the deterministic fast path and an injected slow-path candidate call
+    this exact entry, so authorization, idempotency, anti-misdispatch and state
+    validation cannot diverge between them.
+    """
     if decision.kind == "command":
         return 200, _command_result(service, actor, project_id, decision, idempotency_key, normalized)
     denied = _authorize_project(service, actor, project_id)
@@ -629,3 +636,9 @@ def submit_intent(service: LedgerService, actor: ActorContext, project_id: str, 
         "classification": decision.kind, "status": "not_task", "task": None, "revision": None,
         "dispatch": False, "read_objects": [], "items": [], "code": "not_task",
     }
+
+
+def submit_intent(service: LedgerService, actor: ActorContext, project_id: str, intent_text: str, idempotency_key: str | None) -> tuple[int, dict]:
+    normalized = normalize_intent_text(intent_text)
+    decision = classify_intent(intent_text)
+    return submit_decision(service, actor, project_id, decision, idempotency_key, normalized)
