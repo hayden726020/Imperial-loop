@@ -1,8 +1,11 @@
-"""Phase 3 P3-S1 event/thread/subscription/reference service (CORE-017).
+"""Phase 3 event/thread/subscription/reference service (CORE-017).
 
-Implements the P3-S1 (§5.5) thread/subscription/reference primitives and the
-P3-S2 (§3.3/§3.4) deterministic pass-through / fallback route. Delivery and
-async-tool wake-up belong to P3-S3/P3-S4 and are not implemented here.
+P3-S1 (§5.5) implements the thread/subscription/reference primitives, P3-S2
+(§3.3/§3.4) the deterministic pass-through / fallback route, and P3-S3
+(§1.2.4/§4.1-§4.5) persistent delivery, idempotent consumption, retry /
+dead-letter, decline / blocked, bounded backpressure and wake-up recovery.
+P3-S4 (§4.6) async tool calls (``async_tool_calls`` / ``event.async.*``) are
+not implemented here.
 
 Authorization follows the frozen §5.3 rule: role precheck first (403 with
 zero reads), then single-object resolution; a missing object or a project the
@@ -17,10 +20,12 @@ import hashlib
 import json
 import re
 from collections import deque
-from datetime import datetime, timezone
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import and_, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, create_engine, event, func, or_, select, update
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session, sessionmaker
 
 from .db import Database
 from .models import (
@@ -60,6 +65,8 @@ VISIBILITY_SCOPES = (
 )
 THREAD_KINDS = ("environment", "channel", "conversation")
 SUBSCRIPTION_STATUSES = ("active", "paused", "revoked")
+ACTIVE_DELIVERY_STATUSES = ("pending", "waiting", "delivered", "failed", "blocked")
+TERMINAL_DELIVERY_STATUSES = ("acked", "declined", "dead_letter")
 OBJECT_TYPES = (
     "event", "thread", "task", "revision", "agent_instance", "agent_session",
     "async_tool", "delivery", "evidence", "audit", "git_delivery",
@@ -136,9 +143,93 @@ def _mandate_expired(expires_at: str | None) -> bool:
     return parsed <= datetime.now(timezone.utc)
 
 
+class _LeaseConflict(Exception):
+    """Internal signal: a row-level optimistic CAS lost the claim race."""
+
+    def __init__(self, delivery_id: str) -> None:
+        super().__init__(delivery_id)
+        self.delivery_id = delivery_id
+
+
+class _RouteBackpressure(Exception):
+    """Internal signal: a batch of new deliveries would exceed a queue
+    watermark. Raised before any business write so ``route_event`` can leave
+    the transaction (releasing the SQLite write lock) and audit the rejection
+    through an independent session without deadlocking a file database."""
+
+    def __init__(self, project_id: str, event_id: str, message: str) -> None:
+        super().__init__(message)
+        self.project_id = project_id
+        self.event_id = event_id
+        self.message = message
+
+
 class EventRuntimeService:
-    def __init__(self, database: Database):
+    def __init__(self, database: Database, *,
+                 subscription_queue_limit: int = 100,
+                 scope_queue_limit: int = 500,
+                 max_delivery_attempts: int = 3,
+                 retry_base_seconds: int = 5,
+                 retry_max_seconds: int = 300):
         self.database = database
+        self.subscription_queue_limit = subscription_queue_limit
+        self.scope_queue_limit = scope_queue_limit
+        self.max_delivery_attempts = max_delivery_attempts
+        self.retry_base_seconds = retry_base_seconds
+        self.retry_max_seconds = retry_max_seconds
+
+    @contextmanager
+    def _immediate_write_session(self):
+        """Yield a session in a single ``BEGIN IMMEDIATE`` write transaction.
+
+        File-backed SQLite acquires the write lock before any read so
+        concurrent claims serialise across connections/processes. In-memory
+        databases fall back to the normal session. All ``_deny``/``_reject``
+        calls MUST happen after leaving this context: auditing through a
+        second session while holding the SQLite write lock would deadlock.
+        """
+        url = self.database.url
+        if (not url.startswith("sqlite")
+                or ":memory:" in url
+                or url in ("sqlite:", "sqlite://")):
+            with self.database.session() as session, session.begin():
+                yield session
+            return
+        engine = create_engine(url, connect_args={"check_same_thread": False})
+
+        @event.listens_for(engine, "connect")
+        def _connect(dbapi_connection, _record):
+            dbapi_connection.isolation_level = None
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA busy_timeout=15000")
+            cursor.close()
+
+        @event.listens_for(engine, "begin")
+        def _begin(connection):
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+        factory = sessionmaker(bind=engine, expire_on_commit=False)
+        session = factory()
+        try:
+            with session.begin():
+                yield session
+        finally:
+            session.close()
+            engine.dispose()
+
+    def _cas_update_delivery(self, session: Session, delivery_id: str,
+                             expected_version: int, values: dict) -> int:
+        """Row-level optimistic CAS: returns the number of rows updated."""
+        result = session.execute(
+            update(EventDelivery).where(
+                EventDelivery.delivery_id == delivery_id,
+                EventDelivery.version == expected_version,
+            ).values(**values)
+        )
+        return result.rowcount
 
     # ------------------------------------------------------------------
     # authorization primitives (§5.3)
@@ -589,20 +680,27 @@ class EventRuntimeService:
                     idempotency_key: str) -> dict:
         self._precheck(actor, "event.route")
         self._require_idempotency(idempotency_key)
-        with self.database.session() as session, session.begin():
-            event = session.get(RouterInbox, event_id)
-            if event is None or not self._can_visit(
-                    session, actor, event.project_id):
-                raise DomainError("not_found", "event not found", 404)
-            self._authorize_write(session, actor, "event.route",
-                                  event.project_id)
-            scope = f"event.route:{event.project_id}"
-            payload = {"event_id": event_id}
-            return self._idempotent(
-                session, scope, idempotency_key, payload,
-                lambda: self._route_event_row(
-                    session, actor, event, idempotency_key),
-            )
+        try:
+            with self.database.session() as session, session.begin():
+                event = session.get(RouterInbox, event_id)
+                if event is None or not self._can_visit(
+                        session, actor, event.project_id):
+                    raise DomainError("not_found", "event not found", 404)
+                self._authorize_write(session, actor, "event.route",
+                                      event.project_id)
+                scope = f"event.route:{event.project_id}"
+                payload = {"event_id": event_id}
+                return self._idempotent(
+                    session, scope, idempotency_key, payload,
+                    lambda: self._route_event_row(
+                        session, actor, event, idempotency_key),
+                )
+        except _RouteBackpressure as exc:
+            # The transaction has already rolled back and released the write
+            # lock; auditing here opens a fresh connection safely (§5.3).
+            self._reject(
+                actor, "event.route", exc.project_id, "event", exc.event_id,
+                "event_backpressure_exceeded", exc.message, 429)
 
     def _subscription_deliverable(self, session: Session, actor: ActorContext,
                                   event: RouterInbox,
@@ -650,17 +748,45 @@ class EventRuntimeService:
                 return False
         return True
 
-    def _materialize_delivery(self, session: Session, event: RouterInbox,
-                              subscription: EventSubscription,
-                              idempotency_key: str) -> EventDelivery:
-        existing = session.execute(
-            select(EventDelivery).where(
-                EventDelivery.subscription_id == subscription.subscription_id,
-                EventDelivery.event_id == event.event_id,
+    def _precheck_route_backpressure(self, session: Session,
+                                     event: RouterInbox,
+                                     to_create: list[EventSubscription]) -> None:
+        """Read-only batch watermark precheck run before ANY ``add``/``flush``.
+
+        All deliveries this route would create share the event's scope_key, so
+        the scope-level check counts the whole batch. If any watermark is
+        exceeded it raises ``_RouteBackpressure``; the caller leaves the
+        transaction (zero writes, zero held lock) before auditing the 429."""
+        if not to_create:
+            return
+        scope_active = session.execute(
+            select(func.count()).select_from(EventDelivery).join(
+                RouterInbox, RouterInbox.event_id == EventDelivery.event_id
+            ).where(
+                EventDelivery.project_id == event.project_id,
+                RouterInbox.scope_key == event.scope_key,
+                EventDelivery.status.in_(ACTIVE_DELIVERY_STATUSES),
             )
-        ).scalar_one_or_none()
-        if existing is not None:
-            return existing
+        ).scalar_one()
+        if scope_active + len(to_create) > self.scope_queue_limit:
+            raise _RouteBackpressure(
+                event.project_id, event.event_id,
+                "scope delivery queue is full")
+        for subscription in to_create:
+            subscription_active = session.execute(
+                select(func.count()).select_from(EventDelivery).where(
+                    EventDelivery.subscription_id == subscription.subscription_id,
+                    EventDelivery.status.in_(ACTIVE_DELIVERY_STATUSES),
+                )
+            ).scalar_one()
+            if subscription_active + 1 > self.subscription_queue_limit:
+                raise _RouteBackpressure(
+                    event.project_id, event.event_id,
+                    "subscription delivery queue is full")
+
+    def _create_delivery(self, session: Session, event: RouterInbox,
+                         subscription: EventSubscription,
+                         idempotency_key: str) -> EventDelivery:
         row = EventDelivery(
             delivery_id="DLV-" + hashlib.sha256(
                 f"{event.event_id}|{subscription.subscription_id}".encode()
@@ -730,9 +856,28 @@ class EventRuntimeService:
                     "route_outcome": "fallback_to_router",
                     "deliveries": [], "deduped": False}
         deliveries: list[dict] = []
+        # Resolve existing deliveries and the set that still needs a new row
+        # BEFORE writing anything, so the batch watermark precheck can abort
+        # with zero writes and zero held SQLite write lock.
+        existing: dict[str, EventDelivery] = {}
+        to_create: list[EventSubscription] = []
         for subscription in eligible:
-            delivery = self._materialize_delivery(
-                session, event, subscription, idempotency_key)
+            found = session.execute(
+                select(EventDelivery).where(
+                    EventDelivery.subscription_id == subscription.subscription_id,
+                    EventDelivery.event_id == event.event_id,
+                )
+            ).scalar_one_or_none()
+            if found is not None:
+                existing[subscription.subscription_id] = found
+            else:
+                to_create.append(subscription)
+        self._precheck_route_backpressure(session, event, to_create)
+        for subscription in eligible:
+            delivery = existing.get(subscription.subscription_id)
+            if delivery is None:
+                delivery = self._create_delivery(
+                    session, event, subscription, idempotency_key)
             deliveries.append({
                 "delivery_id": delivery.delivery_id,
                 "subscription_id": delivery.subscription_id,
@@ -745,6 +890,632 @@ class EventRuntimeService:
         return {"event_id": event.event_id,
                 "route_outcome": "pass_through",
                 "deliveries": deliveries, "deduped": False}
+
+    # ------------------------------------------------------------------
+    # P3-S3 persistent delivery / idempotent consumption / retry / wake-up
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _delivery_view(row: EventDelivery) -> dict:
+        return {
+            "delivery_id": row.delivery_id,
+            "event_id": row.event_id,
+            "subscription_id": row.subscription_id,
+            "project_id": row.project_id,
+            "status": row.status,
+            "attempt_count": row.attempt_count,
+            "fencing_token": row.fencing_token,
+            "version": row.version,
+            "claim_owner": row.claim_owner,
+            "last_error_code": row.last_error_code,
+            "next_retry_at": row.next_retry_at,
+            "lease_expires_at": row.lease_expires_at,
+        }
+
+    def _audit_delivery(self, session: Session, actor: ActorContext,
+                        action: str, row: EventDelivery,
+                        event: RouterInbox | None,
+                        extra: dict | None = None) -> None:
+        session.add(AuditEvent(
+            audit_id=new_id("AUD"),
+            actor_type=actor.actor_type,
+            actor_id=actor.actor_id,
+            action=action,
+            object_type="event_delivery",
+            object_id=row.delivery_id,
+            project_id=row.project_id,
+            payload={
+                "delivery_id": row.delivery_id,
+                "event_id": row.event_id,
+                "subscription_id": row.subscription_id,
+                "scope_key": event.scope_key if event is not None else None,
+                "seq_id": event.seq_id if event is not None else None,
+                "fencing_token": row.fencing_token,
+                "attempt_count": row.attempt_count,
+                "status": row.status,
+                **(extra or {}),
+            },
+            created_at=now(),
+        ))
+
+    def _resolve_delivery(self, session: Session, actor: ActorContext,
+                          delivery_id: str) -> EventDelivery:
+        row = session.get(EventDelivery, delivery_id)
+        if row is None:
+            raise DomainError("not_found", "delivery not found", 404)
+        if not self._can_visit(session, actor, row.project_id):
+            raise DomainError("not_found", "delivery not found", 404)
+        event = session.get(RouterInbox, row.event_id)
+        if (event is not None and event.visibility_scope == "restricted_test"
+                and actor.actor_type == WORKER):
+            raise DomainError("not_found", "delivery not found", 404)
+        return row
+
+    def _subscriber_eligible(self, session: Session,
+                             subscription: EventSubscription) -> bool:
+        subscriber = session.get(AgentIdentity, subscription.subscriber_actor_id)
+        if subscriber is None or subscriber.status != "active":
+            return False
+        if (subscription.visibility_scope == "restricted_test"
+                and subscriber.actor_type == WORKER):
+            return False
+        if not self._can_visit(
+                session,
+                ActorContext(actor_id=subscription.subscriber_actor_id,
+                             actor_type=subscriber.actor_type,
+                             name=subscriber.name),
+                subscription.project_id):
+            return False
+        if subscription.mandate_id is not None:
+            mandate = session.get(TaskMandate, subscription.mandate_id)
+            if (mandate is None
+                    or mandate.project_id != subscription.project_id
+                    or mandate.status != "active"
+                    or _mandate_expired(mandate.expires_at)):
+                return False
+        return True
+
+    @staticmethod
+    def _claimable(row: EventDelivery, now_ts: str) -> bool:
+        if row.status == "pending":
+            return row.next_retry_at is None or row.next_retry_at <= now_ts
+        if row.status == "delivered":
+            return (row.lease_expires_at is not None
+                    and row.lease_expires_at <= now_ts)
+        if row.status == "failed":
+            return (row.next_retry_at is not None
+                    and row.next_retry_at <= now_ts)
+        return False
+
+    def _blocked_row(self, session: Session, actor: ActorContext,
+                     row: EventDelivery, code: str) -> None:
+        event = session.get(RouterInbox, row.event_id)
+        row.status = "blocked"
+        row.last_error_code = code
+        row.next_retry_at = None
+        row.lease_expires_at = None
+        row.updated_at = now()
+        row.version += 1
+        session.flush()
+        self._audit_delivery(
+            session, actor, "event.delivery.blocked", row, event,
+            {"reason": code, "route_outcome": "fallback_to_router"})
+
+    def claim_event_deliveries(self, actor: ActorContext, *,
+                               subscription_id: str, max_batch: int = 10,
+                               lease_seconds: int = 60) -> dict:
+        self._precheck(actor, "event.delivery.claim")
+        if (not isinstance(max_batch, int) or isinstance(max_batch, bool)
+                or max_batch < 1 or max_batch > 100):
+            raise DomainError("validation_error", "max_batch is invalid", 422)
+        if (not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool)
+                or lease_seconds < 1):
+            raise DomainError("validation_error", "lease_seconds is invalid", 422)
+        # Resolve and authorize in a plain read session so every 403/404 leaves
+        # before the BEGIN IMMEDIATE write lock is taken (§5.3 order).
+        with self.database.session() as session:
+            subscription = session.get(EventSubscription, subscription_id)
+            if subscription is None:
+                raise DomainError("event_subscription_not_found",
+                                  "subscription not found", 404)
+            project_id = subscription.project_id
+            if not self._can_visit(session, actor, project_id):
+                raise DomainError("event_subscription_not_found",
+                                  "subscription not found", 404)
+            if (subscription.visibility_scope == "restricted_test"
+                    and actor.actor_type == WORKER):
+                raise DomainError("event_subscription_not_found",
+                                  "subscription not found", 404)
+            self._authorize_write(session, actor, "event.delivery.claim",
+                                  project_id)
+            if (actor.actor_type == WORKER
+                    and subscription.subscriber_actor_id != actor.actor_id):
+                self._deny(actor, "event.delivery.claim", project_id,
+                           "worker may only claim own subscription")
+            if subscription.status in ("revoked", "paused"):
+                return {"subscription_id": subscription_id,
+                        "deliveries": [], "deduped": False}
+        try:
+            with self._immediate_write_session() as session:
+                subscription = session.get(EventSubscription, subscription_id)
+                if subscription is None:
+                    raise DomainError("event_subscription_not_found",
+                                      "subscription not found", 404)
+                if subscription.status in ("revoked", "paused"):
+                    return {"subscription_id": subscription_id,
+                            "deliveries": [], "deduped": False}
+                now_ts = now()
+                rows = session.execute(
+                    select(EventDelivery, RouterInbox.scope_key,
+                           RouterInbox.seq_id).join(
+                        RouterInbox, RouterInbox.event_id == EventDelivery.event_id
+                    ).where(
+                        EventDelivery.subscription_id == subscription_id,
+                    ).order_by(
+                        RouterInbox.scope_key.asc(), RouterInbox.seq_id.asc(),
+                        EventDelivery.created_at.asc())
+                ).all()
+                claimable: list[tuple[EventDelivery, str, int]] = []
+                blocked_scopes: set[str] = set()
+                for row, scope_key, seq_id in rows:
+                    if scope_key in blocked_scopes:
+                        continue
+                    # A terminal delivery never blocks later seqs in the scope.
+                    if row.status in TERMINAL_DELIVERY_STATUSES:
+                        continue
+                    # Any other non-terminal row that is not yet claimable
+                    # (unexpired delivered lease, future retry ``failed``,
+                    # ``waiting``/``blocked``) occupies the head-of-line and
+                    # blocks every later seq in this scope_key (§5.3), so an
+                    # in-flight earlier seq stays ackable and is never
+                    # stranded behind a claimed-then-acked newer seq.
+                    if not self._claimable(row, now_ts):
+                        blocked_scopes.add(scope_key)
+                        continue
+                    claimable.append((row, scope_key, seq_id))
+                    if len(claimable) >= max_batch:
+                        break
+                if claimable and not self._subscriber_eligible(
+                        session, subscription):
+                    for row, _scope_key, _seq_id in claimable:
+                        self._blocked_row(session, actor, row,
+                                          "event_subscription_forbidden")
+                    return {"subscription_id": subscription_id,
+                            "deliveries": [], "deduped": False}
+                deliveries: list[dict] = []
+                lease = (datetime.now(timezone.utc)
+                         + timedelta(seconds=lease_seconds)).isoformat()
+                for row, scope_key, seq_id in claimable:
+                    values = {
+                        "status": "delivered",
+                        "claim_owner": actor.actor_id,
+                        "claim_at": now_ts,
+                        "lease_expires_at": lease,
+                        "attempt_count": row.attempt_count + 1,
+                        "fencing_token": row.fencing_token + 1,
+                        "next_retry_at": None,
+                        "updated_at": now_ts,
+                        "version": row.version + 1,
+                    }
+                    if self._cas_update_delivery(
+                            session, row.delivery_id, row.version,
+                            values) != 1:
+                        raise _LeaseConflict(row.delivery_id)
+                    session.expire(row)
+                    event = session.get(RouterInbox, row.event_id)
+                    self._audit_delivery(
+                        session, actor, "event.delivery.claimed", row, event)
+                    view = self._delivery_view(row)
+                    view["scope_key"] = scope_key
+                    view["seq_id"] = seq_id
+                    deliveries.append(view)
+                return {"subscription_id": subscription_id,
+                        "deliveries": deliveries, "deduped": False}
+        except _LeaseConflict as exc:
+            self._reject(
+                actor, "event.delivery.claim", project_id, "delivery",
+                exc.delivery_id, "event_delivery_lease_conflict",
+                "the delivery lease was taken by a concurrent claim", 409,
+                {"delivery_id": exc.delivery_id})
+        except OperationalError as exc:
+            message = str(exc).lower()
+            if "locked" not in message and "busy" not in message:
+                raise
+            self._reject(
+                actor, "event.delivery.claim", project_id, "delivery",
+                subscription_id, "event_delivery_lease_conflict",
+                "the delivery lease was taken by a concurrent claim", 409,
+                {"subscription_id": subscription_id})
+
+    def ack_event_delivery(self, actor: ActorContext, delivery_id: str, *,
+                           fencing_token: int, idempotency_key: str,
+                           expected_version: int | None = None) -> dict:
+        self._precheck(actor, "event.delivery.ack")
+        self._require_idempotency(idempotency_key)
+        if (not isinstance(fencing_token, int)
+                or isinstance(fencing_token, bool) or fencing_token < 1):
+            raise DomainError("validation_error", "fencing_token is invalid", 422)
+        with self.database.session() as session, session.begin():
+            row = self._resolve_delivery(session, actor, delivery_id)
+            self._authorize_write(session, actor, "event.delivery.ack",
+                                  row.project_id)
+            if (actor.actor_type == WORKER
+                    and row.claim_owner != actor.actor_id):
+                self._deny(actor, "event.delivery.ack", row.project_id,
+                           "worker must own the delivery claim")
+            scope = f"event.delivery.ack:{row.project_id}"
+            payload = {"delivery_id": delivery_id,
+                       "fencing_token": fencing_token,
+                       "expected_version": expected_version}
+            return self._idempotent(
+                session, scope, idempotency_key, payload,
+                lambda: self._ack_row(session, actor, row, fencing_token,
+                                      expected_version))
+
+    def _ack_row(self, session: Session, actor: ActorContext,
+                 row: EventDelivery, fencing_token: int,
+                 expected_version: int | None) -> dict:
+        if fencing_token != row.fencing_token:
+            self._reject(
+                actor, "event.delivery.ack", row.project_id, "delivery",
+                row.delivery_id, "event_delivery_stale_fencing",
+                "fencing token is stale", 409,
+                {"provided_fencing_token": fencing_token,
+                 "current_fencing_token": row.fencing_token})
+        if row.status == "acked" and row.fencing_token == fencing_token:
+            return {**self._delivery_view(row), "deduped": True}
+        if expected_version is not None and expected_version != row.version:
+            self._reject(
+                actor, "event.delivery.ack", row.project_id, "delivery",
+                row.delivery_id, "event_delivery_stale_version",
+                "delivery version is stale", 409,
+                {"expected_version": expected_version,
+                 "current_version": row.version})
+        if row.status != "delivered":
+            self._reject(
+                actor, "event.delivery.ack", row.project_id, "delivery",
+                row.delivery_id, "event_delivery_stale_version",
+                "delivery is not in a claimable terminal state", 409,
+                {"status": row.status})
+        event = session.get(RouterInbox, row.event_id)
+        if event is not None:
+            newer = session.execute(
+                select(EventDelivery.delivery_id).join(
+                    RouterInbox, RouterInbox.event_id == EventDelivery.event_id
+                ).where(
+                    EventDelivery.subscription_id == row.subscription_id,
+                    RouterInbox.scope_key == event.scope_key,
+                    RouterInbox.seq_id > event.seq_id,
+                    EventDelivery.status == "acked",
+                )
+            ).first()
+            if newer is not None:
+                self._reject(
+                    actor, "event.delivery.ack", row.project_id, "delivery",
+                    row.delivery_id, "event_delivery_stale_version",
+                    "a newer event was already acknowledged", 409,
+                    {"scope_key": event.scope_key,
+                     "seq_id": event.seq_id})
+        row.status = "acked"
+        row.lease_expires_at = None
+        row.updated_at = now()
+        row.version += 1
+        session.flush()
+        self._audit_delivery(
+            session, actor, "event.delivery.acked", row, event)
+        return {**self._delivery_view(row), "deduped": False}
+
+    def fail_event_delivery(self, actor: ActorContext, delivery_id: str, *,
+                            fencing_token: int, error_code: str,
+                            retryable: bool, expected_version: int | None = None,
+                            blocked: bool = False) -> dict:
+        self._precheck(actor, "event.delivery.fail")
+        if (not isinstance(fencing_token, int)
+                or isinstance(fencing_token, bool) or fencing_token < 1):
+            raise DomainError("validation_error", "fencing_token is invalid", 422)
+        if not isinstance(error_code, str) or not error_code.strip():
+            raise DomainError("validation_error", "error_code is required", 422)
+        if not isinstance(retryable, bool):
+            raise DomainError("validation_error", "retryable must be a bool", 422)
+        if not isinstance(blocked, bool):
+            raise DomainError("validation_error", "blocked must be a bool", 422)
+        with self.database.session() as session, session.begin():
+            row = self._resolve_delivery(session, actor, delivery_id)
+            self._authorize_write(session, actor, "event.delivery.fail",
+                                  row.project_id)
+            if (actor.actor_type == WORKER
+                    and row.claim_owner != actor.actor_id):
+                self._deny(actor, "event.delivery.fail", row.project_id,
+                           "worker must own the delivery claim")
+            return self._fail_row(session, actor, row, fencing_token,
+                                  error_code, retryable, expected_version,
+                                  blocked)
+
+    def _fail_row(self, session: Session, actor: ActorContext,
+                  row: EventDelivery, fencing_token: int, error_code: str,
+                  retryable: bool, expected_version: int | None,
+                  blocked: bool) -> dict:
+        if fencing_token != row.fencing_token:
+            self._reject(
+                actor, "event.delivery.fail", row.project_id, "delivery",
+                row.delivery_id, "event_delivery_stale_fencing",
+                "fencing token is stale", 409,
+                {"provided_fencing_token": fencing_token,
+                 "current_fencing_token": row.fencing_token})
+        if expected_version is not None and expected_version != row.version:
+            self._reject(
+                actor, "event.delivery.fail", row.project_id, "delivery",
+                row.delivery_id, "event_delivery_stale_version",
+                "delivery version is stale", 409,
+                {"expected_version": expected_version,
+                 "current_version": row.version})
+        if row.status != "delivered":
+            self._reject(
+                actor, "event.delivery.fail", row.project_id, "delivery",
+                row.delivery_id, "event_delivery_stale_version",
+                "delivery is not in a claimable state", 409,
+                {"status": row.status})
+        event = session.get(RouterInbox, row.event_id)
+        now_ts = now()
+        if blocked:
+            row.status = "blocked"
+            row.last_error_code = error_code
+            row.next_retry_at = None
+            row.lease_expires_at = None
+            row.updated_at = now_ts
+            row.version += 1
+            session.flush()
+            self._audit_delivery(
+                session, actor, "event.delivery.blocked", row, event,
+                {"reason": error_code,
+                 "route_outcome": "fallback_to_router"})
+            return {**self._delivery_view(row), "deduped": False}
+        if retryable and row.attempt_count < self.max_delivery_attempts:
+            delay = min(
+                self.retry_base_seconds
+                * (2 ** max(row.attempt_count - 1, 0)),
+                self.retry_max_seconds)
+            row.status = "failed"
+            row.last_error_code = error_code
+            row.next_retry_at = (
+                datetime.now(timezone.utc)
+                + timedelta(seconds=delay)).isoformat()
+            row.lease_expires_at = None
+            row.updated_at = now_ts
+            row.version += 1
+            session.flush()
+            self._audit_delivery(
+                session, actor, "event.delivery.failed", row, event,
+                {"reason": error_code, "retryable": True})
+            return {**self._delivery_view(row), "deduped": False}
+        row.status = "dead_letter"
+        row.last_error_code = error_code
+        row.next_retry_at = None
+        row.lease_expires_at = None
+        row.updated_at = now_ts
+        row.version += 1
+        session.flush()
+        self._audit_delivery(
+            session, actor, "event.delivery.dead_letter", row, event,
+            {"reason": error_code, "retryable": retryable})
+        return {**self._delivery_view(row), "deduped": False}
+
+    def dead_letter_blocked_delivery(self, actor: ActorContext,
+                                     delivery_id: str, *, error_code: str,
+                                     expected_version: int | None = None) -> dict:
+        """Explicitly promote a ``blocked`` delivery to terminal
+        ``dead_letter`` (frozen §1.2.4 blocked -> dead_letter transition)."""
+        self._precheck(actor, "event.delivery.fail")
+        if not isinstance(error_code, str) or not error_code.strip():
+            raise DomainError("validation_error", "error_code is required", 422)
+        with self.database.session() as session, session.begin():
+            row = self._resolve_delivery(session, actor, delivery_id)
+            self._authorize_write(session, actor, "event.delivery.fail",
+                                  row.project_id)
+            if (actor.actor_type == WORKER
+                    and row.claim_owner != actor.actor_id):
+                self._deny(actor, "event.delivery.fail", row.project_id,
+                           "worker must own the delivery claim")
+            return self._dead_letter_blocked_row(
+                session, actor, row, error_code, expected_version)
+
+    def _dead_letter_blocked_row(self, session: Session, actor: ActorContext,
+                                 row: EventDelivery, error_code: str,
+                                 expected_version: int | None) -> dict:
+        if expected_version is not None and expected_version != row.version:
+            self._reject(
+                actor, "event.delivery.fail", row.project_id, "delivery",
+                row.delivery_id, "event_delivery_stale_version",
+                "delivery version is stale", 409,
+                {"expected_version": expected_version,
+                 "current_version": row.version})
+        if row.status != "blocked":
+            self._reject(
+                actor, "event.delivery.fail", row.project_id, "delivery",
+                row.delivery_id, "event_delivery_stale_version",
+                "delivery is not blocked", 409,
+                {"status": row.status})
+        event = session.get(RouterInbox, row.event_id)
+        now_ts = now()
+        row.status = "dead_letter"
+        row.last_error_code = error_code
+        row.next_retry_at = None
+        row.lease_expires_at = None
+        row.updated_at = now_ts
+        row.version += 1
+        session.flush()
+        self._audit_delivery(
+            session, actor, "event.delivery.dead_letter", row, event,
+            {"reason": error_code, "from": "blocked"})
+        return {**self._delivery_view(row), "deduped": False}
+
+    def decline_event_delivery(self, actor: ActorContext, delivery_id: str, *,
+                               fencing_token: int, reason: str,
+                               idempotency_key: str,
+                               expected_version: int | None = None) -> dict:
+        self._precheck(actor, "event.delivery.decline")
+        self._require_idempotency(idempotency_key)
+        if not isinstance(reason, str) or not reason.strip():
+            raise DomainError("validation_error", "reason is required", 422)
+        if (not isinstance(fencing_token, int)
+                or isinstance(fencing_token, bool) or fencing_token < 1):
+            raise DomainError("validation_error", "fencing_token is invalid", 422)
+        with self.database.session() as session, session.begin():
+            row = self._resolve_delivery(session, actor, delivery_id)
+            self._authorize_write(session, actor, "event.delivery.decline",
+                                  row.project_id)
+            if row.claim_owner != actor.actor_id:
+                self._deny(actor, "event.delivery.decline", row.project_id,
+                           "caller must be the current claim owner")
+            scope = f"event.delivery.decline:{row.project_id}"
+            payload = {"delivery_id": delivery_id,
+                       "fencing_token": fencing_token,
+                       "reason": reason,
+                       "expected_version": expected_version}
+            return self._idempotent(
+                session, scope, idempotency_key, payload,
+                lambda: self._decline_row(session, actor, row, fencing_token,
+                                          reason, expected_version))
+
+    def _decline_row(self, session: Session, actor: ActorContext,
+                     row: EventDelivery, fencing_token: int, reason: str,
+                     expected_version: int | None) -> dict:
+        if fencing_token != row.fencing_token:
+            self._reject(
+                actor, "event.delivery.decline", row.project_id, "delivery",
+                row.delivery_id, "event_delivery_stale_fencing",
+                "fencing token is stale", 409,
+                {"provided_fencing_token": fencing_token,
+                 "current_fencing_token": row.fencing_token})
+        if expected_version is not None and expected_version != row.version:
+            self._reject(
+                actor, "event.delivery.decline", row.project_id, "delivery",
+                row.delivery_id, "event_delivery_stale_version",
+                "delivery version is stale", 409,
+                {"expected_version": expected_version,
+                 "current_version": row.version})
+        if row.status != "delivered":
+            self._reject(
+                actor, "event.delivery.decline", row.project_id, "delivery",
+                row.delivery_id, "event_delivery_stale_version",
+                "delivery is not in a claimable state", 409,
+                {"status": row.status})
+        event = session.get(RouterInbox, row.event_id)
+        row.status = "declined"
+        row.last_error_code = "declined"
+        row.lease_expires_at = None
+        row.next_retry_at = None
+        row.updated_at = now()
+        row.version += 1
+        session.flush()
+        self._audit_delivery(
+            session, actor, "event.delivery.declined", row, event,
+            {"reason": reason, "route_outcome": "fallback_to_router"})
+        if event is not None:
+            session.add(AuditEvent(
+                audit_id=new_id("AUD"),
+                actor_type=actor.actor_type,
+                actor_id=actor.actor_id,
+                action="event.route.fallback",
+                object_type="event",
+                object_id=event.event_id,
+                project_id=event.project_id,
+                payload={
+                    "event_id": event.event_id,
+                    "scope_key": event.scope_key,
+                    "seq_id": event.seq_id,
+                    "route_outcome": "fallback_to_router",
+                    "delivery_id": row.delivery_id,
+                    "subscription_id": row.subscription_id,
+                    "reason": reason,
+                },
+                created_at=now(),
+            ))
+            session.flush()
+        return {**self._delivery_view(row),
+                "route_outcome": "fallback_to_router", "deduped": False}
+
+    def suspend_event_deliveries(self, actor: ActorContext, *,
+                                 subscription_id: str,
+                                 reason: str | None = None) -> dict:
+        self._precheck(actor, "event.delivery.claim")
+        with self.database.session() as session, session.begin():
+            subscription = self._claimable_subscription(
+                session, actor, subscription_id)
+            if subscription is None:
+                return {"subscription_id": subscription_id,
+                        "suspended": False, "count": 0, "deduped": False}
+            rows = session.execute(
+                select(EventDelivery).where(
+                    EventDelivery.subscription_id == subscription_id,
+                    EventDelivery.status == "pending",
+                )
+            ).scalars().all()
+            for row in rows:
+                event = session.get(RouterInbox, row.event_id)
+                row.status = "waiting"
+                row.updated_at = now()
+                row.version += 1
+                session.flush()
+                self._audit_delivery(
+                    session, actor, "event.delivery.suspended", row, event,
+                    {"reason": reason})
+            return {"subscription_id": subscription_id,
+                    "suspended": bool(rows), "count": len(rows),
+                    "deduped": False}
+
+    def resume_event_deliveries(self, actor: ActorContext, *,
+                                subscription_id: str) -> dict:
+        self._precheck(actor, "event.delivery.claim")
+        with self.database.session() as session, session.begin():
+            subscription = self._claimable_subscription(
+                session, actor, subscription_id)
+            if subscription is None:
+                return {"subscription_id": subscription_id,
+                        "resumed": False, "count": 0, "deduped": False}
+            rows = session.execute(
+                select(EventDelivery).where(
+                    EventDelivery.subscription_id == subscription_id,
+                    EventDelivery.status.in_(("waiting", "blocked")),
+                )
+            ).scalars().all()
+            for row in rows:
+                event = session.get(RouterInbox, row.event_id)
+                row.status = "pending"
+                row.last_error_code = None
+                row.next_retry_at = None
+                row.lease_expires_at = None
+                row.updated_at = now()
+                row.version += 1
+                session.flush()
+                self._audit_delivery(
+                    session, actor, "event.delivery.resumed", row, event)
+            return {"subscription_id": subscription_id,
+                    "resumed": bool(rows), "count": len(rows),
+                    "deduped": False}
+
+    def _claimable_subscription(self, session: Session, actor: ActorContext,
+                                subscription_id: str) -> EventSubscription | None:
+        subscription = session.get(EventSubscription, subscription_id)
+        if subscription is None:
+            raise DomainError("event_subscription_not_found",
+                              "subscription not found", 404)
+        if not self._can_visit(session, actor, subscription.project_id):
+            raise DomainError("event_subscription_not_found",
+                              "subscription not found", 404)
+        if (subscription.visibility_scope == "restricted_test"
+                and actor.actor_type == WORKER):
+            raise DomainError("event_subscription_not_found",
+                              "subscription not found", 404)
+        self._authorize_write(session, actor, "event.delivery.claim",
+                              subscription.project_id)
+        if (actor.actor_type == WORKER
+                and subscription.subscriber_actor_id != actor.actor_id):
+            self._deny(actor, "event.delivery.claim",
+                       subscription.project_id,
+                       "worker may only manage own subscription")
+        if subscription.status in ("revoked", "paused"):
+            return None
+        return subscription
 
     def _causal_path(self, session: Session, project_id: str,
                      start: tuple[str, str], target: tuple[str, str]) -> bool:

@@ -61,6 +61,10 @@ from .schemas import (
     ChannelCreate,
     ChannelUpdate,
     DispatchGateRequest,
+    EventDeliveryAck,
+    EventDeliveryClaim,
+    EventDeliveryDecline,
+    EventDeliveryFail,
     EventLinkCreate,
     EventReferenceCreate,
     EventSubscriptionCreate,
@@ -2256,6 +2260,59 @@ def route_event(
 ):
     return events.route_event(
         actor, event_id, idempotency_key=idempotency_key or "")
+
+
+@router.post("/subscriptions/{subscription_id}/deliveries/claim")
+def claim_event_deliveries(
+    subscription_id: str,
+    body: EventDeliveryClaim,
+    actor: ActorContext = Depends(get_actor),
+    events=Depends(get_event_runtime),
+):
+    return events.claim_event_deliveries(
+        actor, subscription_id=subscription_id,
+        max_batch=body.max_batch, lease_seconds=body.lease_seconds)
+
+
+@router.post("/deliveries/{delivery_id}/ack")
+def ack_event_delivery(
+    delivery_id: str,
+    body: EventDeliveryAck,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    events=Depends(get_event_runtime),
+):
+    return events.ack_event_delivery(
+        actor, delivery_id, fencing_token=body.fencing_token,
+        idempotency_key=idempotency_key or "",
+        expected_version=body.expected_version)
+
+
+@router.post("/deliveries/{delivery_id}/fail")
+def fail_event_delivery(
+    delivery_id: str,
+    body: EventDeliveryFail,
+    actor: ActorContext = Depends(get_actor),
+    events=Depends(get_event_runtime),
+):
+    return events.fail_event_delivery(
+        actor, delivery_id, fencing_token=body.fencing_token,
+        error_code=body.error_code, retryable=body.retryable,
+        expected_version=body.expected_version, blocked=body.blocked)
+
+
+@router.post("/deliveries/{delivery_id}/decline")
+def decline_event_delivery(
+    delivery_id: str,
+    body: EventDeliveryDecline,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    events=Depends(get_event_runtime),
+):
+    return events.decline_event_delivery(
+        actor, delivery_id, fencing_token=body.fencing_token,
+        reason=body.reason, idempotency_key=idempotency_key or "",
+        expected_version=body.expected_version)
 
 
 class _AdapterGuardedState(State):

@@ -698,3 +698,31 @@ class EventReferenceCreate(BaseModel):
     target_object_id: str = Field(min_length=1, max_length=200)
     relation: str = Field(min_length=1, max_length=32)
     idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class EventDeliveryClaim(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    max_batch: int = Field(default=10, ge=1, le=100)
+    lease_seconds: int = Field(default=60, ge=1)
+
+
+class EventDeliveryAck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    fencing_token: int = Field(ge=1)
+    expected_version: int | None = None
+
+
+class EventDeliveryFail(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    fencing_token: int = Field(ge=1)
+    error_code: str = Field(min_length=1, max_length=200)
+    retryable: bool = True
+    expected_version: int | None = None
+    blocked: bool = False
+
+
+class EventDeliveryDecline(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    fencing_token: int = Field(ge=1)
+    reason: str = Field(min_length=1, max_length=500)
+    expected_version: int | None = None
