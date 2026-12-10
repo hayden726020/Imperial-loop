@@ -201,3 +201,37 @@
 - **禁止改动**：白名单文件中的全部旧业务断言；历史 `migrations/001`–`019` 的原字节及 `db.py` checksum 校验值；旧 ID、外键与既有触发器；五份冻结契约原字节（SHA-256 已登记 [BASELINE_MANIFEST](../governance/BASELINE_MANIFEST.json) `frozen_phase_contracts`）；不得援引本修订批量修改白名单之外的任何文件。
 - **验证方式**：同树实际执行 `python -B scripts/stage1_checks.py`、`python -B scripts/verify_stage0.py`、`python -B scripts/verify_baseline_manifest.py`、`python -B -m unittest discover -s tests -v`、CI 完整 Ruff 与 `git diff --check`；临时隔离库核对迁移版本集合、SHA-256、`PRAGMA foreign_keys=1`、`journal_mode=wal`、`integrity_check` 与 `foreign_key_check`；除 `P4-S1` 自身新增/改动文件与 5 份 Phase 1/2/3 迁移字面量同步外，白名单外旧 Stage 测试 `git diff` 必须为空。
 - **回滚边界**：本修订仅对 `020_phase4_memory_context.sql` 单一切片有效，P4-S1 验收通过后自动失效，不得用于任何其他迁移；验收发现白名单外漂移时整笔回滚测试改动，不提供追溯豁免。
+
+## 正式技术任务修订 TR-P5-MIGRATION-ASSERTIONS-001（待 Grok 核证后生效）
+
+2026-12-10 由总管依 [V3.1](../governance/V3.1_AUTONOMY_MANDATE.md) §1.2（内部技术决策权）与已冻结 [Phase 5 最小契约](../contracts/phase5-autonomy-selfhealing-contracts.md) §0.3/§1.2/§1.3/§1.4/§6.1/§7 签发，纯追加登记于本既有准备计划（不改原第 1–203 行、不新增治理文件）；本修订在 Grok 核证通过前不生效，不得据此修改任何测试文件或落盘 `021`。前任 `TR-P1-MIGRATION-ASSERTIONS-001`（`016`）、`TR-P1-MIGRATION-ASSERTIONS-002`（`017`）、`TR-P2-MIGRATION-ASSERTIONS-001`（`018`）、`TR-P3-MIGRATION-ASSERTIONS-001`（`019`）与 `TR-P4-MIGRATION-ASSERTIONS-001`（`020`）均已随对应切片验收自动失效，本修订为 Phase 5 单份纯追加迁移 `021` 的唯一有效授权。
+
+- **目标**：对 [phase1-core-d3d4-contracts](../contracts/phase1-core-d3d4-contracts.md) §5.1(5)（"旧回归零修改"）给予唯一有界例外——为 Phase 5 单份纯追加迁移 `migrations/021_phase5_autonomy_selfhealing.sql`（承载 `node_lifecycle_states`、`delegation_records`、`watchdog_findings`、`side_effect_checks` 4 张纯追加旁表、16 个具名唯一/部分唯一/查询索引与不可变/单向/append-only 触发器，复用 `001`/`003` `workers`、`007` `lease_handoffs`、`014` `agent_instances`/`agent_sessions`/`task_mandates`、`016` 预算、`017` 无主策略、`018` `router_inbox`、`019` `async_tool_calls`、`020` 检查点/交接包且零 `ALTER`/`DROP` 既有对象，一次性满足 Phase 5 全部 schema 增量，此后 `P5-S2..S4` 不再新增 `.sql` 迁移）同步更新精确白名单 11 份 Stage 2–7 测试文件的迁移计数与最新版本字面量：`20` → `21`、`"020_phase4_memory_context"` → `"021_phase5_autonomy_selfhealing"`。
+- **迁移断言规格（`021` 必测验收）**：
+  1. 迁移文件总数 `20` → `21`，`migrations/001`–`020` 原始字节 SHA-256 零变化，`db.py` 已登记校验和验证通过；`021` 为纯追加且零 `ALTER`/`DROP` 既有表、列、索引或触发器；
+  2. 4 张纯追加新表全部列、外键（全部 `ON DELETE RESTRICT`）与 CHECK 约束存在：
+     - `node_lifecycle_states`（`node_id` 主键引用 `workers(id)`、不复制 `project_id`/`owner_actor_id`、`lifecycle_state` 3 枚举 `'online','draining','offline'`、`share_paused` 0/1、`share_paused_by` 引用 `agent_identities(id)`、`share_paused_at`、`share_pause_reason`、`max_concurrent_slots_override` 可空 `>= 1`、`hard_slot_limit` 可空 `>= 1`、表级 `CHECK(max_concurrent_slots_override IS NULL OR hard_slot_limit IS NULL OR max_concurrent_slots_override <= hard_slot_limit)`、`last_state_reason`、`updated_at`、`version >= 1`）；
+     - `delegation_records`（`delegation_id` 主键、`project_id`、`task_id`、`revision_id`、`parent_instance_id`、`child_instance_id NOT NULL UNIQUE`、`parent_mandate_id`、`child_mandate_id NOT NULL UNIQUE`、`depth BETWEEN 1 AND 8`、`status` 2 枚举 `'granted','closed'`（无 `'rejected'`）、`decision_code`、`decision_sha256` 64 位小写 hex CHECK、`requested_budget_json`、`granted_budget_json`、`idempotency_key`、`created_by`、`created_at`、`closed_at`、`version >= 1`）；
+     - `watchdog_findings`（`finding_id` 主键、`project_id`、`task_id`/`agent_instance_id`/`session_id`/`async_tool_call_id` 可空外键且表级 `CHECK` 至少一个非空、`target_key NOT NULL` 且 `length(trim(target_key)) >= 1`、`finding_kind` 7 枚举、`status` 4 枚举 `'open','recovering','recovered','blocked'`、`attempt_count >= 0`、`max_retries BETWEEN 1 AND 10`、`last_error_code`、`blocked_reason`、`evidence_ref`、`evidence_sha256` 可空 64 位小写 hex CHECK、`semantic_diagnosis_ref`、`idempotency_key`、`detected_at`、`updated_at`、`version >= 1`）；
+     - `side_effect_checks`（`check_id` 主键、`project_id`、`task_id`、`async_tool_call_id`/`agent_instance_id` 可空外键、`check_kind` 3 枚举 `'process_terminated','remote_state','ledger_consistency'`、`expected_state`、`observed_state`、`verdict` 4 枚举 `'safe_to_retry','already_applied','unsafe','unknown'`、`evidence_ref`、`evidence_sha256` 64 位小写 hex CHECK、`idempotency_key`、`checked_by`、`checked_at`）；
+  3. 全部 16 个具名唯一、部分唯一与查询索引均存在：`idx_node_lifecycle_state`、`uq_delegation_project_idem`、`uq_delegation_child_instance`、`uq_delegation_child_mandate`、`idx_delegation_parent`、`idx_delegation_task`、`idx_delegation_status`、`uq_watchdog_project_idem`、`uq_active_watchdog_finding`（`(project_id, target_key, finding_kind) WHERE status IN ('open','recovering')`）、`idx_watchdog_findings_status`、`idx_watchdog_findings_task`、`idx_watchdog_findings_async`、`uq_side_effect_project_idem`、`idx_side_effect_call`、`idx_side_effect_task`、`idx_side_effect_verdict`；
+  4. 不可变、单向迁移与 append-only 触发器生效：`node_lifecycle_states`（`node_id` 不可变、`lifecycle_state` 仅 `online→draining|offline` / `draining→online|offline` / `offline→online` 且 `offline→online` 须 `NEW.last_state_reason='new_boot'`、`share_paused=1` 时 `share_paused_by` 与 `share_paused_at` 非空）、`delegation_records`（核心身份/预算/哈希/创建时间列不可变、`status` 仅 `granted→closed` 单向且 `closed` 时 `decision_code` 与 `closed_at` 非空、`BEFORE DELETE` `ABORT`）、`watchdog_findings`（核心身份/`target_key`/`finding_kind`/`detected_at`/`idempotency_key` 不可变、`status` 仅 `open→recovering|blocked` / `recovering→recovered|blocked` 单向终态不可回退、`BEFORE DELETE` `ABORT`）、`side_effect_checks`（全列 `BEFORE UPDATE` 与 `BEFORE DELETE` 一律 `ABORT`）；
+  5. 临时隔离库升级（全量全新迁移及从 `020` 既有数据升级至 `021`）及幂等重跑后，`PRAGMA foreign_keys = 1`、`PRAGMA journal_mode` 为 `wal`、`PRAGMA integrity_check` 返回 `ok`、`PRAGMA foreign_key_check` 为空。
+- **精确白名单（11 路径，相对仓库根）**：2026-12-10 只读扫描实测 `020_phase4_memory_context` / 硬编码 `== 20` 迁移计数断言精确落在下列 11 份 Stage 2–7 文件（另有 6 份既有 Phase 1/2/3/4 自身迁移测试 `tests/test_phase1_budget.py`、`tests/test_phase1_migration_017.py`、`tests/test_phase1_migration_recovery.py`、`tests/test_phase2_migration_018.py`、`tests/test_phase3_migration_019.py`、`tests/test_phase4_migration_020.py` 随切片按既有形态同步，不属旧 Stage 例外白名单）：
+
+  1. `tests/stage2_cabinet/test_git_merge_cabinet.py`
+  2. `tests/stage2_mvp_e2e/test_stage2_mvp_abc.py`
+  3. `tests/stage2_xingbu/test_xingbu_acceptance.py`
+  4. `tests/stage3_worker_daemon/test_daemon_fencing.py`
+  5. `tests/stage3_worker_fencing/test_fencing_concurrency.py`
+  6. `tests/stage3_worker_pool_queue/test_worker_pool_queue.py`
+  7. `tests/stage4_multimodule_ci/test_multimodule_ci.py`
+  8. `tests/stage5_bug_lifecycle/test_bug_migrations.py`
+  9. `tests/stage5_release_rollback/test_migrations.py`
+  10. `tests/stage6_org_governance/test_migrations.py`
+  11. `tests/stage7_knowledge_skill/test_migrations.py`
+
+- **允许的改动形态（仅限下列三种字面量推进）**：`health["migrations"] == 20` 类计数断言推进到 `21`；`schema_version == "020_phase4_memory_context"` 类最新版本断言替换为 `"021_phase5_autonomy_selfhealing"`；迁移清单枚举与反向源码扫描断言在保留 `"020_phase4_memory_context"` 行基础上追加 `"021_phase5_autonomy_selfhealing"` 行（含 `stems[-1]` 最新文件期望更新）。禁止任何超出此形态的 diff。
+- **禁止改动**：白名单文件中的全部旧业务断言；历史 `migrations/001`–`020` 的原字节及 `db.py` checksum 校验值；旧 ID、外键与既有触发器；六份冻结契约原字节（SHA-256 已登记 [BASELINE_MANIFEST](../governance/BASELINE_MANIFEST.json) `frozen_phase_contracts`）；不得援引本修订批量修改白名单之外的任何文件。
+- **验证方式**：同树实际执行 `python -B scripts/stage1_checks.py`、`python -B scripts/verify_stage0.py`、`python -B scripts/verify_baseline_manifest.py`、`python -B -m unittest discover -s tests -v`、CI 完整 Ruff 与 `git diff --check`；临时隔离库核对迁移版本集合、SHA-256、`PRAGMA foreign_keys=1`、`journal_mode=wal`、`integrity_check` 与 `foreign_key_check`；除 `P5-S1` 自身新增/改动文件与 6 份 Phase 1/2/3/4 迁移字面量同步外，白名单外旧 Stage 测试 `git diff` 必须为空。
+- **回滚边界**：本修订仅对 `021_phase5_autonomy_selfhealing.sql` 单一切片有效，P5-S1 验收通过后自动失效，不得用于任何其他迁移；验收发现白名单外漂移时整笔回滚测试改动，不提供追溯豁免。

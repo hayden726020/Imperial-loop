@@ -125,6 +125,10 @@
                                {
                                    "path":  "docs/contracts/phase4-memory-context-contracts.md",
                                    "sha256":  "4d04e92ede8746775007b97fc16f37e089110a5c2ba7fad7b377c700fc88d2d1"
+                               },
+                               {
+                                   "path":  "docs/contracts/phase5-autonomy-selfhealing-contracts.md",
+                                   "sha256":  "bd77137a375a709556339f910cfa22ca65b970abf60fd76d0ff88caeb7cb14d3"
                                }
                                ]
 }
