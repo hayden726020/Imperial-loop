@@ -11,6 +11,7 @@ import re
 
 from sqlalchemy import and_, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session as OrmSession
 
 from .models import (
     AgentInstance,
@@ -32,6 +33,7 @@ from .models import (
     ProjectMembership,
     RouterInbox,
     SessionBudgetConfig,
+    SessionContextState,
     Skill,
     Task,
     TaskRevision,
@@ -1664,3 +1666,371 @@ def recall_memory(
             "truncated": state["truncated"],
             "hops": hops,
         }
+
+
+# ---------------------------------------------------------------------------
+# P4-S3 Session 上下文状态与计量：按需初始化、软/硬阈值状态机与 016 协同
+# ---------------------------------------------------------------------------
+
+CONTEXT_BLOCKED_STATES = ("rotation_required", "rotated", "blocked")
+
+
+def _context_state_view(row: SessionContextState) -> dict:
+    return {
+        "session_id": row.session_id,
+        "project_id": row.project_id,
+        "profile_id": row.profile_id,
+        "difficulty": row.difficulty,
+        "config_id": row.config_id,
+        "context_capacity_tokens": row.context_capacity_tokens,
+        "output_reserve_tokens": row.output_reserve_tokens,
+        "soft_compress_tokens": row.soft_compress_tokens,
+        "hard_rotate_tokens": row.hard_rotate_tokens,
+        "used_tokens": row.used_tokens,
+        "conservative_upper_bound_tokens": row.conservative_upper_bound_tokens,
+        "measurement_kind": row.measurement_kind,
+        "state": row.state,
+        "last_checkpoint_id": row.last_checkpoint_id,
+        "updated_at": row.updated_at,
+        "version": row.version,
+    }
+
+
+def _load_session_for_actor(
+    service, session, actor: ActorContext, session_id: str
+) -> AgentSession:
+    """Session 存在性与项目成员统一按 ``session_not_found``(404) 隐藏。
+
+    契约 §5.6：身份预检（403）→ 形式校验（422）→ 项目/对象存在性与归属
+    （404，跨项目同 404）→ 授权（403）。这里把“不存在”与“非项目成员”收敛
+    为同一 404，避免以状态差异探测跨项目 Session。
+    """
+    sess = session.get(AgentSession, session_id)
+    if sess is None:
+        raise DomainError("session_not_found", "session not found", 404)
+    if actor.actor_type != SUPREME:
+        membership = session.execute(
+            select(ProjectMembership).where(
+                ProjectMembership.project_id == sess.project_id,
+                ProjectMembership.actor_id == actor.actor_id,
+            )
+        ).scalar_one_or_none()
+        if membership is None:
+            raise DomainError("session_not_found", "session not found", 404)
+    return sess
+
+
+def _resolve_difficulty_for_session(session, sess: AgentSession) -> str:
+    """按 §1.2.5 确定性选难度；任何证据缺失一律保守 D3。
+
+    只认 ``tasks.current_revision_id`` 指向的修订上 ``superseded_by IS NULL``
+    的唯一 active 评估；绝不在多修订行中任取。
+    """
+    if sess.task_id is None:
+        return "D3"
+    task = session.get(Task, sess.task_id)
+    if task is None or task.current_revision_id is None:
+        return "D3"
+    assessment = session.execute(
+        select(ContextAssessment).where(
+            ContextAssessment.task_id == sess.task_id,
+            ContextAssessment.revision_id == task.current_revision_id,
+            ContextAssessment.superseded_by.is_(None),
+        )
+    ).scalar_one_or_none()
+    if assessment is None:
+        return "D3"
+    return assessment.difficulty
+
+
+def _resolve_initial_budget(session, profile: AgentProfile, difficulty: str) -> dict:
+    """初始化取最新配置或冻结默认矩阵（不依赖调用方显式 policy_version）。"""
+    row = session.execute(
+        select(SessionBudgetConfig)
+        .where(
+            SessionBudgetConfig.project_id == profile.project_id,
+            SessionBudgetConfig.profile_id == profile.id,
+            SessionBudgetConfig.difficulty == difficulty,
+        )
+        .order_by(
+            SessionBudgetConfig.created_at.desc(),
+            SessionBudgetConfig.config_id.desc(),
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+    if row is not None:
+        return {
+            "config_id": row.config_id,
+            "context_capacity_tokens": row.context_capacity_tokens,
+            "output_reserve_tokens": row.output_reserve_tokens,
+            "soft_compress_tokens": (
+                row.context_capacity_tokens * row.soft_compress_ratio // 100),
+            "hard_rotate_tokens": (
+                row.context_capacity_tokens * row.hard_rotate_ratio // 100),
+        }
+    tier = _profile_tier(profile)
+    capacity = DEFAULT_CAPACITY_TOKENS[tier][difficulty]
+    output_reserve = DEFAULT_OUTPUT_RESERVE_TOKENS[tier][difficulty]
+    return {
+        "config_id": None,
+        "context_capacity_tokens": capacity,
+        "output_reserve_tokens": output_reserve,
+        "soft_compress_tokens": capacity * DEFAULT_SOFT_COMPRESS_RATIO // 100,
+        "hard_rotate_tokens": capacity * DEFAULT_HARD_ROTATE_RATIO // 100,
+    }
+
+
+def _ensure_context_state(session, sess: AgentSession) -> SessionContextState:
+    """按需原子初始化 ``session_context_states``。
+
+    并发首次初始化以 ``session_id`` 主键唯一约束收敛；败者在 savepoint
+    回滚后按已存在行重读，不产生第二行或半笔状态。
+    """
+    existing = session.get(SessionContextState, sess.id)
+    if existing is not None:
+        return existing
+    profile = session.get(AgentProfile, sess.profile_id)
+    if profile is None:
+        raise DomainError("session_not_found", "session not found", 404)
+    difficulty = _resolve_difficulty_for_session(session, sess)
+    budget = _resolve_initial_budget(session, profile, difficulty)
+    row = SessionContextState(
+        session_id=sess.id,
+        project_id=sess.project_id,
+        profile_id=sess.profile_id,
+        difficulty=difficulty,
+        config_id=budget["config_id"],
+        context_capacity_tokens=budget["context_capacity_tokens"],
+        output_reserve_tokens=budget["output_reserve_tokens"],
+        soft_compress_tokens=budget["soft_compress_tokens"],
+        hard_rotate_tokens=budget["hard_rotate_tokens"],
+        used_tokens=0,
+        conservative_upper_bound_tokens=None,
+        measurement_kind="unknown",
+        state="normal",
+        last_checkpoint_id=None,
+        updated_at=now(),
+        version=1,
+    )
+    # ``database.py`` 的 ``_CoreGuardSession`` 只允许一次显式 ``begin()``，
+    # 其覆盖签名不接受 ``nested``；SAVEPOINT 不是 split write transaction，
+    # 这里直接走 SQLAlchemy 父类的 ``Session.begin(nested=True)``。
+    nested = OrmSession.begin(session, nested=True)
+    try:
+        session.add(row)
+        session.flush()
+    except IntegrityError:
+        nested.rollback()
+        if row in session:
+            session.expunge(row)
+        existing = session.get(SessionContextState, sess.id)
+        if existing is None:
+            raise
+        return existing
+    else:
+        nested.commit()
+    return row
+
+
+def get_session_context_state(
+    service, actor: ActorContext, session_id: str
+) -> dict:
+    service._precheck_actor_type(actor, "memory.context.read")
+    with service.database.session() as session, session.begin():
+        sess = _load_session_for_actor(service, session, actor, session_id)
+        service._authorize(
+            session, actor, "memory.context.read", sess.project_id)
+        row = _ensure_context_state(session, sess)
+        return _context_state_view(row)
+
+
+def _validate_context_usage_form(
+    measurement_kind,
+    used_tokens,
+    conservative_upper_bound_tokens,
+    expected_version,
+) -> None:
+    def reject(message: str) -> None:
+        raise DomainError("validation_error", message, 422)
+
+    if measurement_kind not in MEASUREMENT_KINDS:
+        reject("measurement_kind is invalid")
+    if used_tokens is not None and (
+        isinstance(used_tokens, bool)
+        or not isinstance(used_tokens, int)
+        or used_tokens < 0
+    ):
+        reject("used_tokens must be a non-negative integer")
+    if conservative_upper_bound_tokens is not None and (
+        isinstance(conservative_upper_bound_tokens, bool)
+        or not isinstance(conservative_upper_bound_tokens, int)
+        or conservative_upper_bound_tokens < 0
+    ):
+        reject("conservative_upper_bound_tokens must be a non-negative integer")
+    if expected_version is not None and (
+        isinstance(expected_version, bool)
+        or not isinstance(expected_version, int)
+        or expected_version < 1
+    ):
+        reject("expected_version must be an integer >= 1")
+    if measurement_kind in ("actual", "estimated") and used_tokens is None:
+        reject("used_tokens is required for actual/estimated measurement")
+    if measurement_kind == "unknown":
+        if conservative_upper_bound_tokens is None:
+            raise DomainError(
+                "context_budget_unknown",
+                "conservative_upper_bound_tokens is required for unknown measurement",
+                422,
+            )
+        if (used_tokens is not None
+                and used_tokens > conservative_upper_bound_tokens):
+            reject("used_tokens must not exceed the conservative upper bound")
+
+
+def record_context_usage(
+    service,
+    actor: ActorContext,
+    session_id: str,
+    *,
+    used_tokens: int | None = None,
+    measurement_kind: str,
+    conservative_upper_bound_tokens: int | None = None,
+    expected_version: int | None = None,
+    idempotency_key: str | None,
+) -> dict:
+    service._precheck_actor_type(actor, "memory.context.record")
+    _validate_context_usage_form(
+        measurement_kind, used_tokens,
+        conservative_upper_bound_tokens, expected_version)
+    if not idempotency_key or not idempotency_key.strip():
+        raise DomainError(
+            "idempotency_key_required", "Idempotency-Key is required", 422)
+
+    with service.database.session() as session, session.begin():
+        sess = _load_session_for_actor(service, session, actor, session_id)
+        _authorize_write(
+            service, session, actor, "memory.context.record", sess.project_id)
+        scope = f"memory.context.record:{sess.project_id}:{session_id}"
+        request = {
+            "session_id": session_id,
+            "used_tokens": used_tokens,
+            "measurement_kind": measurement_kind,
+            "conservative_upper_bound_tokens": conservative_upper_bound_tokens,
+            "expected_version": expected_version,
+            "actor_id": actor.actor_id,
+        }
+        existing_idem = session.execute(
+            select(IdempotencyKey).where(
+                IdempotencyKey.scope == scope,
+                IdempotencyKey.key == idempotency_key,
+            )
+        ).scalar_one_or_none()
+
+        def action() -> dict:
+            if sess.status != "active":
+                raise DomainError(
+                    "context_budget_exceeded",
+                    "inactive session no longer accepts context usage",
+                    409,
+                )
+            row = _ensure_context_state(session, sess)
+            if row.state in CONTEXT_BLOCKED_STATES:
+                raise DomainError(
+                    "context_budget_exceeded",
+                    "session context budget no longer accepts usage",
+                    409,
+                )
+            if expected_version is not None and expected_version != row.version:
+                raise DomainError(
+                    "session_context_stale",
+                    "session context state version is stale",
+                    409,
+                )
+            current_kind = row.measurement_kind
+            if current_kind == "actual" and measurement_kind in (
+                    "estimated", "unknown"):
+                raise DomainError(
+                    "validation_error",
+                    "measurement_kind cannot be downgraded from actual", 422)
+            if current_kind == "estimated" and measurement_kind == "unknown":
+                raise DomainError(
+                    "validation_error",
+                    "measurement_kind cannot be downgraded from estimated", 422)
+
+            if measurement_kind == "actual":
+                if used_tokens < row.used_tokens:
+                    raise DomainError(
+                        "validation_error",
+                        "used_tokens must not decrease within a session", 422)
+                next_used = used_tokens
+                next_upper = None
+            elif measurement_kind == "estimated":
+                ceiled = (used_tokens * 110 + 99) // 100
+                next_used = max(row.used_tokens, ceiled)
+                next_upper = None
+            else:
+                current_upper = row.conservative_upper_bound_tokens
+                if (current_upper is not None
+                        and conservative_upper_bound_tokens < current_upper):
+                    raise DomainError(
+                        "validation_error",
+                        "conservative upper bound must not decrease", 422)
+                next_upper = conservative_upper_bound_tokens
+                next_used = max(row.used_tokens, next_upper)
+
+            if next_used > row.context_capacity_tokens:
+                raise DomainError(
+                    "context_usage_overrun",
+                    "used_tokens exceeds the session capacity",
+                    409,
+                )
+            if next_used >= row.hard_rotate_tokens:
+                next_state = "rotation_required"
+            elif next_used >= row.soft_compress_tokens:
+                next_state = "compress_pending"
+            else:
+                next_state = row.state
+
+            result = session.execute(
+                update(SessionContextState)
+                .where(
+                    SessionContextState.session_id == row.session_id,
+                    SessionContextState.version == row.version,
+                )
+                .values(
+                    used_tokens=next_used,
+                    conservative_upper_bound_tokens=next_upper,
+                    measurement_kind=measurement_kind,
+                    state=next_state,
+                    updated_at=now(),
+                    version=SessionContextState.version + 1,
+                )
+            )
+            if result.rowcount != 1:
+                raise DomainError(
+                    "session_context_stale",
+                    "session context state was updated concurrently",
+                    409,
+                )
+            session.refresh(row)
+            service._audit(
+                session,
+                actor_type=actor.actor_type,
+                actor_id=actor.actor_id,
+                action="memory.context.usage_recorded",
+                object_type="session_context_state",
+                object_id=row.session_id,
+                project_id=sess.project_id,
+                payload={
+                    "used_tokens": row.used_tokens,
+                    "measurement_kind": row.measurement_kind,
+                    "state": row.state,
+                    "version": row.version,
+                },
+            )
+            return _context_state_view(row)
+
+        result = service._idempotent(
+            session, scope, idempotency_key, request, action)
+        result["deduped"] = existing_idem is not None
+        return result

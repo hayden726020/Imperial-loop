@@ -275,6 +275,7 @@ ACTION_ROLES = {
     "memory.artifact.read": {SUPREME, DEVELOPER, AGENT, WORKER, TESTER},
     "memory.reference.write": {SUPREME, DEVELOPER, AGENT},
     "memory.recall": {SUPREME, DEVELOPER, AGENT, WORKER, TESTER},
+    "memory.context.record": {SUPREME, DEVELOPER, AGENT, WORKER},
     "audit.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
 }
 
@@ -10706,6 +10707,32 @@ class LedgerService:
             anchor_object_id=anchor_object_id, task_id=task_id,
             session_id=session_id, max_hops=max_hops,
             max_artifacts=max_artifacts, max_bytes=max_bytes,
+        )
+
+    def get_session_context_state(self, actor: ActorContext, session_id: str) -> dict:
+        from . import memory
+
+        return memory.get_session_context_state(self, actor, session_id)
+
+    def record_context_usage(
+        self,
+        actor: ActorContext,
+        session_id: str,
+        *,
+        used_tokens: int | None = None,
+        measurement_kind: str,
+        conservative_upper_bound_tokens: int | None = None,
+        expected_version: int | None = None,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import memory
+
+        return memory.record_context_usage(
+            self, actor, session_id, used_tokens=used_tokens,
+            measurement_kind=measurement_kind,
+            conservative_upper_bound_tokens=conservative_upper_bound_tokens,
+            expected_version=expected_version,
+            idempotency_key=idempotency_key,
         )
 
     def search_knowledge(

@@ -831,3 +831,11 @@ class MemoryRecallQuery(BaseModel):
     max_hops: int = 2
     max_artifacts: int = 16
     max_bytes: int = 65536
+
+
+class ContextUsageRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    used_tokens: int | None = Field(default=None, ge=0)
+    measurement_kind: Literal["actual", "estimated", "unknown"]
+    conservative_upper_bound_tokens: int | None = Field(default=None, ge=0)
+    expected_version: int | None = Field(default=None, ge=1)

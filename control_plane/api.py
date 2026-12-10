@@ -78,6 +78,7 @@ from .schemas import (
     MemoryArtifactSpill,
     MemoryRecallQuery,
     MemoryReferenceCreate,
+    ContextUsageRecord,
     SessionBudgetConfigUpsert,
     SubPrdCreate,
 )
@@ -2518,6 +2519,33 @@ def recall_memory_endpoint(
         max_hops=body.max_hops,
         max_artifacts=body.max_artifacts,
         max_bytes=body.max_bytes,
+    )
+
+
+@router.get("/sessions/{session_id}/context-state")
+def get_session_context_state_endpoint(
+    session_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_session_context_state(actor, session_id)
+
+
+@router.post("/sessions/{session_id}/context-usage")
+def record_context_usage_endpoint(
+    session_id: str,
+    body: ContextUsageRecord,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.record_context_usage(
+        actor, session_id,
+        used_tokens=body.used_tokens,
+        measurement_kind=body.measurement_kind,
+        conservative_upper_bound_tokens=body.conservative_upper_bound_tokens,
+        expected_version=body.expected_version,
+        idempotency_key=idempotency_key or "",
     )
 
 
