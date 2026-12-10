@@ -113,7 +113,14 @@ from .schemas import (
     SkillReview,
     SkillSubmit,
     SkillVersionCreate,
+    DelegationSpawnRequest,
+    NodeSharePauseRequest,
+    NodeShareResumeRequest,
+    NodeDrainRequest,
+    NodeResumeRequest,
+    InstanceDrainRequest,
 )
+from . import autonomy
 from .events import EventRuntimeService
 from .service import ActorContext, DomainError, LedgerService
 from .adapters.boundaries import (
@@ -2655,6 +2662,117 @@ def _resolve_migration_backup_dir(
     return (
         Path(tempfile.gettempdir()) / "imperial-control-plane-backups" / digest
     )
+
+
+@router.post("/instances/{instance_id}/delegations")
+def delegate_spawn(
+    instance_id: str,
+    body: DelegationSpawnRequest,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return autonomy.delegate_spawn(
+        service, actor, instance_id, **body.model_dump())
+
+
+@router.get("/projects/{project_id}/delegations")
+def list_delegations(
+    project_id: str,
+    parent_instance_id: str | None = Query(default=None),
+    task_id: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return autonomy.list_delegations(
+        service,
+        actor,
+        project_id,
+        parent_instance_id=parent_instance_id,
+        task_id=task_id,
+        status=status,
+        limit=limit,
+    )
+
+
+@router.get("/delegations/{delegation_id}")
+def get_delegation(
+    delegation_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return autonomy.get_delegation(service, actor, delegation_id)
+
+
+@router.post("/nodes/{node_id}/share/pause")
+def pause_node_share(
+    node_id: str,
+    body: NodeSharePauseRequest,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return autonomy.pause_node_share(
+        service, actor, node_id, reason=body.reason,
+        idempotency_key=body.idempotency_key)
+
+
+@router.post("/nodes/{node_id}/share/resume")
+def resume_node_share(
+    node_id: str,
+    body: NodeShareResumeRequest,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return autonomy.resume_node_share(
+        service, actor, node_id, reason=body.reason,
+        idempotency_key=body.idempotency_key)
+
+
+@router.post("/nodes/{node_id}/drain")
+def drain_node(
+    node_id: str,
+    body: NodeDrainRequest,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return autonomy.drain_node(
+        service, actor, node_id, reason=body.reason,
+        drain_timeout_seconds=body.drain_timeout_seconds,
+        idempotency_key=body.idempotency_key)
+
+
+@router.post("/nodes/{node_id}/resume")
+def resume_node(
+    node_id: str,
+    body: NodeResumeRequest,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return autonomy.resume_node(
+        service, actor, node_id, reason=body.reason,
+        idempotency_key=body.idempotency_key)
+
+
+@router.get("/nodes/{node_id}/lifecycle")
+def get_node_lifecycle(
+    node_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return autonomy.get_node_lifecycle(service, actor, node_id)
+
+
+@router.post("/instances/{instance_id}/drain")
+def drain_agent_instance(
+    instance_id: str,
+    body: InstanceDrainRequest,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return autonomy.drain_agent_instance(
+        service, actor, instance_id, reason=body.reason,
+        idempotency_key=body.idempotency_key)
 
 
 def create_app(

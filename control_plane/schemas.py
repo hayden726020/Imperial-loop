@@ -857,3 +857,56 @@ class SessionHandoffRecover(BaseModel):
     model_config = ConfigDict(extra="forbid")
     new_session_id: str | None = Field(
         default=None, min_length=1, max_length=200)
+
+
+class DelegationSpawnRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    profile_id: str = Field(min_length=1, max_length=200)
+    node_id: str = Field(min_length=1, max_length=200)
+    daemon_instance_id: str = Field(min_length=1, max_length=200)
+    task_id: str = Field(min_length=1, max_length=200)
+    revision_id: str = Field(min_length=1, max_length=200)
+    requested_actions: list[str] = Field(default_factory=list)
+    requested_tools: list[str] = Field(default_factory=list)
+    requested_executors: list[str] = Field(default_factory=list)
+    requested_path_prefixes: list[str] = Field(default_factory=list)
+    requested_budget: dict[str, int] = Field(default_factory=dict)
+    max_merge_risk: Literal["M0", "M1", "M2", "M3"]
+    max_release_risk: Literal["R0", "R1", "R2"]
+    required_capabilities: list[str] = Field(default_factory=list)
+    executor_kind: str = Field(min_length=1, max_length=100)
+    model_id: str = Field(min_length=1, max_length=200)
+    env_fingerprint: str = Field(min_length=1, max_length=500)
+    max_depth: int | None = Field(default=None, ge=1, le=8)
+    idempotency_key: str = Field(min_length=1, max_length=200)
+
+
+class NodeSharePauseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=1, max_length=500)
+    idempotency_key: str = Field(min_length=1, max_length=200)
+
+
+class NodeShareResumeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=1, max_length=500)
+    idempotency_key: str = Field(min_length=1, max_length=200)
+
+
+class NodeDrainRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=1, max_length=500)
+    drain_timeout_seconds: int = Field(ge=1, le=86400)
+    idempotency_key: str = Field(min_length=1, max_length=200)
+
+
+class NodeResumeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=1, max_length=500)
+    idempotency_key: str = Field(min_length=1, max_length=200)
+
+
+class InstanceDrainRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=1, max_length=500)
+    idempotency_key: str = Field(min_length=1, max_length=200)

@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable
 from urllib.parse import urlparse
 
-from sqlalchemy import create_engine, event, func, select, update
+from sqlalchemy import create_engine, event, func, or_, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -48,6 +48,7 @@ from .models import (
     MandateEvent,
     MergeApproval,
     MergeRecord,
+    NodeLifecycleState,
     OrgAgentRoster,
     Project,
     ProjectAutonomousPolicy,
@@ -212,6 +213,10 @@ ACTION_ROLES = {
     "capability.admission.evaluate": {SUPREME, DEVELOPER, AGENT},
     "task.priority.band.set": {SUPREME, DEVELOPER},
     "scheduler.fairness.configure": {SUPREME, DEVELOPER},
+    "autonomy.delegation.write": {SUPREME, DEVELOPER, AGENT},
+    "autonomy.delegation.read": {SUPREME, DEVELOPER, AGENT, WORKER, TESTER},
+    "autonomy.node.manage": {SUPREME, DEVELOPER},
+    "autonomy.node.read": {SUPREME, DEVELOPER, AGENT, WORKER, TESTER},
     "dmr.evaluate": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "git.delivery.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "delivery.summary.read": {SUPREME, DEVELOPER, TESTER, AGENT},
@@ -4717,6 +4722,7 @@ class LedgerService:
             row.status = "queued"
             row.claimed_lease_id = None
             row.claimed_by_worker_id = None
+            row.starvation_promoted = 0
             row.requeue_count += 1
             row.last_requeue_reason = reason
             row.last_requeue_at = now()
@@ -6091,6 +6097,8 @@ class LedgerService:
         ).scalars().first()
         if prior is None:
             return
+        prior.starvation_promoted = 0
+        prior.version += 1
         existing = session.execute(
             select(WorkerPoolQueue.id).where(
                 WorkerPoolQueue.task_id == task.id,
@@ -6106,6 +6114,8 @@ class LedgerService:
             revision_id=task.current_revision_id,
             revision_no=task.current_revision_no,
             priority=prior.priority,
+            priority_band=prior.priority_band,
+            starvation_promoted=0,
             status="queued",
             enqueued_at=prior.enqueued_at,
             claimed_lease_id=None,
@@ -11155,6 +11165,390 @@ class LedgerService:
         )
         return int(legacy_leases) + len(active_inst_ids | leased_inst_ids)
 
+    def _spawn_agent_instance_in_tx(
+        self,
+        session: Session,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        profile_id: str,
+        node_id: str,
+        daemon_instance_id: str,
+        parent_instance_id: str | None = None,
+        bound_task_id: str | None = None,
+        bound_mandate_id: str | None = None,
+    ) -> AgentInstance:
+        """事务内实例创建主体。
+
+        调用方必须已开启事务；本函数严禁再次 ``begin()``。外层
+        ``spawn_agent_instance`` 复用本实现并保留独立事务与幂等行为。
+        """
+        profile = self._require(session, AgentProfile, profile_id, "agent profile")
+        if profile.project_id != project_id:
+            raise DomainError(
+                "forbidden", "profile does not belong to project", 403
+            )
+        if profile.status != "active":
+            raise DomainError(
+                "profile_disabled", "agent profile is disabled or archived", 409
+            )
+        worker = self._require(session, Worker, node_id, "worker")
+        node_state = session.get(NodeLifecycleState, worker.id)
+        if node_state is not None:
+            if node_state.lifecycle_state == "offline":
+                raise DomainError("node_offline", "node is offline", 409)
+            if node_state.lifecycle_state == "draining":
+                raise DomainError("node_draining", "node is draining", 409)
+            if int(node_state.share_paused) == 1:
+                raise DomainError(
+                    "node_share_paused", "node share is paused", 409)
+        if actor.actor_type == WORKER:
+            self._check_worker_owner(session, actor, worker)
+        daemon = self._require(
+            session, WorkerInstance, daemon_instance_id, "worker instance"
+        )
+        if daemon.worker_id != worker.id:
+            raise DomainError(
+                "invalid_daemon_binding",
+                "daemon_instance_id does not belong to node_id",
+                422,
+            )
+        self._assert_not_superseded(session, daemon)
+        if daemon.status != "online" or worker.status != "online":
+            raise DomainError(
+                "worker_offline", "node or daemon is not online", 409
+            )
+        if parent_instance_id is not None:
+            parent_inst = self._require_agent_instance(session, parent_instance_id)
+            if parent_inst.project_id != project_id:
+                raise DomainError(
+                    "cross_project_mandate_denied",
+                    "parent instance belongs to another project",
+                    403,
+                )
+        bound_task_resolved = bound_task_id
+        task_row = None
+        if bound_task_id is not None:
+            task_row = self._require(session, Task, bound_task_id, "task")
+            if task_row.project_id != project_id:
+                raise DomainError(
+                    "cross_project_mandate_denied",
+                    "bound_task_id belongs to another project",
+                    403,
+                )
+        if bound_mandate_id is not None:
+            mandate_row = self._verify_active_mandate(
+                session,
+                bound_mandate_id,
+                project_id=project_id,
+                task=task_row,
+                profile_id=profile.id,
+            )
+            if bound_task_resolved is None:
+                bound_task_resolved = mandate_row.task_id
+        limits = self._effective_limits(
+            worker.resource_limits, daemon.resource_limits
+        )
+        if set(RESOURCE_LIMIT_UNITS) - set(limits):
+            raise DomainError(
+                "resource_exceeded",
+                "worker resource configuration is incomplete",
+                409,
+            )
+        occupied_slots = self._occupied_node_slots(session, worker.id)
+        slot_cap = int(limits["slots"])
+        if node_state is not None:
+            if node_state.hard_slot_limit is not None:
+                slot_cap = min(slot_cap, int(node_state.hard_slot_limit))
+            if node_state.max_concurrent_slots_override is not None:
+                slot_cap = min(
+                    slot_cap, int(node_state.max_concurrent_slots_override))
+        if slot_cap < 1 or occupied_slots >= slot_cap:
+            raise DomainError(
+                "resource_slot_exceeded",
+                "node physical execution slots exhausted",
+                409,
+            )
+        if self._limit_violations(daemon.last_metrics, limits):
+            raise DomainError(
+                "resource_exceeded",
+                "latest host metrics do not permit spawn",
+                409,
+            )
+        active_profile_count = session.execute(
+            select(func.count())
+            .select_from(AgentInstance)
+            .where(
+                AgentInstance.profile_id == profile.id,
+                AgentInstance.lifecycle_status.notin_(
+                    AGENT_INSTANCE_TERMINAL_STATUSES
+                ),
+            )
+        ).scalar_one()
+        if active_profile_count >= profile.max_concurrent_instances:
+            raise DomainError(
+                "profile_concurrency_exceeded",
+                "profile max_concurrent_instances limit reached",
+                409,
+            )
+        ts = now()
+        row = AgentInstance(
+            id=new_id("AIN"),
+            project_id=project_id,
+            profile_id=profile.id,
+            node_id=worker.id,
+            daemon_instance_id=daemon.instance_id,
+            parent_instance_id=parent_instance_id,
+            bound_task_id=bound_task_resolved,
+            bound_mandate_id=bound_mandate_id,
+            current_session_id=None,
+            lifecycle_status="created",
+            stop_reason=None,
+            started_at=None,
+            last_active_at=ts,
+            ended_at=None,
+            created_by=actor.actor_id,
+            created_at=ts,
+            updated_at=ts,
+            version=1,
+        )
+        session.add(row)
+        session.flush()
+        self._audit(
+            session,
+            actor_type=actor.actor_type,
+            actor_id=actor.actor_id,
+            action="agent.instance.spawned",
+            object_type="agent_instance",
+            object_id=row.id,
+            project_id=project_id,
+            payload={
+                "profile_id": profile.id,
+                "node_id": worker.id,
+                "daemon_instance_id": daemon.instance_id,
+            },
+        )
+        return row
+
+    def _evaluate_capability_admission_in_tx(
+        self,
+        session: Session,
+        actor: ActorContext,
+        *,
+        task: Task,
+        revision_id: str,
+        profile_id: str,
+        mandate_id: str,
+        node_id: str,
+        daemon_instance_id: str,
+        executor_kind: str,
+        model_id: str,
+        model_capabilities: list[str],
+        available_tools: list[str],
+        env_fingerprint: str,
+        required_capabilities: list[str],
+        required_tools: list[str] | None,
+        agent_instance_id: str,
+    ) -> dict:
+        """事务内能力准入判定与落账；调用方必须已开启事务，严禁 begin()。"""
+        decision = self._decide_capability(
+            session,
+            actor=actor,
+            task=task,
+            revision_id=revision_id,
+            profile_id=profile_id,
+            mandate_id=mandate_id,
+            node_id=node_id,
+            daemon_instance_id=daemon_instance_id,
+            executor_kind=executor_kind,
+            model_id=model_id,
+            model_capabilities=list(model_capabilities or []),
+            available_tools=list(available_tools or []),
+            env_fingerprint=env_fingerprint,
+            required_capabilities=list(required_capabilities or []),
+            required_tools=required_tools,
+            agent_instance_id=agent_instance_id,
+        )
+        fingerprint = {
+            "task_id": task.id,
+            "revision_id": revision_id,
+            "profile_id": profile_id,
+            "agent_instance_id": agent_instance_id,
+            "mandate_id": mandate_id,
+            "executor_kind": executor_kind,
+            "model_id": model_id,
+            "env_fingerprint": env_fingerprint,
+            "required_capabilities": list(required_capabilities or []),
+            "verdict": decision["verdict"],
+            "denial_code": decision["code"],
+            "matched_evidence_ids": decision["matched"],
+        }
+        digest = hashlib.sha256(
+            json.dumps(
+                fingerprint, sort_keys=True, separators=(",", ":")
+            ).encode("utf-8")
+        ).hexdigest()
+        session.add(
+            RuntimeCapabilityAdmission(
+                id=new_id("RCA"),
+                project_id=task.project_id,
+                task_id=task.id,
+                revision_id=revision_id,
+                profile_id=profile_id,
+                agent_instance_id=agent_instance_id,
+                mandate_id=mandate_id,
+                executor_kind=executor_kind,
+                model_id=model_id,
+                env_fingerprint=env_fingerprint,
+                required_capabilities_json=list(required_capabilities or []),
+                matched_evidence_ids_json=list(decision["matched"]),
+                verdict=decision["verdict"],
+                denial_code=decision["code"],
+                decision_sha256=digest,
+                created_by=actor.actor_id,
+                created_at=now(),
+            )
+        )
+        session.flush()
+        return decision
+
+    def _revoke_lease_in_tx(
+        self,
+        session: Session,
+        lease: ExecutionLease,
+        *,
+        reason: str,
+        actor: ActorContext | None = None,
+        status: str = "revoked",
+    ) -> None:
+        """事务内核销租约；调用方必须已开启事务，本函数不写 ``lease_handoffs``。"""
+        self._reclaim_lease(
+            session,
+            lease,
+            status=status,
+            reason=reason,
+            audit_actor_type=actor.actor_type if actor else "system",
+            audit_actor_id=actor.actor_id if actor else "system",
+        )
+
+    def _settle_reservations_in_tx(
+        self,
+        session: Session,
+        *,
+        instance_id: str,
+        revoked_lease_ids: list[str],
+        actor: ActorContext,
+    ) -> dict:
+        """实例排空时在同一写事务内按三类结算预算预留。
+
+        调用方必须已开启写事务；本函数不 ``begin()``，也不调用
+        ``settle_budget_reservation`` 等自带事务的外层公开入口。第 1 类
+        未提交释放 active slot 与 reserved_*；第 2 类已提交 actual 按真实
+        用量入 settled_*（差额归还）；第 3 类已提交 pending/unknown 全额转
+        conservative_held_*，严禁当 0 释放。
+        """
+        scope = [BudgetReservation.agent_instance_id == instance_id]
+        if revoked_lease_ids:
+            scope.append(BudgetReservation.lease_id.in_(revoked_lease_ids))
+        reservations = session.execute(
+            select(BudgetReservation)
+            .where(BudgetReservation.status == "reserved", or_(*scope))
+            .order_by(
+                BudgetReservation.pool_id,
+                BudgetReservation.envelope_id,
+                BudgetReservation.id,
+            )
+        ).scalars().all()
+        released: list[str] = []
+        settled: list[str] = []
+        conservative_held: list[str] = []
+        ts = now()
+        for res in reservations:
+            pool = self._require(session, BudgetPool, res.pool_id, "budget pool")
+            leaf = self._require(
+                session, TaskBudgetEnvelope, res.envelope_id, "budget envelope")
+            chain = self._lock_budget_chain(session, pool, leaf)
+            before_pool = self._budget_snapshot(pool)
+            pool.active_slots_held -= res.reserved_slots
+            pool.reserved_calls -= res.reserved_calls
+            pool.reserved_tokens -= res.reserved_tokens
+            pool.reserved_cost_micros -= res.reserved_cost_micros
+            for env_row in chain:
+                env_row.active_slots_held -= res.reserved_slots
+                env_row.reserved_calls -= res.reserved_calls
+                env_row.reserved_tokens -= res.reserved_tokens
+                env_row.reserved_cost_micros -= res.reserved_cost_micros
+            if res.dispatch_committed == 0:
+                event_kind = "release"
+                res.status = "released"
+                released.append(res.id)
+            elif res.usage_kind == "actual":
+                if (
+                    res.actual_calls > res.reserved_calls
+                    or res.actual_tokens > res.reserved_tokens
+                    or res.actual_cost_micros > res.reserved_cost_micros
+                ):
+                    res.overrun_recorded = 1
+                pool.settled_calls += res.actual_calls
+                pool.settled_tokens += res.actual_tokens
+                pool.settled_cost_micros += res.actual_cost_micros
+                for env_row in chain:
+                    env_row.settled_calls += res.actual_calls
+                    env_row.settled_tokens += res.actual_tokens
+                    env_row.settled_cost_micros += res.actual_cost_micros
+                event_kind = "settle"
+                res.status = "settled"
+                res.settled_at = ts
+                settled.append(res.id)
+            else:
+                pool.conservative_held_calls += res.reserved_calls
+                pool.conservative_held_tokens += res.reserved_tokens
+                pool.conservative_held_cost_micros += res.reserved_cost_micros
+                for env_row in chain:
+                    env_row.conservative_held_calls += res.reserved_calls
+                    env_row.conservative_held_tokens += res.reserved_tokens
+                    env_row.conservative_held_cost_micros += (
+                        res.reserved_cost_micros)
+                res.held_calls = res.reserved_calls
+                res.held_tokens = res.reserved_tokens
+                res.held_cost_micros = res.reserved_cost_micros
+                res.usage_kind = "unknown"
+                event_kind = "hold_unknown"
+                res.status = "conservative_held"
+                conservative_held.append(res.id)
+            pool.version += 1
+            pool.updated_at = ts
+            for env_row in chain:
+                env_row.version += 1
+                env_row.updated_at = ts
+            res.active_slot_held = 0
+            res.settlement_idempotency_key = (
+                f"instance_drained:{instance_id}:{res.id}")
+            res.updated_at = ts
+            res.version += 1
+            self._budget_ledger(
+                session,
+                event_kind=event_kind,
+                reservation_id=res.id,
+                project_id=res.project_id,
+                pool_id=res.pool_id,
+                envelope_id=res.envelope_id,
+                actor_type=actor.actor_type,
+                actor_id=actor.actor_id,
+                before={"pool": before_pool},
+                after={"pool": self._budget_snapshot(pool)},
+                payload={
+                    "reason": "instance_drained",
+                    "usage_kind": res.usage_kind,
+                    "dispatch_committed": res.dispatch_committed,
+                },
+            )
+        return {
+            "released": released,
+            "settled": settled,
+            "conservative_held": conservative_held,
+        }
+
     @staticmethod
     def _validate_str_list(values, field: str) -> list[str]:
         if not isinstance(values, list) or any(
@@ -11329,145 +11723,16 @@ class LedgerService:
                 )
 
                 def action():
-                    profile = self._require(
-                        session, AgentProfile, profile_id, "agent profile"
-                    )
-                    if profile.project_id != project_id:
-                        raise DomainError(
-                            "forbidden", "profile does not belong to project", 403
-                        )
-                    if profile.status != "active":
-                        raise DomainError(
-                            "profile_disabled",
-                            "agent profile is disabled or archived",
-                            409,
-                        )
-                    worker = self._require(session, Worker, node_id, "worker")
-                    if actor.actor_type == WORKER:
-                        self._check_worker_owner(session, actor, worker)
-                    daemon = self._require(
-                        session, WorkerInstance, daemon_instance_id, "worker instance"
-                    )
-                    if daemon.worker_id != worker.id:
-                        raise DomainError(
-                            "invalid_daemon_binding",
-                            "daemon_instance_id does not belong to node_id",
-                            422,
-                        )
-                    self._assert_not_superseded(session, daemon)
-                    if daemon.status != "online" or worker.status != "online":
-                        raise DomainError(
-                            "worker_offline", "node or daemon is not online", 409
-                        )
-                    if parent_instance_id is not None:
-                        parent_inst = self._require_agent_instance(
-                            session, parent_instance_id
-                        )
-                        if parent_inst.project_id != project_id:
-                            raise DomainError(
-                                "cross_project_mandate_denied",
-                                "parent instance belongs to another project",
-                                403,
-                            )
-                    task_row = None
-                    if bound_task_id is not None:
-                        task_row = self._require(session, Task, bound_task_id, "task")
-                        if task_row.project_id != project_id:
-                            raise DomainError(
-                                "cross_project_mandate_denied",
-                                "bound_task_id belongs to another project",
-                                403,
-                            )
-                    if bound_mandate_id is not None:
-                        mandate_row = self._verify_active_mandate(
-                            session,
-                            bound_mandate_id,
-                            project_id=project_id,
-                            task=task_row,
-                            profile_id=profile.id,
-                        )
-                        if task_row is None:
-                            bound_task_resolved = mandate_row.task_id
-                        else:
-                            bound_task_resolved = task_row.id
-                    else:
-                        bound_task_resolved = bound_task_id
-
-                    limits = self._effective_limits(
-                        worker.resource_limits, daemon.resource_limits
-                    )
-                    if set(RESOURCE_LIMIT_UNITS) - set(limits):
-                        raise DomainError(
-                            "resource_exceeded",
-                            "worker resource configuration is incomplete",
-                            409,
-                        )
-                    occupied_slots = self._occupied_node_slots(session, worker.id)
-                    if limits["slots"] < 1 or occupied_slots >= limits["slots"]:
-                        raise DomainError(
-                            "resource_slot_exceeded",
-                            "node physical execution slots exhausted",
-                            409,
-                        )
-                    if self._limit_violations(daemon.last_metrics, limits):
-                        raise DomainError(
-                            "resource_exceeded",
-                            "latest host metrics do not permit spawn",
-                            409,
-                        )
-                    active_profile_count = session.execute(
-                        select(func.count())
-                        .select_from(AgentInstance)
-                        .where(
-                            AgentInstance.profile_id == profile.id,
-                            AgentInstance.lifecycle_status.notin_(
-                                AGENT_INSTANCE_TERMINAL_STATUSES
-                            ),
-                        )
-                    ).scalar_one()
-                    if active_profile_count >= profile.max_concurrent_instances:
-                        raise DomainError(
-                            "profile_concurrency_exceeded",
-                            "profile max_concurrent_instances limit reached",
-                            409,
-                        )
-
-                    ts = now()
-                    row = AgentInstance(
-                        id=new_id("AIN"),
-                        project_id=project_id,
-                        profile_id=profile.id,
-                        node_id=worker.id,
-                        daemon_instance_id=daemon.instance_id,
-                        parent_instance_id=parent_instance_id,
-                        bound_task_id=bound_task_resolved,
-                        bound_mandate_id=bound_mandate_id,
-                        current_session_id=None,
-                        lifecycle_status="created",
-                        stop_reason=None,
-                        started_at=None,
-                        last_active_at=ts,
-                        ended_at=None,
-                        created_by=actor.actor_id,
-                        created_at=ts,
-                        updated_at=ts,
-                        version=1,
-                    )
-                    session.add(row)
-                    session.flush()
-                    self._audit(
+                    row = self._spawn_agent_instance_in_tx(
                         session,
-                        actor_type=actor.actor_type,
-                        actor_id=actor.actor_id,
-                        action="agent.instance.spawned",
-                        object_type="agent_instance",
-                        object_id=row.id,
-                        project_id=project_id,
-                        payload={
-                            "profile_id": profile.id,
-                            "node_id": worker.id,
-                            "daemon_instance_id": daemon.instance_id,
-                        },
+                        actor,
+                        project_id,
+                        profile_id=profile_id,
+                        node_id=node_id,
+                        daemon_instance_id=daemon_instance_id,
+                        parent_instance_id=parent_instance_id,
+                        bound_task_id=bound_task_id,
+                        bound_mandate_id=bound_mandate_id,
                     )
                     return {"agent_instance": _agent_instance(row)}
 
