@@ -80,6 +80,9 @@ from .schemas import (
     MemoryReferenceCreate,
     ContextUsageRecord,
     SessionBudgetConfigUpsert,
+    SessionCheckpointCreate,
+    SessionHandoffRecover,
+    SessionRotate,
     SubPrdCreate,
 )
 from .schemas import (
@@ -2545,6 +2548,72 @@ def record_context_usage_endpoint(
         measurement_kind=body.measurement_kind,
         conservative_upper_bound_tokens=body.conservative_upper_bound_tokens,
         expected_version=body.expected_version,
+        idempotency_key=idempotency_key or "",
+    )
+
+
+@router.post("/sessions/{session_id}/checkpoints")
+def create_session_checkpoint_endpoint(
+    session_id: str,
+    body: SessionCheckpointCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.checkpoint_session(
+        actor, session_id,
+        checkpoint_ref=body.checkpoint_ref,
+        checkpoint_sha256=body.checkpoint_sha256,
+        idempotency_key=idempotency_key or "",
+    )
+
+
+@router.get("/sessions/{session_id}/checkpoints")
+def list_session_checkpoints_endpoint(
+    session_id: str,
+    limit: int = 50,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_session_checkpoints(actor, session_id, limit=limit)
+
+
+@router.post("/sessions/{session_id}/rotate")
+def rotate_session_endpoint(
+    session_id: str,
+    body: SessionRotate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.rotate_session(
+        actor, session_id,
+        reason=body.reason,
+        handoff_packet=body.handoff_packet,
+        idempotency_key=idempotency_key or "",
+    )
+
+
+@router.get("/session-handoffs/{handoff_id}")
+def get_session_handoff_endpoint(
+    handoff_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_session_handoff(actor, handoff_id)
+
+
+@router.post("/session-handoffs/{handoff_id}/recover")
+def recover_session_endpoint(
+    handoff_id: str,
+    body: SessionHandoffRecover,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.recover_session(
+        actor, handoff_id,
+        new_session_id=body.new_session_id,
         idempotency_key=idempotency_key or "",
     )
 

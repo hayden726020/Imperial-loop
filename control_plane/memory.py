@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 
 from sqlalchemy import and_, or_, select, text, update
@@ -23,7 +24,9 @@ from .models import (
     ContextAssessment,
     EventDelivery,
     EventReference,
+    EventSubscription,
     EventThread,
+    ExecutionLease,
     GitDelivery,
     IdempotencyKey,
     KnowledgeEntry,
@@ -33,9 +36,12 @@ from .models import (
     ProjectMembership,
     RouterInbox,
     SessionBudgetConfig,
+    SessionCheckpoint,
     SessionContextState,
+    SessionHandoffPacket,
     Skill,
     Task,
+    TaskMandate,
     TaskRevision,
 )
 from .service import (
@@ -2034,3 +2040,814 @@ def record_context_usage(
             session, scope, idempotency_key, request, action)
         result["deduped"] = existing_idem is not None
         return result
+
+
+# ---------------------------------------------------------------------------
+# P4-S4 Session 检查点、强制轮转、标准交接包与恢复
+# ---------------------------------------------------------------------------
+
+HANDOFF_STRING_FIELDS = ("goal_acceptance_ref", "git_sha")
+HANDOFF_LIST_FIELDS = (
+    "changed_refs", "evidence_refs", "unfinished", "knowledge_refs",
+    "spill_refs", "pending_external_side_effects")
+HANDOFF_REQUIRED_FIELDS = (
+    HANDOFF_STRING_FIELDS + HANDOFF_LIST_FIELDS + ("environment",))
+HANDOFF_TERMINAL_TASK_STATES = (
+    "completed", "cancelled", "archived", "failed")
+
+
+class _RecoveryBlocked(Exception):
+    """内部信号：恢复校验失败，需在独立事务落 ``blocked`` 后再返 409。"""
+
+    def __init__(self, reason: str, *, already: bool = False):
+        super().__init__(reason)
+        self.reason = reason
+        self.already = already
+
+
+def _checkpoint_view(row: SessionCheckpoint) -> dict:
+    return {
+        "checkpoint_id": row.checkpoint_id,
+        "project_id": row.project_id,
+        "session_id": row.session_id,
+        "artifact_id": row.artifact_id,
+        "checkpoint_seq": row.checkpoint_seq,
+        "idempotency_key": row.idempotency_key,
+        "created_by": row.created_by,
+        "created_at": row.created_at,
+        "version": row.version,
+    }
+
+
+def _handoff_view(row: SessionHandoffPacket) -> dict:
+    return {
+        "handoff_id": row.handoff_id,
+        "project_id": row.project_id,
+        "task_id": row.task_id,
+        "revision_id": row.revision_id,
+        "mandate_id": row.mandate_id,
+        "previous_session_id": row.previous_session_id,
+        "new_session_id": row.new_session_id,
+        "old_lease_end_proof": row.old_lease_end_proof,
+        "goal_acceptance_ref": row.goal_acceptance_ref,
+        "git_sha": row.git_sha,
+        "changed_refs_json": row.changed_refs_json,
+        "evidence_refs_json": row.evidence_refs_json,
+        "unfinished_json": row.unfinished_json,
+        "environment_json": row.environment_json,
+        "knowledge_refs_json": row.knowledge_refs_json,
+        "spill_refs_json": row.spill_refs_json,
+        "pending_external_side_effects_json": (
+            row.pending_external_side_effects_json),
+        "credential_scan": row.credential_scan,
+        "recovery_status": row.recovery_status,
+        "blocked_reason": row.blocked_reason,
+        "created_by": row.created_by,
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
+        "version": row.version,
+    }
+
+
+def _validate_handoff_packet(packet) -> dict:
+    if not isinstance(packet, dict):
+        raise DomainError(
+            "validation_error", "handoff_packet must be an object", 422)
+    if "new_session_id" in packet:
+        raise DomainError(
+            "validation_error",
+            "new_session_id is issued by the server and must not be supplied",
+            422)
+    for name in HANDOFF_REQUIRED_FIELDS:
+        if name not in packet or packet[name] is None:
+            raise DomainError(
+                "session_handoff_incomplete",
+                f"handoff_packet.{name} is required", 422)
+    for name in HANDOFF_STRING_FIELDS:
+        value = packet[name]
+        if not isinstance(value, str) or not value.strip():
+            raise DomainError(
+                "session_handoff_incomplete",
+                f"handoff_packet.{name} is required", 422)
+    for name in HANDOFF_LIST_FIELDS:
+        value = packet[name]
+        if not isinstance(value, list) or any(
+            not isinstance(item, str) or not item.strip() for item in value
+        ):
+            raise DomainError(
+                "validation_error",
+                f"handoff_packet.{name} must be a list of strings", 422)
+    environment = packet["environment"]
+    if not isinstance(environment, dict):
+        raise DomainError(
+            "validation_error",
+            "handoff_packet.environment must be an object", 422)
+    return packet
+
+
+def _spill_ref_ids(raw) -> list[str]:
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    ids = []
+    for item in parsed:
+        if isinstance(item, str) and item:
+            ids.append(item)
+        elif isinstance(item, dict) and isinstance(
+                item.get("artifact_id"), str):
+            ids.append(item["artifact_id"])
+    return ids
+
+
+def _session_has_restricted_artifact(session, session_id: str) -> bool:
+    return session.execute(
+        select(MemoryArtifact.artifact_id).where(
+            MemoryArtifact.session_id == session_id,
+            MemoryArtifact.visibility_scope == "restricted_test",
+        ).limit(1)
+    ).first() is not None
+
+
+def _handoff_restricted_for_worker(session, packet: SessionHandoffPacket) -> bool:
+    for session_id in (packet.previous_session_id, packet.new_session_id):
+        if _session_has_restricted_artifact(session, session_id):
+            return True
+    refs: list[str] = []
+    for raw in (
+        packet.spill_refs_json,
+        packet.evidence_refs_json,
+        packet.changed_refs_json,
+        packet.knowledge_refs_json,
+    ):
+        refs.extend(_spill_ref_ids(raw))
+    for ref in refs:
+        artifact = session.get(MemoryArtifact, ref)
+        if (artifact is not None
+                and artifact.visibility_scope == "restricted_test"):
+            return True
+    return False
+
+
+def _load_handoff_for_actor(
+    service, session, actor: ActorContext, handoff_id: str
+) -> SessionHandoffPacket:
+    row = session.get(SessionHandoffPacket, handoff_id)
+    if row is None:
+        raise DomainError(
+            "session_handoff_not_found", "session handoff not found", 404)
+    if actor.actor_type != SUPREME:
+        membership = session.execute(
+            select(ProjectMembership).where(
+                ProjectMembership.project_id == row.project_id,
+                ProjectMembership.actor_id == actor.actor_id,
+            )
+        ).scalar_one_or_none()
+        if membership is None:
+            raise DomainError(
+                "session_handoff_not_found", "session handoff not found", 404)
+    return row
+
+
+def _audit_handoff_secret_rejected(service, actor: ActorContext,
+                                   project_id: str, object_id: str = "-") -> None:
+    with service.database.session(allow_reentrant=True) as session, session.begin():
+        service._audit(
+            session,
+            actor_type=actor.actor_type,
+            actor_id=actor.actor_id,
+            action="memory.handoff.secret_rejected",
+            object_type="session_handoff_packet",
+            object_id=object_id,
+            project_id=project_id,
+            payload={"reason": "credential pattern detected"},
+        )
+
+
+def _audit_checkpoint_secret_rejected(
+    service, actor: ActorContext, project_id: str, object_id: str = "-"
+) -> None:
+    with service.database.session(allow_reentrant=True) as session, session.begin():
+        service._audit(
+            session,
+            actor_type=actor.actor_type,
+            actor_id=actor.actor_id,
+            action="memory.artifact.secret_rejected",
+            object_type="session_checkpoint",
+            object_id=object_id,
+            project_id=project_id,
+            payload={"reason": "credential pattern detected"},
+        )
+
+
+def _persist_handoff_blocked(
+    service, handoff_id: str, reason: str
+) -> dict | None:
+    with service.database.session(allow_reentrant=True) as session, session.begin():
+        row = session.get(SessionHandoffPacket, handoff_id)
+        if row is None:
+            return None
+        if row.recovery_status != "pending":
+            return _handoff_view(row)
+        row.recovery_status = "blocked"
+        row.blocked_reason = reason[:2000]
+        row.updated_at = now()
+        row.version += 1
+        service._audit(
+            session,
+            actor_type="system",
+            actor_id="system",
+            action="session.handoff.blocked",
+            object_type="session_handoff_packet",
+            object_id=handoff_id,
+            project_id=row.project_id,
+            payload={"reason": row.blocked_reason},
+        )
+        session.flush()
+        return _handoff_view(row)
+
+
+def checkpoint_session(
+    service,
+    actor: ActorContext,
+    session_id: str,
+    *,
+    checkpoint_ref: str,
+    checkpoint_sha256: str,
+    idempotency_key: str | None,
+) -> dict:
+    service._precheck_actor_type(actor, "session.checkpoint.write")
+    _validate_storage_ref(checkpoint_ref)
+    _validate_sha256(checkpoint_sha256, "checkpoint_sha256")
+    if not idempotency_key or not idempotency_key.strip():
+        raise DomainError(
+            "idempotency_key_required", "Idempotency-Key is required", 422)
+
+    project_id_for_audit: str | None = None
+    try:
+        with service.database.session() as session, session.begin():
+            sess = _load_session_for_actor(service, session, actor, session_id)
+            project_id_for_audit = sess.project_id
+            _authorize_write(
+                service, session, actor, "session.checkpoint.write",
+                sess.project_id)
+            request = {
+                "session_id": sess.id,
+                "checkpoint_ref": checkpoint_ref,
+                "checkpoint_sha256": checkpoint_sha256,
+                "actor_id": actor.actor_id,
+            }
+            scope = f"session.checkpoint.write:{sess.project_id}:{sess.id}"
+            existing_idem = session.execute(
+                select(IdempotencyKey).where(
+                    IdempotencyKey.scope == scope,
+                    IdempotencyKey.key == idempotency_key,
+                )
+            ).scalar_one_or_none()
+
+            def action() -> dict:
+                if sess.status != "active":
+                    raise DomainError(
+                        "context_budget_exceeded",
+                        "inactive session no longer accepts context usage",
+                        409)
+                if _looks_secret(checkpoint_ref):
+                    raise DomainError(
+                        "memory_secret_forbidden",
+                        "credential content must not be persisted", 422)
+                state = _ensure_context_state(session, sess)
+                if state.state in ("rotated", "blocked"):
+                    raise DomainError(
+                        "context_budget_exceeded",
+                        "session context no longer accepts checkpoints", 409)
+                duplicate = session.execute(
+                    select(SessionCheckpoint).where(
+                        SessionCheckpoint.project_id == sess.project_id,
+                        SessionCheckpoint.idempotency_key == idempotency_key,
+                    )
+                ).scalar_one_or_none()
+                if duplicate is not None:
+                    raise DomainError(
+                        "idempotency_conflict",
+                        "the same idempotency key was used with a different payload",
+                        409)
+                ts = now()
+                artifact = MemoryArtifact(
+                    artifact_id=new_id("ART"),
+                    project_id=sess.project_id,
+                    task_id=sess.task_id,
+                    session_id=sess.id,
+                    event_id=None,
+                    artifact_kind="checkpoint",
+                    storage_mode="inline",
+                    storage_ref=checkpoint_ref,
+                    storage_sha256=checkpoint_sha256,
+                    raw_preserved=1,
+                    byte_size=len(checkpoint_ref.encode("utf-8")),
+                    token_estimate=None,
+                    measurement_kind="unknown",
+                    visibility_scope="project_internal",
+                    retention_class="session",
+                    ttl_at=None,
+                    credential_scan="clean",
+                    idempotency_key=f"checkpoint:{new_id('CPART')}",
+                    created_by=actor.actor_id,
+                    created_at=ts,
+                    version=1,
+                )
+                session.add(artifact)
+                session.flush()
+                last_seq = session.execute(
+                    select(SessionCheckpoint.checkpoint_seq).where(
+                        SessionCheckpoint.session_id == sess.id,
+                    ).order_by(
+                        SessionCheckpoint.checkpoint_seq.desc()
+                    ).limit(1)
+                ).scalar_one_or_none()
+                checkpoint = SessionCheckpoint(
+                    checkpoint_id=new_id("CP"),
+                    project_id=sess.project_id,
+                    session_id=sess.id,
+                    artifact_id=artifact.artifact_id,
+                    checkpoint_seq=(last_seq or 0) + 1,
+                    idempotency_key=idempotency_key,
+                    created_by=actor.actor_id,
+                    created_at=ts,
+                    version=1,
+                )
+                session.add(checkpoint)
+                session.flush()
+                refreshed = session.execute(
+                    update(SessionContextState)
+                    .where(
+                        SessionContextState.session_id == sess.id,
+                        SessionContextState.version == state.version,
+                    )
+                    .values(
+                        last_checkpoint_id=checkpoint.checkpoint_id,
+                        updated_at=ts,
+                        version=state.version + 1,
+                    )
+                )
+                if refreshed.rowcount != 1:
+                    raise DomainError(
+                        "session_context_stale",
+                        "session context state was updated concurrently", 409)
+                session.refresh(state)
+
+                spills = []
+                sources = session.execute(
+                    select(MemoryArtifact).where(
+                        MemoryArtifact.session_id == sess.id,
+                        MemoryArtifact.artifact_kind == "raw",
+                        MemoryArtifact.storage_mode == "inline",
+                        MemoryArtifact.byte_size > DEFAULT_INLINE_BUDGET_BYTES,
+                    )
+                ).scalars().all()
+                for source in sources:
+                    _create_spill_rows(
+                        service, session, actor, source,
+                        source.storage_ref, source.storage_sha256,
+                        source.byte_size, source.token_estimate)
+                    _mark_source_spilled(session, source)
+                    spills.append(source.artifact_id)
+                service._audit(
+                    session,
+                    actor_type=actor.actor_type,
+                    actor_id=actor.actor_id,
+                    action="session.checkpoint.created",
+                    object_type="session_checkpoint",
+                    object_id=checkpoint.checkpoint_id,
+                    project_id=sess.project_id,
+                    payload={
+                        "session_id": sess.id,
+                        "checkpoint_seq": checkpoint.checkpoint_seq,
+                        "spills": spills,
+                    },
+                )
+                session.flush()
+                return {
+                    "checkpoint": _checkpoint_view(checkpoint),
+                    "artifact": _artifact_view(artifact),
+                    "spills": spills,
+                    "deduped": False,
+                }
+
+            result = service._idempotent(
+                session, scope, idempotency_key, request, action)
+            result["deduped"] = existing_idem is not None
+            return result
+    except DomainError as exc:
+        if exc.code == "memory_secret_forbidden":
+            _audit_checkpoint_secret_rejected(
+                service, actor, project_id_for_audit or "-", session_id)
+        raise
+    except IntegrityError:
+        raise DomainError(
+            "idempotency_conflict",
+            "the same idempotency key was used with a different payload",
+            409)
+
+
+def list_session_checkpoints(
+    service,
+    actor: ActorContext,
+    session_id: str,
+    *,
+    limit: int = 50,
+) -> dict:
+    service._precheck_actor_type(actor, "session.checkpoint.read")
+    if not _is_int(limit) or not (1 <= limit <= 200):
+        raise DomainError("validation_error", "limit must be 1..200", 422)
+    with service.database.session() as session, session.begin():
+        sess = _load_session_for_actor(service, session, actor, session_id)
+        service._authorize(
+            session, actor, "session.checkpoint.read", sess.project_id)
+        if (actor.actor_type == WORKER
+                and _session_has_restricted_artifact(session, sess.id)):
+            raise DomainError("session_not_found", "session not found", 404)
+        rows = session.execute(
+            select(SessionCheckpoint).where(
+                SessionCheckpoint.session_id == sess.id,
+            ).order_by(
+                SessionCheckpoint.checkpoint_seq.asc()
+            ).limit(limit)
+        ).scalars().all()
+        return {
+            "checkpoints": [_checkpoint_view(row) for row in rows],
+            "count": len(rows),
+        }
+
+
+def get_session_handoff(
+    service, actor: ActorContext, handoff_id: str
+) -> dict:
+    service._precheck_actor_type(actor, "session.handoff.read")
+    with service.database.session() as session, session.begin():
+        packet = _load_handoff_for_actor(service, session, actor, handoff_id)
+        service._authorize(
+            session, actor, "session.handoff.read", packet.project_id)
+        if (actor.actor_type == WORKER
+                and _handoff_restricted_for_worker(session, packet)):
+            raise DomainError(
+                "session_handoff_not_found", "session handoff not found", 404)
+        return _handoff_view(packet)
+
+
+def rotate_session(
+    service,
+    actor: ActorContext,
+    session_id: str,
+    *,
+    reason: str,
+    handoff_packet: dict,
+    idempotency_key: str | None,
+) -> dict:
+    service._precheck_actor_type(actor, "session.rotate")
+    if not isinstance(reason, str) or not reason.strip():
+        raise DomainError("validation_error", "reason is required", 422)
+    if len(reason.strip()) > 500:
+        raise DomainError(
+            "validation_error", "reason must be at most 500 characters", 422)
+    _validate_handoff_packet(handoff_packet)
+    if not idempotency_key or not idempotency_key.strip():
+        raise DomainError(
+            "idempotency_key_required", "Idempotency-Key is required", 422)
+
+    project_id_for_audit: str | None = None
+    try:
+        with service.database.session() as session, session.begin():
+            sess = _load_session_for_actor(service, session, actor, session_id)
+            project_id_for_audit = sess.project_id
+            _authorize_write(
+                service, session, actor, "session.rotate", sess.project_id)
+            request = {
+                "session_id": sess.id,
+                "reason": reason.strip(),
+                "handoff_packet": handoff_packet,
+                "actor_id": actor.actor_id,
+            }
+            scope = f"session.rotate:{sess.project_id}:{sess.id}"
+            existing_idem = session.execute(
+                select(IdempotencyKey).where(
+                    IdempotencyKey.scope == scope,
+                    IdempotencyKey.key == idempotency_key,
+                )
+            ).scalar_one_or_none()
+
+            def action() -> dict:
+                packet_text = json.dumps(
+                    handoff_packet, ensure_ascii=False, sort_keys=True)
+                if _looks_secret(packet_text):
+                    raise DomainError(
+                        "session_handoff_credential_forbidden",
+                        "handoff packet must not contain long-lived credentials",
+                        422)
+                duplicate = session.execute(
+                    select(SessionHandoffPacket).where(
+                        SessionHandoffPacket.project_id == sess.project_id,
+                        SessionHandoffPacket.idempotency_key == idempotency_key,
+                    )
+                ).scalar_one_or_none()
+                if duplicate is not None:
+                    raise DomainError(
+                        "idempotency_conflict",
+                        "the same idempotency key was used with a different payload",
+                        409)
+                if sess.status != "active":
+                    raise DomainError(
+                        "session_rotation_conflict",
+                        "session is no longer active", 409)
+                inst = session.get(AgentInstance, sess.agent_instance_id)
+                if inst is None or inst.current_session_id != sess.id:
+                    raise DomainError(
+                        "session_rotation_conflict",
+                        "agent instance no longer points at the active session",
+                        409)
+                state = _ensure_context_state(session, sess)
+                active_lease = session.execute(
+                    select(ExecutionLease.lease_id).where(
+                        ExecutionLease.agent_instance_id == inst.id,
+                        ExecutionLease.status == "active",
+                    ).limit(1)
+                ).first()
+                if active_lease is not None:
+                    raise DomainError(
+                        "session_rotation_conflict",
+                        "agent instance still holds an active execution lease",
+                        409)
+                ts = now()
+                handoff_id = new_id("HND")
+                rows = service._rotate_session_in_tx(
+                    session, actor, inst,
+                    expected_session_id=sess.id,
+                    close_reason=reason.strip(),
+                    handoff_ref=handoff_id,
+                    conflict_code="session_rotation_conflict",
+                    active_lease_policy="conflict",
+                    version_conflict_code="session_rotation_conflict",
+                )
+                old_sess = rows["old_sess"]
+                new_sess = rows["new_sess"]
+                rotated = session.execute(
+                    update(SessionContextState)
+                    .where(
+                        SessionContextState.session_id == old_sess.id,
+                        SessionContextState.version == state.version,
+                    )
+                    .values(
+                        state="rotated",
+                        updated_at=ts,
+                        version=state.version + 1,
+                    )
+                )
+                if rotated.rowcount != 1:
+                    raise DomainError(
+                        "session_context_stale",
+                        "session context state was updated concurrently", 409)
+
+                latest_lease = session.execute(
+                    select(ExecutionLease).where(
+                        ExecutionLease.agent_instance_id == inst.id,
+                    ).order_by(
+                        ExecutionLease.acquired_at.desc(),
+                        ExecutionLease.lease_id.desc(),
+                    ).limit(1)
+                ).scalar_one_or_none()
+                proof = {
+                    "lease_id": latest_lease.lease_id if latest_lease else None,
+                    "status": latest_lease.status if latest_lease else "absent",
+                    "version": latest_lease.version if latest_lease else None,
+                    "ended_at": (
+                        (latest_lease.released_at or latest_lease.revoked_at
+                         or latest_lease.expires_at)
+                        if latest_lease else None),
+                    "verified_at": ts,
+                }
+                task = (
+                    session.get(Task, new_sess.task_id)
+                    if new_sess.task_id is not None else None)
+                packet = SessionHandoffPacket(
+                    handoff_id=handoff_id,
+                    project_id=sess.project_id,
+                    task_id=new_sess.task_id,
+                    revision_id=(
+                        task.current_revision_id if task is not None else None),
+                    mandate_id=new_sess.mandate_id,
+                    previous_session_id=old_sess.id,
+                    new_session_id=new_sess.id,
+                    old_lease_end_proof=json.dumps(proof, sort_keys=True),
+                    goal_acceptance_ref=handoff_packet["goal_acceptance_ref"],
+                    git_sha=handoff_packet["git_sha"],
+                    changed_refs_json=json.dumps(
+                        handoff_packet.get("changed_refs", []),
+                        ensure_ascii=False),
+                    evidence_refs_json=json.dumps(
+                        handoff_packet.get("evidence_refs", []),
+                        ensure_ascii=False),
+                    unfinished_json=json.dumps(
+                        handoff_packet.get("unfinished", []),
+                        ensure_ascii=False),
+                    environment_json=json.dumps(
+                        handoff_packet.get("environment", {}),
+                        ensure_ascii=False, sort_keys=True),
+                    knowledge_refs_json=json.dumps(
+                        handoff_packet.get("knowledge_refs", []),
+                        ensure_ascii=False),
+                    spill_refs_json=json.dumps(
+                        handoff_packet.get("spill_refs", []),
+                        ensure_ascii=False),
+                    pending_external_side_effects_json=json.dumps(
+                        handoff_packet.get(
+                            "pending_external_side_effects", []),
+                        ensure_ascii=False),
+                    credential_scan="clean",
+                    recovery_status="pending",
+                    blocked_reason=None,
+                    idempotency_key=idempotency_key,
+                    created_by=actor.actor_id,
+                    created_at=ts,
+                    updated_at=ts,
+                    version=1,
+                )
+                session.add(packet)
+                session.flush()
+                old_sess.handoff_ref = handoff_id
+                session.flush()
+                new_state = _ensure_context_state(session, new_sess)
+                service._audit(
+                    session,
+                    actor_type=actor.actor_type,
+                    actor_id=actor.actor_id,
+                    action="session.rotated",
+                    object_type="agent_session",
+                    object_id=new_sess.id,
+                    project_id=sess.project_id,
+                    payload={
+                        "previous_session_id": old_sess.id,
+                        "new_session_id": new_sess.id,
+                        "handoff_id": handoff_id,
+                    },
+                )
+                session.flush()
+                return {
+                    "previous_session_id": old_sess.id,
+                    "new_session_id": new_sess.id,
+                    "handoff_id": handoff_id,
+                    "handoff": _handoff_view(packet),
+                    "context_state": _context_state_view(new_state),
+                    "deduped": False,
+                }
+
+            result = service._idempotent(
+                session, scope, idempotency_key, request, action)
+            result["deduped"] = existing_idem is not None
+            return result
+    except DomainError as exc:
+        if exc.code == "session_handoff_credential_forbidden":
+            _audit_handoff_secret_rejected(
+                service, actor, project_id_for_audit or "-",
+                object_id=session_id)
+        raise
+    except IntegrityError:
+        raise DomainError(
+            "idempotency_conflict",
+            "the same idempotency key was used with a different payload",
+            409)
+
+
+def recover_session(
+    service,
+    actor: ActorContext,
+    handoff_id: str,
+    *,
+    new_session_id: str | None = None,
+    idempotency_key: str | None,
+) -> dict:
+    service._precheck_actor_type(actor, "session.recover")
+    if new_session_id is not None and (
+        not isinstance(new_session_id, str) or not new_session_id.strip()
+    ):
+        raise DomainError(
+            "validation_error", "new_session_id is invalid", 422)
+    if not idempotency_key or not idempotency_key.strip():
+        raise DomainError(
+            "idempotency_key_required", "Idempotency-Key is required", 422)
+
+    try:
+        with service.database.session() as session, session.begin():
+            packet = _load_handoff_for_actor(
+                service, session, actor, handoff_id)
+            _authorize_write(
+                service, session, actor, "session.recover", packet.project_id)
+            request = {
+                "handoff_id": handoff_id,
+                "new_session_id": new_session_id,
+                "actor_id": actor.actor_id,
+            }
+            scope = f"session.recover:{packet.project_id}:{handoff_id}"
+            existing_idem = session.execute(
+                select(IdempotencyKey).where(
+                    IdempotencyKey.scope == scope,
+                    IdempotencyKey.key == idempotency_key,
+                )
+            ).scalar_one_or_none()
+
+            def action() -> dict:
+                if packet.recovery_status == "recovered":
+                    if (new_session_id is not None
+                            and new_session_id != packet.new_session_id):
+                        raise _RecoveryBlocked(
+                            "target session does not match the handoff packet")
+                    return _handoff_view(packet)
+                if packet.recovery_status == "blocked":
+                    raise _RecoveryBlocked(
+                        packet.blocked_reason or "handoff recovery was blocked",
+                        already=True)
+                if (new_session_id is not None
+                        and new_session_id != packet.new_session_id):
+                    raise _RecoveryBlocked(
+                        "target session does not match the handoff packet")
+                target = session.get(AgentSession, packet.new_session_id)
+                if target is None or target.status != "active":
+                    raise _RecoveryBlocked(
+                        "target session is not active")
+                inst = session.get(AgentInstance, target.agent_instance_id)
+                if inst is None or inst.current_session_id != target.id:
+                    raise _RecoveryBlocked(
+                        "phase 3 subscription continuity is not preserved")
+                if packet.task_id is not None:
+                    task = session.get(Task, packet.task_id)
+                    if task is None:
+                        raise _RecoveryBlocked(
+                            "task not found for handoff")
+                    if task.lifecycle_status in HANDOFF_TERMINAL_TASK_STATES:
+                        raise _RecoveryBlocked(
+                            "task is not in a recoverable state")
+                if packet.mandate_id is not None:
+                    mandate = session.get(TaskMandate, packet.mandate_id)
+                    if mandate is None or mandate.status != "active":
+                        raise _RecoveryBlocked(
+                            "mandate is not active")
+                    subscriptions = session.execute(
+                        select(EventSubscription).where(
+                            EventSubscription.mandate_id == packet.mandate_id,
+                        )
+                    ).scalars().all()
+                    if subscriptions and not any(
+                            row.status == "active" for row in subscriptions):
+                        raise _RecoveryBlocked(
+                            "phase 3 subscription continuity is not preserved")
+                for artifact_id in _spill_ref_ids(packet.spill_refs_json):
+                    artifact = session.get(MemoryArtifact, artifact_id)
+                    if artifact is None:
+                        raise _RecoveryBlocked(
+                            "spill reference is missing")
+                    if artifact.project_id != packet.project_id:
+                        raise _RecoveryBlocked(
+                            "spill reference is cross project")
+                result = session.execute(
+                    update(SessionHandoffPacket)
+                    .where(
+                        SessionHandoffPacket.handoff_id == packet.handoff_id,
+                        SessionHandoffPacket.version == packet.version,
+                        SessionHandoffPacket.recovery_status == "pending",
+                    )
+                    .values(
+                        recovery_status="recovered",
+                        updated_at=now(),
+                        version=packet.version + 1,
+                    )
+                )
+                if result.rowcount != 1:
+                    raise _RecoveryBlocked(
+                        "handoff packet was updated concurrently")
+                session.refresh(packet)
+                service._audit(
+                    session,
+                    actor_type=actor.actor_type,
+                    actor_id=actor.actor_id,
+                    action="session.handoff.recovered",
+                    object_type="session_handoff_packet",
+                    object_id=handoff_id,
+                    project_id=packet.project_id,
+                    payload={
+                        "new_session_id": packet.new_session_id,
+                        "version": packet.version,
+                    },
+                )
+                return _handoff_view(packet)
+
+            result = service._idempotent(
+                session, scope, idempotency_key, request, action)
+            result["deduped"] = existing_idem is not None
+            return result
+    except _RecoveryBlocked as exc:
+        snapshot = _persist_handoff_blocked(
+            service, handoff_id, exc.reason)
+        raise DomainError(
+            "session_recovery_blocked", exc.reason, 409, details=snapshot)

@@ -839,3 +839,21 @@ class ContextUsageRecord(BaseModel):
     measurement_kind: Literal["actual", "estimated", "unknown"]
     conservative_upper_bound_tokens: int | None = Field(default=None, ge=0)
     expected_version: int | None = Field(default=None, ge=1)
+
+
+class SessionCheckpointCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    checkpoint_ref: str = Field(min_length=1, max_length=500)
+    checkpoint_sha256: str = Field(pattern="^[0-9a-f]{64}$")
+
+
+class SessionRotate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=1, max_length=500)
+    handoff_packet: dict
+
+
+class SessionHandoffRecover(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    new_session_id: str | None = Field(
+        default=None, min_length=1, max_length=200)

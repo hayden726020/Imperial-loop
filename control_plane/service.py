@@ -276,6 +276,11 @@ ACTION_ROLES = {
     "memory.reference.write": {SUPREME, DEVELOPER, AGENT},
     "memory.recall": {SUPREME, DEVELOPER, AGENT, WORKER, TESTER},
     "memory.context.record": {SUPREME, DEVELOPER, AGENT, WORKER},
+    "session.checkpoint.write": {SUPREME, DEVELOPER, AGENT, WORKER},
+    "session.checkpoint.read": {SUPREME, DEVELOPER, AGENT, WORKER, TESTER},
+    "session.rotate": {SUPREME, DEVELOPER, AGENT},
+    "session.recover": {SUPREME, DEVELOPER, AGENT},
+    "session.handoff.read": {SUPREME, DEVELOPER, AGENT, WORKER, TESTER},
     "audit.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
 }
 
@@ -10735,6 +10740,76 @@ class LedgerService:
             idempotency_key=idempotency_key,
         )
 
+    def checkpoint_session(
+        self,
+        actor: ActorContext,
+        session_id: str,
+        *,
+        checkpoint_ref: str,
+        checkpoint_sha256: str,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import memory
+
+        return memory.checkpoint_session(
+            self, actor, session_id,
+            checkpoint_ref=checkpoint_ref,
+            checkpoint_sha256=checkpoint_sha256,
+            idempotency_key=idempotency_key,
+        )
+
+    def list_session_checkpoints(
+        self,
+        actor: ActorContext,
+        session_id: str,
+        *,
+        limit: int = 50,
+    ) -> dict:
+        from . import memory
+
+        return memory.list_session_checkpoints(
+            self, actor, session_id, limit=limit)
+
+    def rotate_session(
+        self,
+        actor: ActorContext,
+        session_id: str,
+        *,
+        reason: str,
+        handoff_packet: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import memory
+
+        return memory.rotate_session(
+            self, actor, session_id, reason=reason,
+            handoff_packet=handoff_packet,
+            idempotency_key=idempotency_key,
+        )
+
+    def get_session_handoff(
+        self, actor: ActorContext, handoff_id: str
+    ) -> dict:
+        from . import memory
+
+        return memory.get_session_handoff(self, actor, handoff_id)
+
+    def recover_session(
+        self,
+        actor: ActorContext,
+        handoff_id: str,
+        *,
+        new_session_id: str | None = None,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import memory
+
+        return memory.recover_session(
+            self, actor, handoff_id,
+            new_session_id=new_session_id,
+            idempotency_key=idempotency_key,
+        )
+
     def search_knowledge(
         self,
         actor: ActorContext,
@@ -11645,6 +11720,217 @@ class LedgerService:
             )
             raise
 
+    def _rotate_session_in_tx(
+        self,
+        session: Session,
+        actor: ActorContext,
+        inst: AgentInstance,
+        *,
+        expected_session_id: str,
+        close_reason: str,
+        handoff_ref: str | None = None,
+        evidence_summary: dict | None = None,
+        executor_kind: str | None = None,
+        external_thread_ref: str | None = None,
+        conflict_code: str = "stale_session",
+        active_lease_policy: str = "rebind",
+        version_conflict_code: str = "version_conflict",
+    ) -> dict:
+        """同事务 Session 轮转主体。
+
+        调用方必须已开启事务；本函数严禁再次 ``begin()``。既有
+        ``rotate_agent_session`` 保持 ``rebind`` 语义，Phase 4
+        ``rotate_session`` 传 ``active_lease_policy='conflict'`` 以在旧租约
+        未核销时零脏写拒绝。
+        """
+        expected_inst_version = inst.version
+        worker = self._require(session, Worker, inst.node_id, "worker")
+        if actor.actor_type == WORKER:
+            self._check_worker_owner(session, actor, worker)
+        daemon = self._require(
+            session,
+            WorkerInstance,
+            inst.daemon_instance_id,
+            "worker instance",
+        )
+        self._assert_not_superseded(session, daemon)
+        if daemon.status != "online" or worker.status != "online":
+            raise DomainError(
+                "worker_offline", "node or daemon is not online", 409
+            )
+        if inst.lifecycle_status in AGENT_INSTANCE_TERMINAL_STATUSES:
+            raise DomainError(
+                "agent_instance_not_active",
+                "agent instance is in terminal state",
+                409,
+            )
+        profile = self._require(
+            session, AgentProfile, inst.profile_id, "agent profile"
+        )
+        if profile.status != "active":
+            raise DomainError(
+                "profile_disabled",
+                "agent profile is disabled or archived",
+                409,
+            )
+        old_sess = session.get(AgentSession, expected_session_id)
+        if (
+            old_sess is None
+            or old_sess.agent_instance_id != inst.id
+            or old_sess.status != "active"
+            or inst.current_session_id != old_sess.id
+        ):
+            raise DomainError(
+                conflict_code,
+                "expected_session_id is not the current active session",
+                409,
+            )
+        next_executor = (
+            executor_kind.strip()
+            if isinstance(executor_kind, str) and executor_kind.strip()
+            else old_sess.executor_kind
+        )
+        if (
+            profile.allowed_executors
+            and next_executor not in profile.allowed_executors
+        ):
+            raise DomainError(
+                "mandate_scope_exceeded",
+                "executor_kind is not allowed by profile",
+                403,
+            )
+        effective_task_id = inst.bound_task_id or old_sess.task_id
+        effective_mandate_id = inst.bound_mandate_id or old_sess.mandate_id
+        if effective_task_id is not None or effective_mandate_id is not None:
+            task_row = (
+                self._require(session, Task, effective_task_id, "task")
+                if effective_task_id is not None
+                else None
+            )
+            self._verify_active_mandate(
+                session,
+                effective_mandate_id,
+                project_id=inst.project_id,
+                task=task_row,
+                profile_id=inst.profile_id,
+                executor_kind=next_executor,
+            )
+
+        active_lease = session.execute(
+            select(ExecutionLease).where(
+                ExecutionLease.agent_instance_id == inst.id,
+                ExecutionLease.status == "active",
+            )
+        ).scalar_one_or_none()
+        if active_lease is not None and active_lease_policy == "conflict":
+            raise DomainError(
+                "session_rotation_conflict",
+                "agent instance still holds an active execution lease",
+                409,
+            )
+
+        ts = now()
+        old_sess.status = "rotated"
+        old_sess.closed_at = ts
+        old_sess.close_reason = close_reason.strip()
+        if handoff_ref is not None:
+            old_sess.handoff_ref = handoff_ref
+        if evidence_summary is not None:
+            old_sess.evidence_summary = dict(evidence_summary)
+        old_sess.version += 1
+        session.flush()
+
+        new_sess = AgentSession(
+            id=new_id("SES"),
+            project_id=inst.project_id,
+            agent_instance_id=inst.id,
+            profile_id=inst.profile_id,
+            task_id=effective_task_id,
+            mandate_id=effective_mandate_id,
+            seq_no=old_sess.seq_no + 1,
+            previous_session_id=old_sess.id,
+            executor_kind=next_executor,
+            external_thread_ref=external_thread_ref,
+            status="active",
+            handoff_ref=handoff_ref,
+            evidence_summary=(
+                dict(evidence_summary)
+                if evidence_summary is not None
+                else {}
+            ),
+            opened_at=ts,
+            closed_at=None,
+            close_reason=None,
+            version=1,
+        )
+        session.add(new_sess)
+        session.flush()
+
+        inst_result = session.execute(
+            update(AgentInstance)
+            .where(
+                AgentInstance.id == inst.id,
+                AgentInstance.version == expected_inst_version,
+            )
+            .values(
+                current_session_id=new_sess.id,
+                last_active_at=ts,
+                updated_at=ts,
+                version=expected_inst_version + 1,
+            )
+        )
+        if inst_result.rowcount != 1:
+            raise DomainError(
+                version_conflict_code,
+                "agent instance version changed during session rotation",
+                409,
+            )
+        session.refresh(inst)
+
+        if active_lease is not None:
+            active_lease.session_id = new_sess.id
+            active_lease.version += 1
+            if active_lease.attempt_id:
+                attempt = session.get(
+                    ExecutionAttempt, active_lease.attempt_id
+                )
+                if attempt is not None:
+                    attempt.session_id = new_sess.id
+
+        if effective_task_id is not None:
+            self._task_event(
+                session,
+                task_id=effective_task_id,
+                event_type="agent.session.rotated",
+                actor_id=actor.actor_id,
+                payload={
+                    "agent_instance_id": inst.id,
+                    "previous_session_id": old_sess.id,
+                    "new_session_id": new_sess.id,
+                    "seq_no": new_sess.seq_no,
+                },
+            )
+        self._audit(
+            session,
+            actor_type=actor.actor_type,
+            actor_id=actor.actor_id,
+            action="agent.session.rotated",
+            object_type="agent_instance",
+            object_id=inst.id,
+            project_id=inst.project_id,
+            payload={
+                "previous_session_id": old_sess.id,
+                "new_session_id": new_sess.id,
+                "seq_no": new_sess.seq_no,
+            },
+        )
+        session.flush()
+        return {
+            "old_sess": old_sess,
+            "new_sess": new_sess,
+            "inst": inst,
+        }
+
     def rotate_agent_session(
         self,
         actor: ActorContext,
@@ -11693,185 +11979,21 @@ class LedgerService:
                     inst = self._require(
                         session, AgentInstance, inst_probe.id, "agent instance"
                     )
-                    expected_inst_version = inst.version
-                    worker = self._require(session, Worker, inst.node_id, "worker")
-                    if actor.actor_type == WORKER:
-                        self._check_worker_owner(session, actor, worker)
-                    daemon = self._require(
+                    rows = self._rotate_session_in_tx(
                         session,
-                        WorkerInstance,
-                        inst.daemon_instance_id,
-                        "worker instance",
-                    )
-                    self._assert_not_superseded(session, daemon)
-                    if daemon.status != "online" or worker.status != "online":
-                        raise DomainError(
-                            "worker_offline", "node or daemon is not online", 409
-                        )
-                    if inst.lifecycle_status in AGENT_INSTANCE_TERMINAL_STATUSES:
-                        raise DomainError(
-                            "agent_instance_not_active",
-                            "agent instance is in terminal state",
-                            409,
-                        )
-                    profile = self._require(
-                        session, AgentProfile, inst.profile_id, "agent profile"
-                    )
-                    if profile.status != "active":
-                        raise DomainError(
-                            "profile_disabled",
-                            "agent profile is disabled or archived",
-                            409,
-                        )
-                    old_sess = session.get(AgentSession, expected_session_id)
-                    if (
-                        old_sess is None
-                        or old_sess.agent_instance_id != inst.id
-                        or old_sess.status != "active"
-                        or inst.current_session_id != old_sess.id
-                    ):
-                        raise DomainError(
-                            "stale_session",
-                            "expected_session_id is not the current active session",
-                            409,
-                        )
-                    next_executor = (
-                        executor_kind.strip()
-                        if isinstance(executor_kind, str) and executor_kind.strip()
-                        else old_sess.executor_kind
-                    )
-                    if (
-                        profile.allowed_executors
-                        and next_executor not in profile.allowed_executors
-                    ):
-                        raise DomainError(
-                            "mandate_scope_exceeded",
-                            "executor_kind is not allowed by profile",
-                            403,
-                        )
-                    effective_task_id = inst.bound_task_id or old_sess.task_id
-                    effective_mandate_id = inst.bound_mandate_id or old_sess.mandate_id
-                    if effective_task_id is not None or effective_mandate_id is not None:
-                        task_row = (
-                            self._require(session, Task, effective_task_id, "task")
-                            if effective_task_id is not None
-                            else None
-                        )
-                        self._verify_active_mandate(
-                            session,
-                            effective_mandate_id,
-                            project_id=inst.project_id,
-                            task=task_row,
-                            profile_id=inst.profile_id,
-                            executor_kind=next_executor,
-                        )
-
-                    ts = now()
-                    old_sess.status = "rotated"
-                    old_sess.closed_at = ts
-                    old_sess.close_reason = close_reason.strip()
-                    if handoff_ref is not None:
-                        old_sess.handoff_ref = handoff_ref
-                    if evidence_summary is not None:
-                        old_sess.evidence_summary = dict(evidence_summary)
-                    old_sess.version += 1
-                    session.flush()
-
-                    new_sess = AgentSession(
-                        id=new_id("SES"),
-                        project_id=inst.project_id,
-                        agent_instance_id=inst.id,
-                        profile_id=inst.profile_id,
-                        task_id=effective_task_id,
-                        mandate_id=effective_mandate_id,
-                        seq_no=old_sess.seq_no + 1,
-                        previous_session_id=old_sess.id,
-                        executor_kind=next_executor,
-                        external_thread_ref=external_thread_ref,
-                        status="active",
+                        actor,
+                        inst,
+                        expected_session_id=expected_session_id,
+                        close_reason=close_reason,
                         handoff_ref=handoff_ref,
-                        evidence_summary=(
-                            dict(evidence_summary)
-                            if evidence_summary is not None
-                            else {}
-                        ),
-                        opened_at=ts,
-                        closed_at=None,
-                        close_reason=None,
-                        version=1,
+                        evidence_summary=evidence_summary,
+                        executor_kind=executor_kind,
+                        external_thread_ref=external_thread_ref,
                     )
-                    session.add(new_sess)
-                    session.flush()
-
-                    inst_result = session.execute(
-                        update(AgentInstance)
-                        .where(
-                            AgentInstance.id == inst.id,
-                            AgentInstance.version == expected_inst_version,
-                        )
-                        .values(
-                            current_session_id=new_sess.id,
-                            last_active_at=ts,
-                            updated_at=ts,
-                            version=expected_inst_version + 1,
-                        )
-                    )
-                    if inst_result.rowcount != 1:
-                        raise DomainError(
-                            "version_conflict",
-                            "agent instance version changed during session rotation",
-                            409,
-                        )
-                    session.refresh(inst)
-
-                    active_lease = session.execute(
-                        select(ExecutionLease).where(
-                            ExecutionLease.agent_instance_id == inst.id,
-                            ExecutionLease.status == "active",
-                        )
-                    ).scalar_one_or_none()
-                    if active_lease is not None:
-                        active_lease.session_id = new_sess.id
-                        active_lease.version += 1
-                        if active_lease.attempt_id:
-                            attempt = session.get(
-                                ExecutionAttempt, active_lease.attempt_id
-                            )
-                            if attempt is not None:
-                                attempt.session_id = new_sess.id
-
-                    if effective_task_id is not None:
-                        self._task_event(
-                            session,
-                            task_id=effective_task_id,
-                            event_type="agent.session.rotated",
-                            actor_id=actor.actor_id,
-                            payload={
-                                "agent_instance_id": inst.id,
-                                "previous_session_id": old_sess.id,
-                                "new_session_id": new_sess.id,
-                                "seq_no": new_sess.seq_no,
-                            },
-                        )
-                    self._audit(
-                        session,
-                        actor_type=actor.actor_type,
-                        actor_id=actor.actor_id,
-                        action="agent.session.rotated",
-                        object_type="agent_instance",
-                        object_id=inst.id,
-                        project_id=inst.project_id,
-                        payload={
-                            "previous_session_id": old_sess.id,
-                            "new_session_id": new_sess.id,
-                            "seq_no": new_sess.seq_no,
-                        },
-                    )
-                    session.flush()
                     return {
-                        "previous_session": _agent_session(old_sess),
-                        "new_session": _agent_session(new_sess),
-                        "agent_instance": _agent_instance(inst),
+                        "previous_session": _agent_session(rows["old_sess"]),
+                        "new_session": _agent_session(rows["new_sess"]),
+                        "agent_instance": _agent_instance(rows["inst"]),
                     }
 
                 return self._idempotent(
