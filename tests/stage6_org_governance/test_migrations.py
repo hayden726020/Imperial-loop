@@ -22,8 +22,8 @@ ORG_TRIGGERS = (
 
 def test_mig_org01_tables_and_triggers(client, db_url):
     health = client.get("/health").json()
-    assert health["migrations"] == 20
-    assert health["schema_version"] == "020_phase4_memory_context"
+    assert health["migrations"] == 21
+    assert health["schema_version"] == "021_phase5_autonomy_selfhealing"
     tables = s4.table_names(db_url)
     for name in ORG_TABLES:
         assert name in tables
@@ -64,4 +64,5 @@ def test_mig_org03_assertions_track_013():
         assert "012_org_governance_ledger" in text, path
         assert "013_knowledge_skill_ledger" in text, path
         assert "020_phase4_memory_context" in text, path
-        assert "== 20" in text, path
+        assert "021_phase5_autonomy_selfhealing" in text, path
+        assert "== 21" in text, path

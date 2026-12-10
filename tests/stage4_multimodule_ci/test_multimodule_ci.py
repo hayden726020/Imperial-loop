@@ -8,10 +8,10 @@ ROOT = s4.ROOT
 
 def test_mig01_nine_migrations_and_core_tables(client, db_url):
     health = client.get("/health").json()
-    assert health["migrations"] == 20
-    assert health["schema_version"] == "020_phase4_memory_context"
+    assert health["migrations"] == 21
+    assert health["schema_version"] == "021_phase5_autonomy_selfhealing"
     stems = sorted(path.stem for path in (ROOT / "migrations").glob("*.sql"))
-    assert stems[-1] == "020_phase4_memory_context"
+    assert stems[-1] == "021_phase5_autonomy_selfhealing"
     tables = s4.table_names(db_url)
     for name in (
         "project_module_rules",
@@ -49,12 +49,13 @@ def test_mig03_existing_assertions_track_new_schema():
     for path in targets:
         text = path.read_text(encoding="utf-8")
         assert "009_multimodule_ci_merge_tier" in text, path
-        assert "== 20" in text, path
+        assert "== 21" in text, path
         assert "010_bug_lifecycle_ledger" in text, path
         assert "011_release_rollback_ledger" in text, path
         assert "012_org_governance_ledger" in text, path
         assert "013_knowledge_skill_ledger" in text, path
         assert "020_phase4_memory_context" in text, path
+        assert "021_phase5_autonomy_selfhealing" in text, path
 
 
 def test_mm01_rule_crud_and_project_isolation(client):

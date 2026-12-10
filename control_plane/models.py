@@ -1991,3 +1991,107 @@ class SessionHandoffPacket(Base):
     created_at: Mapped[str] = mapped_column(String, nullable=False)
     updated_at: Mapped[str] = mapped_column(String, nullable=False)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class NodeLifecycleState(Base):
+    __tablename__ = "node_lifecycle_states"
+
+    node_id: Mapped[str] = mapped_column(
+        ForeignKey("workers.id"), primary_key=True)
+    lifecycle_state: Mapped[str] = mapped_column(
+        String, default="online", nullable=False)
+    share_paused: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    share_paused_by: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=True)
+    share_paused_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    share_pause_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    max_concurrent_slots_override: Mapped[int | None] = mapped_column(
+        Integer, nullable=True)
+    hard_slot_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_state_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class DelegationRecord(Base):
+    __tablename__ = "delegation_records"
+
+    delegation_id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    revision_id: Mapped[str] = mapped_column(
+        ForeignKey("task_revisions.id"), nullable=False)
+    parent_instance_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_instances.id"), nullable=False)
+    child_instance_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_instances.id"), nullable=False)
+    parent_mandate_id: Mapped[str] = mapped_column(
+        ForeignKey("task_mandates.id"), nullable=False)
+    child_mandate_id: Mapped[str] = mapped_column(
+        ForeignKey("task_mandates.id"), nullable=False)
+    depth: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String, default="granted", nullable=False)
+    decision_code: Mapped[str | None] = mapped_column(String, nullable=True)
+    decision_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    requested_budget_json: Mapped[str] = mapped_column(
+        String, default="{}", nullable=False)
+    granted_budget_json: Mapped[str] = mapped_column(
+        String, default="{}", nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    closed_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class WatchdogFinding(Base):
+    __tablename__ = "watchdog_findings"
+
+    finding_id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str | None] = mapped_column(ForeignKey("tasks.id"), nullable=True)
+    agent_instance_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_instances.id"), nullable=True)
+    session_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_sessions.id"), nullable=True)
+    async_tool_call_id: Mapped[str | None] = mapped_column(
+        ForeignKey("async_tool_calls.call_id"), nullable=True)
+    target_key: Mapped[str] = mapped_column(String, nullable=False)
+    finding_kind: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, default="open", nullable=False)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    max_retries: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    last_error_code: Mapped[str | None] = mapped_column(String, nullable=True)
+    blocked_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    evidence_ref: Mapped[str | None] = mapped_column(String, nullable=True)
+    evidence_sha256: Mapped[str | None] = mapped_column(String, nullable=True)
+    semantic_diagnosis_ref: Mapped[str | None] = mapped_column(
+        String, nullable=True)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    detected_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class SideEffectCheck(Base):
+    __tablename__ = "side_effect_checks"
+
+    check_id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    async_tool_call_id: Mapped[str | None] = mapped_column(
+        ForeignKey("async_tool_calls.call_id"), nullable=True)
+    agent_instance_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_instances.id"), nullable=True)
+    check_kind: Mapped[str] = mapped_column(String, nullable=False)
+    expected_state: Mapped[str] = mapped_column(String, nullable=False)
+    observed_state: Mapped[str] = mapped_column(String, nullable=False)
+    verdict: Mapped[str] = mapped_column(String, nullable=False)
+    evidence_ref: Mapped[str] = mapped_column(String, nullable=False)
+    evidence_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    checked_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False)
+    checked_at: Mapped[str] = mapped_column(String, nullable=False)
