@@ -7,21 +7,39 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select, text, update
+import re
+
+from sqlalchemy import and_, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from .models import (
+    AgentInstance,
     AgentProfile,
+    AgentSession,
+    AsyncToolCall,
+    AuditEvent,
+    CapabilityEvidenceRecord,
     ContextAssessment,
+    EventDelivery,
+    EventReference,
+    EventThread,
+    GitDelivery,
     IdempotencyKey,
+    KnowledgeEntry,
+    MemoryArtifact,
+    MemoryReference,
+    Project,
     ProjectMembership,
+    RouterInbox,
     SessionBudgetConfig,
+    Skill,
     Task,
     TaskRevision,
 )
 from .service import (
     PROJECT_ROLE_CAP,
     SUPREME,
+    WORKER,
     ACTION_ROLES,
     ActorContext,
     DomainError,
@@ -57,6 +75,38 @@ DEFAULT_OUTPUT_RESERVE_TOKENS = {
 DEFAULT_SOFT_COMPRESS_RATIO = 60
 DEFAULT_HARD_ROTATE_RATIO = 85
 DEFAULT_POLICY_VERSION = "local-default-v1"
+
+MEMORY_ARTIFACT_KINDS = (
+    "raw", "spill", "checkpoint", "handoff", "recall_view", "knowledge_candidate")
+STORAGE_MODES = ("inline", "spill")
+MEASUREMENT_KINDS = ("actual", "estimated", "unknown")
+VISIBILITY_SCOPES = (
+    "project_internal", "channel_public", "personal_private", "restricted_test")
+RETENTION_CLASSES = ("ephemeral", "session", "task", "project", "permanent")
+MEMORY_TARGET_TYPES = (
+    "memory_artifact", "event", "thread", "task", "revision", "agent_instance",
+    "agent_session", "async_tool", "delivery", "evidence", "audit",
+    "git_delivery", "knowledge_entry", "skill")
+MEMORY_RELATIONS_EXCLUDING_SPILL = (
+    "derived_from", "recall", "checkpoint", "handoff", "knowledge_candidate",
+    "correlation")
+DEFAULT_INLINE_BUDGET_BYTES = 65536
+MAX_INLINE_BUDGET_BYTES = 2097152
+RECALL_HARD_LIMITS = {"max_hops": 4, "max_artifacts": 64, "max_bytes": 262144}
+
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_WIN_ABS_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_EVIDENCE_REF_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+_SECRET_PATTERNS = (
+    re.compile(
+        r"(?i)(password|passwd|pwd|secret|token|api[_-]?key|private[_-]?key|"
+        r"cookie|authorization|bearer)\s*[:=]\s*\S+"),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(
+        r"(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+        r"sk-[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_\-]{20,}|AKIA[0-9A-Z]{16})"),
+    re.compile(r"(~/|\.ssh/|\.aws/credentials|\.codex/auth)"),
+)
 
 
 def _member_or_404(service, session, actor: ActorContext, project_id: str) -> None:
@@ -579,3 +629,1038 @@ def upsert_session_budget_config(
             session, scope, idempotency_key, request, action)
         result["deduped"] = existing_idem is not None
         return result
+
+
+# ---------------------------------------------------------------------------
+# P4-S2 Memory Engine：Inline & Spill、Chain of Recall、记忆引用与授权隔离
+# ---------------------------------------------------------------------------
+
+
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _validate_storage_ref(value) -> str:
+    if not isinstance(value, str) or not (1 <= len(value) <= 500):
+        raise DomainError(
+            "validation_error", "storage_ref must be 1..500 characters", 422)
+    if any(ord(ch) < 32 for ch in value):
+        raise DomainError(
+            "validation_error", "storage_ref must not contain control characters", 422)
+    if _WIN_ABS_RE.match(value) or value.startswith("\\\\") or value.startswith("/"):
+        raise DomainError(
+            "validation_error", "storage_ref must not be an absolute path", 422)
+    return value
+
+
+def _validate_sha256(value, field: str = "storage_sha256") -> str:
+    if not isinstance(value, str) or _HEX64_RE.match(value) is None:
+        raise DomainError(
+            "validation_error", f"{field} must be 64 lowercase hex characters", 422)
+    return value
+
+
+def _looks_secret(*texts) -> bool:
+    for text_value in texts:
+        if not isinstance(text_value, str):
+            continue
+        for pattern in _SECRET_PATTERNS:
+            if pattern.search(text_value):
+                return True
+    return False
+
+
+def _artifact_view(row: MemoryArtifact) -> dict:
+    return {
+        "artifact_id": row.artifact_id,
+        "project_id": row.project_id,
+        "task_id": row.task_id,
+        "session_id": row.session_id,
+        "event_id": row.event_id,
+        "artifact_kind": row.artifact_kind,
+        "storage_mode": row.storage_mode,
+        "storage_ref": row.storage_ref,
+        "storage_sha256": row.storage_sha256,
+        "raw_preserved": row.raw_preserved,
+        "byte_size": row.byte_size,
+        "token_estimate": row.token_estimate,
+        "measurement_kind": row.measurement_kind,
+        "visibility_scope": row.visibility_scope,
+        "retention_class": row.retention_class,
+        "ttl_at": row.ttl_at,
+        "created_by": row.created_by,
+        "created_at": row.created_at,
+        "version": row.version,
+    }
+
+
+def _reference_view(row: MemoryReference) -> dict:
+    return {
+        "mem_ref_id": row.mem_ref_id,
+        "project_id": row.project_id,
+        "source_artifact_id": row.source_artifact_id,
+        "target_object_type": row.target_object_type,
+        "target_object_id": row.target_object_id,
+        "relation": row.relation,
+        "created_at": row.created_at,
+    }
+
+
+def _audit_secret_rejected(service, actor: ActorContext, project_id: str,
+                           object_id: str = "-") -> None:
+    with service.database.session(allow_reentrant=True) as session, session.begin():
+        service._audit(
+            session,
+            actor_type=actor.actor_type,
+            actor_id=actor.actor_id,
+            action="memory.secret.rejected",
+            object_type="memory_artifact",
+            object_id=object_id,
+            project_id=project_id,
+            payload={"reason": "credential pattern detected"},
+        )
+
+
+def _load_artifact_for_actor(service, session, actor: ActorContext,
+                             artifact_id: str) -> MemoryArtifact:
+    row = session.get(MemoryArtifact, artifact_id)
+    if row is None:
+        raise DomainError("memory_artifact_not_found", "memory artifact not found", 404)
+    if actor.actor_type != SUPREME:
+        membership = session.execute(
+            select(ProjectMembership).where(
+                ProjectMembership.project_id == row.project_id,
+                ProjectMembership.actor_id == actor.actor_id,
+            )
+        ).scalar_one_or_none()
+        if membership is None:
+            raise DomainError(
+                "memory_artifact_not_found", "memory artifact not found", 404)
+    if actor.actor_type == WORKER and row.visibility_scope == "restricted_test":
+        raise DomainError("memory_artifact_not_found", "memory artifact not found", 404)
+    return row
+
+
+def _create_spill_rows(service, session, actor: ActorContext, source: MemoryArtifact,
+                       storage_ref: str, storage_sha256: str,
+                       byte_size: int, token_estimate) -> MemoryArtifact:
+    spill = MemoryArtifact(
+        artifact_id=new_id("ART"),
+        project_id=source.project_id,
+        task_id=source.task_id,
+        session_id=source.session_id,
+        event_id=source.event_id,
+        artifact_kind="spill",
+        storage_mode="spill",
+        storage_ref=storage_ref,
+        storage_sha256=storage_sha256,
+        raw_preserved=1,
+        byte_size=byte_size,
+        token_estimate=token_estimate,
+        measurement_kind=source.measurement_kind,
+        visibility_scope=source.visibility_scope,
+        retention_class=source.retention_class,
+        ttl_at=source.ttl_at,
+        credential_scan="clean",
+        idempotency_key=f"{source.artifact_id}#spill#{new_id('SPL')}",
+        created_by=actor.actor_id,
+        created_at=now(),
+        version=1,
+    )
+    session.add(spill)
+    session.flush()
+    session.add(
+        MemoryReference(
+            mem_ref_id=new_id("MREF"),
+            project_id=source.project_id,
+            source_artifact_id=spill.artifact_id,
+            target_object_type="memory_artifact",
+            target_object_id=source.artifact_id,
+            relation="spill_of",
+            created_at=now(),
+        )
+    )
+    session.flush()
+    return spill
+
+
+def _mark_source_spilled(session, source: MemoryArtifact) -> None:
+    if source.storage_mode == "spill":
+        return
+    session.execute(
+        update(MemoryArtifact)
+        .where(
+            MemoryArtifact.artifact_id == source.artifact_id,
+            MemoryArtifact.storage_mode == "inline",
+        )
+        .values(storage_mode="spill")
+    )
+    session.flush()
+    session.refresh(source)
+
+
+def _resolve_target(session, target_object_type: str, target_object_id: str,
+                    default_project_id: str) -> dict | None:
+    if target_object_type == "memory_artifact":
+        row = session.get(MemoryArtifact, target_object_id)
+        if row is None:
+            return None
+        return {"project_id": row.project_id,
+                "visibility_scope": row.visibility_scope}
+    if target_object_type == "task":
+        row = session.get(Task, target_object_id)
+        if row is None:
+            return None
+        return {"project_id": row.project_id, "visibility_scope": None}
+    if target_object_type == "revision":
+        row = session.get(TaskRevision, target_object_id)
+        if row is None:
+            return None
+        task = session.get(Task, row.task_id)
+        if task is None:
+            return None
+        return {"project_id": task.project_id, "visibility_scope": None}
+    if target_object_type == "event":
+        row = session.get(RouterInbox, target_object_id)
+        if row is None:
+            return None
+        return {"project_id": row.project_id,
+                "visibility_scope": row.visibility_scope}
+    if target_object_type == "thread":
+        row = session.get(EventThread, target_object_id)
+        if row is None:
+            return None
+        return {"project_id": row.project_id,
+                "visibility_scope": row.visibility_scope}
+    if target_object_type == "agent_instance":
+        row = session.get(AgentInstance, target_object_id)
+        if row is None:
+            return None
+        return {"project_id": row.project_id, "visibility_scope": None}
+    if target_object_type == "agent_session":
+        row = session.get(AgentSession, target_object_id)
+        if row is None:
+            return None
+        return {"project_id": row.project_id, "visibility_scope": None}
+    if target_object_type == "async_tool":
+        row = session.get(AsyncToolCall, target_object_id)
+        if row is None:
+            return None
+        event = session.get(RouterInbox, row.event_id)
+        return {"project_id": row.project_id,
+                "visibility_scope": event.visibility_scope if event else None}
+    if target_object_type == "delivery":
+        row = session.get(EventDelivery, target_object_id)
+        if row is None:
+            return None
+        event = session.get(RouterInbox, row.event_id)
+        return {"project_id": row.project_id,
+                "visibility_scope": event.visibility_scope if event else None}
+    if target_object_type == "evidence":
+        if _EVIDENCE_REF_RE.match(target_object_id):
+            return {"project_id": None, "visibility_scope": None}
+        row = session.get(CapabilityEvidenceRecord, target_object_id)
+        if row is None:
+            return None
+        return {"project_id": row.project_id, "visibility_scope": None}
+    if target_object_type == "audit":
+        row = session.execute(
+            select(AuditEvent).where(AuditEvent.audit_id == target_object_id)
+        ).scalar_one_or_none()
+        if row is None:
+            return None
+        return {"project_id": row.project_id, "visibility_scope": None}
+    if target_object_type == "git_delivery":
+        row = session.get(GitDelivery, target_object_id)
+        if row is None:
+            return None
+        return {"project_id": row.project_id, "visibility_scope": None}
+    if target_object_type == "knowledge_entry":
+        row = session.get(KnowledgeEntry, target_object_id)
+        if row is None:
+            return None
+        return {"project_id": row.project_id, "visibility_scope": None}
+    if target_object_type == "skill":
+        row = session.get(Skill, target_object_id)
+        if row is None:
+            return None
+        return {"project_id": row.project_id, "visibility_scope": None}
+    return None
+
+
+def _validate_foreign_binding(service, session, actor: ActorContext,
+                              project_id: str, *, task_id=None,
+                              session_id=None, event_id=None) -> None:
+    for model, object_id, label in (
+        (Task, task_id, "task"),
+        (AgentSession, session_id, "agent session"),
+        (RouterInbox, event_id, "event"),
+    ):
+        if object_id is None:
+            continue
+        row = session.get(model, object_id)
+        if row is None:
+            raise DomainError("not_found", f"{label} not found", 404)
+        if (actor.actor_type == WORKER
+                and getattr(row, "visibility_scope", None) == "restricted_test"):
+            raise DomainError("not_found", f"{label} not found", 404)
+        row_project = getattr(row, "project_id", None)
+        if row_project is None or row_project == project_id:
+            continue
+        if actor.actor_type != SUPREME:
+            membership = session.execute(
+                select(ProjectMembership).where(
+                    ProjectMembership.project_id == row_project,
+                    ProjectMembership.actor_id == actor.actor_id,
+                )
+            ).scalar_one_or_none()
+            if membership is None:
+                raise DomainError("not_found", f"{label} not found", 404)
+        raise DomainError(
+            "memory_artifact_scope_violation",
+            "memory artifact foreign key must belong to the same project", 422)
+
+
+def persist_memory_artifact(
+    service,
+    actor: ActorContext,
+    project_id: str,
+    *,
+    task_id: str | None = None,
+    session_id: str | None = None,
+    event_id: str | None = None,
+    artifact_kind: str,
+    storage_ref: str,
+    storage_sha256: str,
+    byte_size: int,
+    token_estimate: int | None = None,
+    measurement_kind: str,
+    visibility_scope: str,
+    retention_class: str,
+    ttl_at: str | None = None,
+    inline_budget_bytes: int | None = None,
+    idempotency_key: str | None,
+) -> dict:
+    service._precheck_actor_type(actor, "memory.artifact.write")
+    if artifact_kind not in MEMORY_ARTIFACT_KINDS:
+        raise DomainError("validation_error", "artifact_kind is invalid", 422)
+    _validate_storage_ref(storage_ref)
+    _validate_sha256(storage_sha256)
+    if not _is_int(byte_size) or byte_size < 0:
+        raise DomainError("validation_error", "byte_size must be >= 0", 422)
+    if measurement_kind not in MEASUREMENT_KINDS:
+        raise DomainError("validation_error", "measurement_kind is invalid", 422)
+    if measurement_kind in ("actual", "estimated"):
+        if not _is_int(token_estimate) or token_estimate < 0:
+            raise DomainError(
+                "validation_error",
+                "token_estimate is required for actual/estimated measurement", 422)
+    elif token_estimate is not None and (
+        not _is_int(token_estimate) or token_estimate < 0
+    ):
+        raise DomainError(
+            "validation_error", "token_estimate must be >= 0", 422)
+    if visibility_scope not in VISIBILITY_SCOPES:
+        raise DomainError("validation_error", "visibility_scope is invalid", 422)
+    if retention_class not in RETENTION_CLASSES:
+        raise DomainError("validation_error", "retention_class is invalid", 422)
+    if retention_class == "ephemeral" and (
+        not isinstance(ttl_at, str) or not ttl_at.strip()
+    ):
+        raise DomainError(
+            "validation_error", "ttl_at is required for ephemeral retention", 422)
+    if ttl_at is not None and not isinstance(ttl_at, str):
+        raise DomainError("validation_error", "ttl_at must be a string", 422)
+    budget = DEFAULT_INLINE_BUDGET_BYTES if inline_budget_bytes is None \
+        else inline_budget_bytes
+    if not _is_int(budget) or not (1 <= budget <= MAX_INLINE_BUDGET_BYTES):
+        raise DomainError(
+            "validation_error", "inline_budget_bytes out of bounds", 422)
+    for name, value in (
+        ("task_id", task_id), ("session_id", session_id), ("event_id", event_id),
+    ):
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise DomainError(
+                "validation_error", f"{name} must be a non-empty string", 422)
+    if not idempotency_key or not idempotency_key.strip():
+        raise DomainError(
+            "idempotency_key_required", "Idempotency-Key is required", 422)
+
+    try:
+        with service.database.session() as session, session.begin():
+            if session.get(Project, project_id) is None:
+                raise DomainError("not_found", "project not found", 404)
+            _member_or_404(service, session, actor, project_id)
+            _authorize_write(
+                service, session, actor, "memory.artifact.write", project_id)
+            request = {
+                "project_id": project_id,
+                "task_id": task_id,
+                "session_id": session_id,
+                "event_id": event_id,
+                "artifact_kind": artifact_kind,
+                "storage_ref": storage_ref,
+                "storage_sha256": storage_sha256,
+                "byte_size": byte_size,
+                "token_estimate": token_estimate,
+                "measurement_kind": measurement_kind,
+                "visibility_scope": visibility_scope,
+                "retention_class": retention_class,
+                "ttl_at": ttl_at,
+                "inline_budget_bytes": budget,
+                "actor_id": actor.actor_id,
+            }
+            scope = f"memory.artifact.write:{project_id}"
+            existing_idem = session.execute(
+                select(IdempotencyKey).where(
+                    IdempotencyKey.scope == scope,
+                    IdempotencyKey.key == idempotency_key,
+                )
+            ).scalar_one_or_none()
+
+            def action() -> dict:
+                if _looks_secret(storage_ref):
+                    raise DomainError(
+                        "memory_secret_forbidden",
+                        "credential content must not be persisted", 422)
+                _validate_foreign_binding(
+                    service, session, actor, project_id,
+                    task_id=task_id, session_id=session_id, event_id=event_id)
+                artifact_id = new_id("ART")
+                initial_mode = "spill" if artifact_kind == "spill" else "inline"
+                row = MemoryArtifact(
+                    artifact_id=artifact_id,
+                    project_id=project_id,
+                    task_id=task_id,
+                    session_id=session_id,
+                    event_id=event_id,
+                    artifact_kind=artifact_kind,
+                    storage_mode=initial_mode,
+                    storage_ref=storage_ref,
+                    storage_sha256=storage_sha256,
+                    raw_preserved=1,
+                    byte_size=byte_size,
+                    token_estimate=token_estimate,
+                    measurement_kind=measurement_kind,
+                    visibility_scope=visibility_scope,
+                    retention_class=retention_class,
+                    ttl_at=ttl_at,
+                    credential_scan="clean",
+                    idempotency_key=idempotency_key,
+                    created_by=actor.actor_id,
+                    created_at=now(),
+                    version=1,
+                )
+                session.add(row)
+                session.flush()
+                spill = None
+                if artifact_kind != "spill" and byte_size > budget:
+                    spill = _create_spill_rows(
+                        service, session, actor, row, storage_ref,
+                        storage_sha256, byte_size, token_estimate)
+                    _mark_source_spilled(session, row)
+                service._audit(
+                    session,
+                    actor_type=actor.actor_type,
+                    actor_id=actor.actor_id,
+                    action="memory.artifact.persisted",
+                    object_type="memory_artifact",
+                    object_id=artifact_id,
+                    project_id=project_id,
+                    payload={
+                        "artifact_kind": artifact_kind,
+                        "visibility_scope": visibility_scope,
+                        "byte_size": byte_size,
+                        "auto_spill": spill is not None,
+                    },
+                )
+                session.flush()
+                return {
+                    "artifact": _artifact_view(row),
+                    "spill_artifact_id": spill.artifact_id if spill else None,
+                    "spill": _artifact_view(spill) if spill else None,
+                }
+
+            result = service._idempotent(
+                session, scope, idempotency_key, request, action)
+            result["deduped"] = existing_idem is not None
+            return result
+    except DomainError as exc:
+        if exc.code == "memory_secret_forbidden":
+            _audit_secret_rejected(service, actor, project_id)
+        raise
+
+
+def spill_memory_artifact(
+    service,
+    actor: ActorContext,
+    artifact_id: str,
+    *,
+    storage_ref: str,
+    storage_sha256: str,
+    idempotency_key: str | None,
+) -> dict:
+    service._precheck_actor_type(actor, "memory.artifact.spill")
+    _validate_storage_ref(storage_ref)
+    _validate_sha256(storage_sha256)
+    if not idempotency_key or not idempotency_key.strip():
+        raise DomainError(
+            "idempotency_key_required", "Idempotency-Key is required", 422)
+
+    source_project_id = None
+    try:
+        with service.database.session() as session, session.begin():
+            source = _load_artifact_for_actor(service, session, actor, artifact_id)
+            source_project_id = source.project_id
+            _authorize_write(
+                service, session, actor, "memory.artifact.spill",
+                source.project_id)
+            request = {
+                "artifact_id": source.artifact_id,
+                "storage_ref": storage_ref,
+                "storage_sha256": storage_sha256,
+                "actor_id": actor.actor_id,
+            }
+            scope = f"memory.artifact.spill:{source.project_id}"
+            existing_idem = session.execute(
+                select(IdempotencyKey).where(
+                    IdempotencyKey.scope == scope,
+                    IdempotencyKey.key == idempotency_key,
+                )
+            ).scalar_one_or_none()
+
+            def action() -> dict:
+                if _looks_secret(storage_ref):
+                    raise DomainError(
+                        "memory_secret_forbidden",
+                        "credential content must not be persisted", 422)
+                if storage_sha256 != source.storage_sha256:
+                    raise DomainError(
+                        "validation_error",
+                        "storage_sha256 does not match the source artifact", 422)
+                spill = _create_spill_rows(
+                    service, session, actor, source, storage_ref,
+                    storage_sha256, source.byte_size, source.token_estimate)
+                _mark_source_spilled(session, source)
+                service._audit(
+                    session,
+                    actor_type=actor.actor_type,
+                    actor_id=actor.actor_id,
+                    action="memory.artifact.spilled",
+                    object_type="memory_artifact",
+                    object_id=spill.artifact_id,
+                    project_id=source.project_id,
+                    payload={"source_artifact_id": source.artifact_id},
+                )
+                session.flush()
+                return {
+                    "artifact": _artifact_view(spill),
+                    "source_artifact_id": source.artifact_id,
+                }
+
+            result = service._idempotent(
+                session, scope, idempotency_key, request, action)
+            result["deduped"] = existing_idem is not None
+            return result
+    except DomainError as exc:
+        if exc.code == "memory_secret_forbidden":
+            _audit_secret_rejected(
+                service, actor, source_project_id or "-", object_id=artifact_id)
+        raise
+
+
+def get_memory_artifact(service, actor: ActorContext, artifact_id: str) -> dict:
+    service._precheck_actor_type(actor, "memory.artifact.read")
+    with service.database.session() as session, session.begin():
+        row = _load_artifact_for_actor(service, session, actor, artifact_id)
+        service._authorize(session, actor, "memory.artifact.read", row.project_id)
+        return _artifact_view(row)
+
+
+def create_memory_reference(
+    service,
+    actor: ActorContext,
+    artifact_id: str,
+    *,
+    target_object_type: str,
+    target_object_id: str,
+    relation: str,
+    idempotency_key: str | None,
+) -> dict:
+    service._precheck_actor_type(actor, "memory.reference.write")
+    if relation not in MEMORY_RELATIONS_EXCLUDING_SPILL:
+        raise DomainError(
+            "validation_error", "relation is invalid for explicit references", 422)
+    if target_object_type not in MEMORY_TARGET_TYPES:
+        raise DomainError("validation_error", "target_object_type is invalid", 422)
+    _require_non_empty(target_object_id, "target_object_id")
+    if (target_object_type == "memory_artifact"
+            and target_object_id == artifact_id):
+        raise DomainError(
+            "validation_error", "self reference is not allowed", 422)
+    if not idempotency_key or not idempotency_key.strip():
+        raise DomainError(
+            "idempotency_key_required", "Idempotency-Key is required", 422)
+
+    with service.database.session() as session, session.begin():
+        source = _load_artifact_for_actor(service, session, actor, artifact_id)
+        _authorize_write(
+            service, session, actor, "memory.reference.write", source.project_id)
+        request = {
+            "artifact_id": source.artifact_id,
+            "target_object_type": target_object_type,
+            "target_object_id": target_object_id,
+            "relation": relation,
+            "actor_id": actor.actor_id,
+        }
+        scope = f"memory.reference.write:{source.project_id}"
+        existing_idem = session.execute(
+            select(IdempotencyKey).where(
+                IdempotencyKey.scope == scope,
+                IdempotencyKey.key == idempotency_key,
+            )
+        ).scalar_one_or_none()
+
+        def action() -> dict:
+            target = _resolve_target(
+                session, target_object_type, target_object_id, source.project_id)
+            if target is None:
+                raise DomainError(
+                    "memory_artifact_not_found", "target object not found", 404)
+            if (actor.actor_type == WORKER
+                    and target["visibility_scope"] == "restricted_test"):
+                raise DomainError(
+                    "memory_artifact_not_found", "target object not found", 404)
+            if actor.actor_type != SUPREME and target["project_id"] is not None:
+                target_membership = session.execute(
+                    select(ProjectMembership).where(
+                        ProjectMembership.project_id == target["project_id"],
+                        ProjectMembership.actor_id == actor.actor_id,
+                    )
+                ).scalar_one_or_none()
+                if target_membership is None:
+                    raise DomainError(
+                        "memory_artifact_not_found", "target object not found", 404)
+            if (target["project_id"] is not None
+                    and target["project_id"] != source.project_id):
+                raise DomainError(
+                    "memory_artifact_scope_violation",
+                    "memory reference must not cross projects", 422)
+            if (target["visibility_scope"] is not None
+                    and target["visibility_scope"] != source.visibility_scope):
+                raise DomainError(
+                    "memory_artifact_scope_violation",
+                    "memory reference must not cross visibility scopes", 422)
+            existing_edge = session.execute(
+                select(MemoryReference).where(
+                    MemoryReference.project_id == source.project_id,
+                    MemoryReference.source_artifact_id == source.artifact_id,
+                    MemoryReference.target_object_type == target_object_type,
+                    MemoryReference.target_object_id == target_object_id,
+                    MemoryReference.relation == relation,
+                )
+            ).scalar_one_or_none()
+            if existing_edge is not None:
+                return {"reference": _reference_view(existing_edge),
+                        "reused": True}
+            row = MemoryReference(
+                mem_ref_id=new_id("MREF"),
+                project_id=source.project_id,
+                source_artifact_id=source.artifact_id,
+                target_object_type=target_object_type,
+                target_object_id=target_object_id,
+                relation=relation,
+                created_at=now(),
+            )
+            session.add(row)
+            session.flush()
+            service._audit(
+                session,
+                actor_type=actor.actor_type,
+                actor_id=actor.actor_id,
+                action="memory.reference.created",
+                object_type="memory_reference",
+                object_id=row.mem_ref_id,
+                project_id=source.project_id,
+                payload={
+                    "source_artifact_id": source.artifact_id,
+                    "target_object_type": target_object_type,
+                    "target_object_id": target_object_id,
+                    "relation": relation,
+                },
+            )
+            return {"reference": _reference_view(row), "reused": False}
+
+        result = service._idempotent(
+            session, scope, idempotency_key, request, action)
+        result["deduped"] = existing_idem is not None
+        return result
+
+
+def recall_memory(
+    service,
+    actor: ActorContext,
+    project_id: str,
+    *,
+    anchor_object_type: str,
+    anchor_object_id: str,
+    task_id: str | None = None,
+    session_id: str | None = None,
+    max_hops: int = 2,
+    max_artifacts: int = 16,
+    max_bytes: int = 65536,
+) -> dict:
+    service._precheck_actor_type(actor, "memory.recall")
+    if anchor_object_type not in MEMORY_TARGET_TYPES:
+        raise DomainError("validation_error", "anchor_object_type is invalid", 422)
+    _require_non_empty(anchor_object_id, "anchor_object_id")
+    for name, value in (("task_id", task_id), ("session_id", session_id)):
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise DomainError(
+                "validation_error", f"{name} must be a non-empty string", 422)
+    for name, value in (
+        ("max_hops", max_hops),
+        ("max_artifacts", max_artifacts),
+        ("max_bytes", max_bytes),
+    ):
+        if not _is_int(value):
+            raise DomainError(
+                "validation_error", f"{name} must be an integer", 422)
+        if value <= 0:
+            raise DomainError(
+                "validation_error", f"{name} must be positive", 422)
+        if value > RECALL_HARD_LIMITS[name]:
+            raise DomainError(
+                "memory_recall_limit_exceeded",
+                f"{name} exceeds the hard limit {RECALL_HARD_LIMITS[name]}",
+                422,
+            )
+
+    with service.database.session() as session, session.begin():
+        if session.get(Project, project_id) is None:
+            raise DomainError("not_found", "project not found", 404)
+        _member_or_404(service, session, actor, project_id)
+        service._authorize(session, actor, "memory.recall", project_id)
+
+        collected: list[MemoryArtifact] = []
+        seen: set[str] = set()
+        object_seen: set[tuple[str, str]] = set()
+        state = {"budget": max_bytes, "truncated": False}
+
+        def _visible(row: MemoryArtifact) -> bool:
+            if row.project_id != project_id:
+                return False
+            if actor.actor_type == WORKER and row.visibility_scope == "restricted_test":
+                return False
+            if task_id is not None and row.task_id != task_id:
+                return False
+            if session_id is not None and row.session_id != session_id:
+                return False
+            return True
+
+        def _consider(row: MemoryArtifact) -> bool:
+            if row.artifact_id in seen or not _visible(row):
+                return False
+            if len(collected) >= max_artifacts:
+                state["truncated"] = True
+                return False
+            if row.byte_size > state["budget"]:
+                state["truncated"] = True
+                return False
+            seen.add(row.artifact_id)
+            state["budget"] -= row.byte_size
+            collected.append(row)
+            return True
+
+        def _object_neighbors(object_type: str, object_id: str) -> list[tuple[str, str]]:
+            if object_type not in (
+                    "event", "thread", "task", "revision", "agent_instance",
+                    "agent_session", "async_tool", "delivery", "evidence",
+                    "audit", "git_delivery"):
+                return []
+            rows = session.execute(
+                select(EventReference).where(
+                    EventReference.project_id == project_id,
+                    or_(
+                        and_(
+                            EventReference.source_object_type == object_type,
+                            EventReference.source_object_id == object_id,
+                        ),
+                        and_(
+                            EventReference.target_object_type == object_type,
+                            EventReference.target_object_id == object_id,
+                        ),
+                    ),
+                )
+            ).scalars().all()
+            neighbors: set[tuple[str, str]] = set()
+            for ref in rows:
+                if (ref.source_object_type == object_type
+                        and ref.source_object_id == object_id):
+                    neighbors.add((ref.target_object_type, ref.target_object_id))
+                else:
+                    neighbors.add((ref.source_object_type, ref.source_object_id))
+            return sorted(neighbors)
+
+        def _event_visible(event_id: str) -> bool:
+            row = session.get(RouterInbox, event_id)
+            if row is None or row.project_id != project_id:
+                return False
+            if actor.actor_type == WORKER and row.visibility_scope == "restricted_test":
+                return False
+            return True
+
+        def _collect_event_artifacts(event_id: str) -> list[str]:
+            if not _event_visible(event_id):
+                return []
+            rows = session.execute(
+                select(MemoryArtifact).where(
+                    MemoryArtifact.project_id == project_id,
+                    MemoryArtifact.event_id == event_id,
+                ).order_by(MemoryArtifact.artifact_id)
+            ).scalars().all()
+            added: list[str] = []
+            for row in rows:
+                if row.artifact_id not in seen and _consider(row):
+                    added.append(row.artifact_id)
+            return added
+
+        def _artifact_unseen_visible(row) -> bool:
+            return (row is not None and row.artifact_id not in seen
+                    and _visible(row))
+
+        def _event_reaches_unseen_artifact(event_id: str,
+                                           visited: set[str]) -> bool:
+            if event_id in visited or not _event_visible(event_id):
+                return False
+            visited.add(event_id)
+            rows = session.execute(
+                select(MemoryArtifact).where(
+                    MemoryArtifact.project_id == project_id,
+                    MemoryArtifact.event_id == event_id,
+                )
+            ).scalars().all()
+            if any(_artifact_unseen_visible(row) for row in rows):
+                return True
+            for neighbor_type, neighbor_id in _object_neighbors(
+                    "event", event_id):
+                if neighbor_type == "event":
+                    if _event_reaches_unseen_artifact(neighbor_id, visited):
+                        return True
+                elif neighbor_type == "memory_artifact":
+                    row = session.get(MemoryArtifact, neighbor_id)
+                    if _artifact_unseen_visible(row):
+                        return True
+            return False
+
+        artifact_frontier: list[str] = []
+        event_frontier: list[str] = []
+
+        def _push_next_event(event_id: str, bucket: list[str]) -> None:
+            if not _event_visible(event_id):
+                return
+            key = ("event", event_id)
+            if key in object_seen:
+                return
+            object_seen.add(key)
+            bucket.append(event_id)
+
+        def _enqueue_event(event_id: str) -> None:
+            _push_next_event(event_id, event_frontier)
+
+        def _artifact_has_pending(artifact_id: str) -> bool:
+            out_edges = session.execute(
+                select(MemoryReference).where(
+                    MemoryReference.project_id == project_id,
+                    MemoryReference.source_artifact_id == artifact_id,
+                    MemoryReference.target_object_type == "memory_artifact",
+                )
+            ).scalars().all()
+            for ref in out_edges:
+                nrow = session.get(MemoryArtifact, ref.target_object_id)
+                if (nrow is not None and nrow.artifact_id not in seen
+                        and _visible(nrow)):
+                    return True
+            in_edges = session.execute(
+                select(MemoryReference).where(
+                    MemoryReference.project_id == project_id,
+                    MemoryReference.target_object_type == "memory_artifact",
+                    MemoryReference.target_object_id == artifact_id,
+                )
+            ).scalars().all()
+            for ref in in_edges:
+                nrow = session.get(MemoryArtifact, ref.source_artifact_id)
+                if (nrow is not None and nrow.artifact_id not in seen
+                        and _visible(nrow)):
+                    return True
+            row = session.get(MemoryArtifact, artifact_id)
+            if row is not None and row.event_id is not None:
+                if ("event", row.event_id) not in object_seen:
+                    if _event_reaches_unseen_artifact(row.event_id, set()):
+                        return True
+            return False
+
+        def _event_has_pending(event_id: str) -> bool:
+            for neighbor_type, neighbor_id in _object_neighbors(
+                    "event", event_id):
+                if neighbor_type == "event":
+                    if (("event", neighbor_id) not in object_seen
+                            and _event_reaches_unseen_artifact(
+                                neighbor_id, set())):
+                        return True
+                elif neighbor_type == "memory_artifact":
+                    row = session.get(MemoryArtifact, neighbor_id)
+                    if _artifact_unseen_visible(row):
+                        return True
+            rows = session.execute(
+                select(MemoryArtifact).where(
+                    MemoryArtifact.project_id == project_id,
+                    MemoryArtifact.event_id == event_id,
+                )
+            ).scalars().all()
+            for row in rows:
+                if _artifact_unseen_visible(row):
+                    return True
+            return False
+
+        if anchor_object_type == "memory_artifact":
+            anchor_row = session.get(MemoryArtifact, anchor_object_id)
+            if anchor_row is None:
+                raise DomainError(
+                    "memory_artifact_not_found", "memory artifact not found", 404)
+            if anchor_row.project_id != project_id:
+                raise DomainError(
+                    "memory_artifact_not_found", "memory artifact not found", 404)
+            if (actor.actor_type == WORKER
+                    and anchor_row.visibility_scope == "restricted_test"):
+                raise DomainError(
+                    "memory_artifact_not_found", "memory artifact not found", 404)
+            if anchor_row.artifact_id not in seen:
+                artifact_frontier.append(anchor_row.artifact_id)
+            _consider(anchor_row)
+            if anchor_row.event_id is not None:
+                _enqueue_event(anchor_row.event_id)
+        elif anchor_object_type == "event":
+            anchor = _resolve_target(
+                session, "event", anchor_object_id, project_id)
+            if anchor is None or anchor["project_id"] != project_id:
+                raise DomainError("not_found", "anchor object not found", 404)
+            if (actor.actor_type == WORKER
+                    and anchor["visibility_scope"] == "restricted_test"):
+                raise DomainError("not_found", "anchor object not found", 404)
+            anchor_refs = session.execute(
+                select(MemoryReference).where(
+                    MemoryReference.project_id == project_id,
+                    MemoryReference.target_object_type == "event",
+                    MemoryReference.target_object_id == anchor_object_id,
+                ).order_by(MemoryReference.source_artifact_id)
+            ).scalars().all()
+            for ref in anchor_refs:
+                row = session.get(MemoryArtifact, ref.source_artifact_id)
+                if (row is not None and row.artifact_id not in seen
+                        and _consider(row)):
+                    artifact_frontier.append(row.artifact_id)
+            artifact_frontier.extend(
+                _collect_event_artifacts(anchor_object_id))
+            _enqueue_event(anchor_object_id)
+        else:
+            anchor = _resolve_target(
+                session, anchor_object_type, anchor_object_id, project_id)
+            if anchor is None:
+                raise DomainError("not_found", "anchor object not found", 404)
+            if (anchor["project_id"] is not None
+                    and anchor["project_id"] != project_id):
+                raise DomainError("not_found", "anchor object not found", 404)
+            if (actor.actor_type == WORKER
+                    and anchor["visibility_scope"] == "restricted_test"):
+                raise DomainError("not_found", "anchor object not found", 404)
+            anchor_refs = session.execute(
+                select(MemoryReference).where(
+                    MemoryReference.project_id == project_id,
+                    MemoryReference.target_object_type == anchor_object_type,
+                    MemoryReference.target_object_id == anchor_object_id,
+                ).order_by(MemoryReference.source_artifact_id)
+            ).scalars().all()
+            for ref in anchor_refs:
+                row = session.get(MemoryArtifact, ref.source_artifact_id)
+                if row is not None and row.artifact_id not in seen and _consider(row):
+                    artifact_frontier.append(row.artifact_id)
+            for neighbor_type, neighbor_id in _object_neighbors(
+                    anchor_object_type, anchor_object_id):
+                if neighbor_type == "event":
+                    _enqueue_event(neighbor_id)
+                elif neighbor_type == "memory_artifact":
+                    row = session.get(MemoryArtifact, neighbor_id)
+                    if (row is not None and row.artifact_id not in seen
+                            and _consider(row)):
+                        artifact_frontier.append(row.artifact_id)
+
+        hops = 0
+        while hops < max_hops and (artifact_frontier or event_frontier):
+            hops += 1
+            next_artifacts: list[str] = []
+            next_events: list[str] = []
+
+            for artifact_id in sorted(artifact_frontier):
+                neighbor_ids: set[str] = set()
+                out_edges = session.execute(
+                    select(MemoryReference).where(
+                        MemoryReference.project_id == project_id,
+                        MemoryReference.source_artifact_id == artifact_id,
+                        MemoryReference.target_object_type == "memory_artifact",
+                    )
+                ).scalars().all()
+                for ref in out_edges:
+                    neighbor_ids.add(ref.target_object_id)
+                in_edges = session.execute(
+                    select(MemoryReference).where(
+                        MemoryReference.project_id == project_id,
+                        MemoryReference.target_object_type == "memory_artifact",
+                        MemoryReference.target_object_id == artifact_id,
+                    )
+                ).scalars().all()
+                for ref in in_edges:
+                    neighbor_ids.add(ref.source_artifact_id)
+                for neighbor_id in sorted(neighbor_ids):
+                    row = session.get(MemoryArtifact, neighbor_id)
+                    if (row is not None and row.artifact_id not in seen
+                            and _consider(row)):
+                        next_artifacts.append(row.artifact_id)
+                        if row.event_id is not None:
+                            _push_next_event(row.event_id, next_events)
+                source_row = session.get(MemoryArtifact, artifact_id)
+                if source_row is not None and source_row.event_id is not None:
+                    _push_next_event(source_row.event_id, next_events)
+
+            for event_id in sorted(event_frontier):
+                for neighbor_type, neighbor_id in _object_neighbors(
+                        "event", event_id):
+                    if neighbor_type == "event":
+                        _push_next_event(neighbor_id, next_events)
+                        next_artifacts.extend(
+                            _collect_event_artifacts(neighbor_id))
+                    elif neighbor_type == "memory_artifact":
+                        row = session.get(MemoryArtifact, neighbor_id)
+                        if (row is not None and row.artifact_id not in seen
+                                and _consider(row)):
+                            next_artifacts.append(row.artifact_id)
+                next_artifacts.extend(_collect_event_artifacts(event_id))
+
+            artifact_frontier = next_artifacts
+            event_frontier = next_events
+
+        if hops >= max_hops:
+            if any(_artifact_has_pending(aid) for aid in artifact_frontier):
+                state["truncated"] = True
+            elif any(_event_has_pending(eid) for eid in event_frontier):
+                state["truncated"] = True
+
+        return {
+            "project_id": project_id,
+            "anchor_object_type": anchor_object_type,
+            "anchor_object_id": anchor_object_id,
+            "artifacts": [_artifact_view(row) for row in collected],
+            "count": len(collected),
+            "truncated": state["truncated"],
+            "hops": hops,
+        }

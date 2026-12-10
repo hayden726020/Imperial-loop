@@ -771,3 +771,63 @@ class SessionBudgetConfigUpsert(BaseModel):
     soft_compress_ratio: int = Field(ge=1, le=99)
     hard_rotate_ratio: int = Field(ge=1, le=100)
     policy_version: str = Field(min_length=1, max_length=200)
+
+
+class MemoryArtifactCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    task_id: str | None = Field(default=None, min_length=1, max_length=200)
+    session_id: str | None = Field(default=None, min_length=1, max_length=200)
+    event_id: str | None = Field(default=None, min_length=1, max_length=200)
+    artifact_kind: Literal[
+        "raw", "spill", "checkpoint", "handoff", "recall_view",
+        "knowledge_candidate",
+    ]
+    storage_ref: str = Field(min_length=1, max_length=500)
+    storage_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    byte_size: int = Field(ge=0)
+    token_estimate: int | None = Field(default=None, ge=0)
+    measurement_kind: Literal["actual", "estimated", "unknown"]
+    visibility_scope: Literal[
+        "project_internal", "channel_public", "personal_private",
+        "restricted_test",
+    ]
+    retention_class: Literal[
+        "ephemeral", "session", "task", "project", "permanent",
+    ]
+    ttl_at: str | None = Field(default=None, min_length=1, max_length=200)
+    inline_budget_bytes: int | None = Field(default=None, ge=1, le=2097152)
+
+
+class MemoryArtifactSpill(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    storage_ref: str = Field(min_length=1, max_length=500)
+    storage_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class MemoryReferenceCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target_object_type: Literal[
+        "memory_artifact", "event", "thread", "task", "revision",
+        "agent_instance", "agent_session", "async_tool", "delivery", "evidence",
+        "audit", "git_delivery", "knowledge_entry", "skill",
+    ]
+    target_object_id: str = Field(min_length=1, max_length=200)
+    relation: Literal[
+        "derived_from", "recall", "checkpoint", "handoff",
+        "knowledge_candidate", "correlation",
+    ]
+
+
+class MemoryRecallQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    anchor_object_type: Literal[
+        "memory_artifact", "event", "thread", "task", "revision",
+        "agent_instance", "agent_session", "async_tool", "delivery", "evidence",
+        "audit", "git_delivery", "knowledge_entry", "skill",
+    ]
+    anchor_object_id: str = Field(min_length=1, max_length=200)
+    task_id: str | None = Field(default=None, min_length=1, max_length=200)
+    session_id: str | None = Field(default=None, min_length=1, max_length=200)
+    max_hops: int = 2
+    max_artifacts: int = 16
+    max_bytes: int = 65536

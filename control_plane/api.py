@@ -74,6 +74,10 @@ from .schemas import (
     EventSubscriptionCreate,
     EventThreadCreate,
     RouterMessageCreate,
+    MemoryArtifactCreate,
+    MemoryArtifactSpill,
+    MemoryRecallQuery,
+    MemoryReferenceCreate,
     SessionBudgetConfigUpsert,
     SubPrdCreate,
 )
@@ -2426,6 +2430,94 @@ def upsert_session_budget_config_endpoint(
         hard_rotate_ratio=body.hard_rotate_ratio,
         policy_version=body.policy_version,
         idempotency_key=idempotency_key or "",
+    )
+
+
+@router.post("/projects/{project_id}/memory/artifacts")
+def persist_memory_artifact_endpoint(
+    project_id: str,
+    body: MemoryArtifactCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.persist_memory_artifact(
+        actor, project_id,
+        task_id=body.task_id,
+        session_id=body.session_id,
+        event_id=body.event_id,
+        artifact_kind=body.artifact_kind,
+        storage_ref=body.storage_ref,
+        storage_sha256=body.storage_sha256,
+        byte_size=body.byte_size,
+        token_estimate=body.token_estimate,
+        measurement_kind=body.measurement_kind,
+        visibility_scope=body.visibility_scope,
+        retention_class=body.retention_class,
+        ttl_at=body.ttl_at,
+        inline_budget_bytes=body.inline_budget_bytes,
+        idempotency_key=idempotency_key or "",
+    )
+
+
+@router.post("/memory/artifacts/{artifact_id}/spill")
+def spill_memory_artifact_endpoint(
+    artifact_id: str,
+    body: MemoryArtifactSpill,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.spill_memory_artifact(
+        actor, artifact_id,
+        storage_ref=body.storage_ref,
+        storage_sha256=body.storage_sha256,
+        idempotency_key=idempotency_key or "",
+    )
+
+
+@router.get("/memory/artifacts/{artifact_id}")
+def get_memory_artifact_endpoint(
+    artifact_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_memory_artifact(actor, artifact_id)
+
+
+@router.post("/memory/artifacts/{artifact_id}/references")
+def create_memory_reference_endpoint(
+    artifact_id: str,
+    body: MemoryReferenceCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.create_memory_reference(
+        actor, artifact_id,
+        target_object_type=body.target_object_type,
+        target_object_id=body.target_object_id,
+        relation=body.relation,
+        idempotency_key=idempotency_key or "",
+    )
+
+
+@router.post("/projects/{project_id}/memory/recall")
+def recall_memory_endpoint(
+    project_id: str,
+    body: MemoryRecallQuery,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.recall_memory(
+        actor, project_id,
+        anchor_object_type=body.anchor_object_type,
+        anchor_object_id=body.anchor_object_id,
+        task_id=body.task_id,
+        session_id=body.session_id,
+        max_hops=body.max_hops,
+        max_artifacts=body.max_artifacts,
+        max_bytes=body.max_bytes,
     )
 
 

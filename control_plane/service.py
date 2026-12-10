@@ -270,6 +270,11 @@ ACTION_ROLES = {
     "memory.context.assess": {SUPREME, DEVELOPER, AGENT},
     "memory.context.read": {SUPREME, DEVELOPER, AGENT, WORKER, TESTER},
     "memory.budget.configure": {SUPREME, DEVELOPER},
+    "memory.artifact.write": {SUPREME, DEVELOPER, AGENT},
+    "memory.artifact.spill": {SUPREME, DEVELOPER, AGENT},
+    "memory.artifact.read": {SUPREME, DEVELOPER, AGENT, WORKER, TESTER},
+    "memory.reference.write": {SUPREME, DEVELOPER, AGENT},
+    "memory.recall": {SUPREME, DEVELOPER, AGENT, WORKER, TESTER},
     "audit.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
 }
 
@@ -10604,6 +10609,103 @@ class LedgerService:
             hard_rotate_ratio=hard_rotate_ratio,
             policy_version=policy_version,
             idempotency_key=idempotency_key,
+        )
+
+    def persist_memory_artifact(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        task_id: str | None = None,
+        session_id: str | None = None,
+        event_id: str | None = None,
+        artifact_kind: str,
+        storage_ref: str,
+        storage_sha256: str,
+        byte_size: int,
+        token_estimate: int | None = None,
+        measurement_kind: str,
+        visibility_scope: str,
+        retention_class: str,
+        ttl_at: str | None = None,
+        inline_budget_bytes: int | None = None,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import memory
+
+        return memory.persist_memory_artifact(
+            self, actor, project_id, task_id=task_id, session_id=session_id,
+            event_id=event_id, artifact_kind=artifact_kind,
+            storage_ref=storage_ref, storage_sha256=storage_sha256,
+            byte_size=byte_size, token_estimate=token_estimate,
+            measurement_kind=measurement_kind,
+            visibility_scope=visibility_scope,
+            retention_class=retention_class, ttl_at=ttl_at,
+            inline_budget_bytes=inline_budget_bytes,
+            idempotency_key=idempotency_key,
+        )
+
+    def spill_memory_artifact(
+        self,
+        actor: ActorContext,
+        artifact_id: str,
+        *,
+        storage_ref: str,
+        storage_sha256: str,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import memory
+
+        return memory.spill_memory_artifact(
+            self, actor, artifact_id, storage_ref=storage_ref,
+            storage_sha256=storage_sha256, idempotency_key=idempotency_key,
+        )
+
+    def get_memory_artifact(self, actor: ActorContext, artifact_id: str) -> dict:
+        from . import memory
+
+        return memory.get_memory_artifact(self, actor, artifact_id)
+
+    def create_memory_reference(
+        self,
+        actor: ActorContext,
+        artifact_id: str,
+        *,
+        target_object_type: str,
+        target_object_id: str,
+        relation: str,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import memory
+
+        return memory.create_memory_reference(
+            self, actor, artifact_id,
+            target_object_type=target_object_type,
+            target_object_id=target_object_id,
+            relation=relation, idempotency_key=idempotency_key,
+        )
+
+    def recall_memory(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        anchor_object_type: str,
+        anchor_object_id: str,
+        task_id: str | None = None,
+        session_id: str | None = None,
+        max_hops: int = 2,
+        max_artifacts: int = 16,
+        max_bytes: int = 65536,
+    ) -> dict:
+        from . import memory
+
+        return memory.recall_memory(
+            self, actor, project_id,
+            anchor_object_type=anchor_object_type,
+            anchor_object_id=anchor_object_id, task_id=task_id,
+            session_id=session_id, max_hops=max_hops,
+            max_artifacts=max_artifacts, max_bytes=max_bytes,
         )
 
     def search_knowledge(
