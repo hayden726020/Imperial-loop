@@ -2095,3 +2095,143 @@ class SideEffectCheck(Base):
     checked_by: Mapped[str] = mapped_column(
         ForeignKey("agent_identities.id"), nullable=False)
     checked_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class RemoteCiEvidence(Base):
+    __tablename__ = "remote_ci_evidence"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    delivery_id: Mapped[str] = mapped_column(
+        ForeignKey("git_deliveries.id"), nullable=False)
+    head_sha: Mapped[str] = mapped_column(String, nullable=False)
+    provider: Mapped[str] = mapped_column(String, nullable=False)
+    run_id: Mapped[str] = mapped_column(String, nullable=False)
+    check_name: Mapped[str] = mapped_column(String, nullable=False)
+    conclusion: Mapped[str] = mapped_column(String, nullable=False)
+    exit_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    evidence_url: Mapped[str] = mapped_column(String, nullable=False)
+    evidence_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    recorded_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class BranchProtectionEvidence(Base):
+    __tablename__ = "branch_protection_evidence"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    provider: Mapped[str] = mapped_column(String, nullable=False)
+    repo_ref: Mapped[str] = mapped_column(String, nullable=False)
+    branch: Mapped[str] = mapped_column(String, nullable=False)
+    protected: Mapped[int] = mapped_column(Integer, nullable=False)
+    required_checks_json: Mapped[str] = mapped_column(
+        String, default="[]", nullable=False)
+    ruleset_ref: Mapped[str | None] = mapped_column(String, nullable=True)
+    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    verdict: Mapped[str] = mapped_column(String, nullable=False)
+    reason_code: Mapped[str] = mapped_column(
+        String, default="", nullable=False)
+    evidence_ref: Mapped[str] = mapped_column(String, nullable=False)
+    evidence_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    recorded_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False)
+    verified_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class SkillSecurityReview(Base):
+    __tablename__ = "skill_security_reviews"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    skill_id: Mapped[str] = mapped_column(ForeignKey("skills.id"), nullable=False)
+    skill_version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    review_level: Mapped[str] = mapped_column(String, nullable=False)
+    verdict: Mapped[str] = mapped_column(String, nullable=False)
+    findings_json: Mapped[str] = mapped_column(
+        String, default="[]", nullable=False)
+    evidence_ref: Mapped[str] = mapped_column(String, nullable=False)
+    evidence_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    reviewer_actor_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class ToolRegistryEntry(Base):
+    __tablename__ = "tool_registry_entries"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    tool_key: Mapped[str] = mapped_column(String, nullable=False)
+    display_name: Mapped[str] = mapped_column(String, nullable=False)
+    tool_kind: Mapped[str] = mapped_column(String, nullable=False)
+    provider: Mapped[str] = mapped_column(String, nullable=False)
+    risk_level: Mapped[str] = mapped_column(String, nullable=False)
+    credential_ref: Mapped[str] = mapped_column(String, nullable=False)
+    scopes_json: Mapped[str] = mapped_column(
+        String, default="[]", nullable=False)
+    status: Mapped[str] = mapped_column(
+        String, default="pending", nullable=False)
+    status_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    decided_by: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=True)
+    decided_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class ToolAuthorizationGrant(Base):
+    __tablename__ = "tool_authorization_grants"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    tool_registry_id: Mapped[str] = mapped_column(
+        ForeignKey("tool_registry_entries.id"), nullable=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    mandate_id: Mapped[str] = mapped_column(
+        ForeignKey("task_mandates.id"), nullable=False)
+    agent_instance_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_instances.id"), nullable=True)
+    session_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_sessions.id"), nullable=True)
+    action: Mapped[str] = mapped_column(String, nullable=False)
+    scope_json: Mapped[str] = mapped_column(
+        String, default="{}", nullable=False)
+    status: Mapped[str] = mapped_column(
+        String, default="active", nullable=False)
+    granted_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False)
+    granted_at: Mapped[str] = mapped_column(String, nullable=False)
+    expires_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    revoked_by: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=True)
+    revoked_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    revoke_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class BugTargetRelease(Base):
+    __tablename__ = "bug_target_releases"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    bug_case_id: Mapped[str] = mapped_column(
+        ForeignKey("bug_cases.id"), nullable=False)
+    fix_task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), nullable=False)
+    fix_round: Mapped[int] = mapped_column(Integer, nullable=False)
+    delivery_id: Mapped[str] = mapped_column(
+        ForeignKey("git_deliveries.id"), nullable=False)
+    release_build_id: Mapped[str | None] = mapped_column(
+        ForeignKey("release_builds.id"), nullable=True)
+    version_tag: Mapped[str] = mapped_column(String, nullable=False)
+    verified_head_sha: Mapped[str] = mapped_column(String, nullable=False)
+    target_env: Mapped[str] = mapped_column(String, nullable=False)
+    bound_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False)
+    bound_at: Mapped[str] = mapped_column(String, nullable=False)

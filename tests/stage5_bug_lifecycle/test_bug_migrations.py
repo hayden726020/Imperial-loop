@@ -7,8 +7,8 @@ ROOT = b.s4.ROOT
 
 def test_mig01_010_tables_and_triggers(client, db_url):
     health = client.get("/health").json()
-    assert health["migrations"] == 21
-    assert health["schema_version"] == "021_phase5_autonomy_selfhealing"
+    assert health["migrations"] == 22
+    assert health["schema_version"] == "022_phase6_governance_delivery"
     tables = b.s4.table_names(db_url)
     for name in (
         "bug_cases",
@@ -61,8 +61,9 @@ def test_mig03_assertions_track_010_and_keep_009():
         assert "013_knowledge_skill_ledger" in text, path
         assert "020_phase4_memory_context" in text, path
         assert "021_phase5_autonomy_selfhealing" in text, path
+        assert "022_phase6_governance_delivery" in text, path
         assert "009_multimodule_ci_merge_tier" in text, path
-        assert "== 21" in text, path
+        assert "== 22" in text, path
     stage4 = (
         ROOT / "tests/stage4_multimodule_ci/test_multimodule_ci.py"
     ).read_text(encoding="utf-8")
@@ -72,7 +73,8 @@ def test_mig03_assertions_track_010_and_keep_009():
     assert "013_knowledge_skill_ledger" in stage4
     assert "020_phase4_memory_context" in stage4
     assert "021_phase5_autonomy_selfhealing" in stage4
-    assert "== 21" in stage4
+    assert "022_phase6_governance_delivery" in stage4
+    assert "== 22" in stage4
 
 
 def test_reg01_existing_task_flow_still_works(client):
