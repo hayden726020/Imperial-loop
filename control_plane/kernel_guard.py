@@ -39,9 +39,10 @@ DEFAULT_REQUIRED_COMPONENTS = (
     "scheduler",
     "merge_gate",
     "audit_logger",
+    "watchdog",
 )
 
-DEFERRED_STAGE_COMPONENTS = frozenset({"event_engine", "memory_engine", "watchdog"})
+DEFERRED_STAGE_COMPONENTS = frozenset({"event_engine", "memory_engine"})
 
 BYPASS_ENV_NAMES = frozenset(
     {
@@ -77,6 +78,7 @@ COMPONENT_TABLES = {
     "scheduler": "worker_pool_queue",
     "merge_gate": "merge_records",
     "audit_logger": "audit_events",
+    "watchdog": "watchdog_findings",
 }
 
 _TRUTHY = frozenset({"1", "true", "yes", "on", "enabled"})

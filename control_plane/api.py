@@ -121,8 +121,13 @@ from .schemas import (
     InstanceDrainRequest,
     AutonomousTaskFromEventCreate,
     UnownedSweepRequest,
+    WatchdogCycleRequest,
+    SideEffectVerifyRequest,
+    WatchdogRecoverRequest,
+    InstanceRelayRequest,
 )
 from . import autonomy
+from . import watchdog
 from .events import EventRuntimeService
 from .service import ActorContext, DomainError, LedgerService
 from .adapters.boundaries import (
@@ -2797,6 +2802,88 @@ def sweep_unowned_escalations(
 ):
     return autonomy.sweep_unowned_escalations(
         service, actor, project_id, now=body.now, limit=body.limit,
+        idempotency_key=body.idempotency_key)
+
+
+@router.post("/projects/{project_id}/watchdog/cycles")
+def run_watchdog_cycle(
+    project_id: str,
+    body: WatchdogCycleRequest,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return watchdog.run_watchdog_cycle(
+        service, actor, project_id, now=body.now,
+        max_findings=body.max_findings, dry_run=body.dry_run,
+        idempotency_key=body.idempotency_key)
+
+
+@router.get("/projects/{project_id}/watchdog/findings")
+def list_watchdog_findings(
+    project_id: str,
+    status: str | None = None,
+    finding_kind: str | None = None,
+    limit: int = 50,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return watchdog.list_watchdog_findings(
+        service, actor, project_id, status=status,
+        finding_kind=finding_kind, limit=limit)
+
+
+@router.get("/watchdog/findings/{finding_id}")
+def get_watchdog_finding(
+    finding_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return watchdog.get_watchdog_finding(service, actor, finding_id)
+
+
+@router.post("/watchdog/findings/{finding_id}/recover")
+def recover_watchdog_finding(
+    finding_id: str,
+    body: WatchdogRecoverRequest,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return watchdog.recover_watchdog_finding(
+        service, actor, finding_id, action=body.action,
+        evidence_ref=body.evidence_ref,
+        evidence_sha256=body.evidence_sha256,
+        idempotency_key=body.idempotency_key)
+
+
+@router.post("/side-effects/verify")
+def verify_side_effect_state(
+    body: SideEffectVerifyRequest,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return watchdog.verify_side_effect_state(
+        service, actor, task_id=body.task_id,
+        check_kind=body.check_kind, expected_state=body.expected_state,
+        observed_state=body.observed_state, verdict=body.verdict,
+        evidence_ref=body.evidence_ref,
+        evidence_sha256=body.evidence_sha256,
+        async_tool_call_id=body.async_tool_call_id,
+        agent_instance_id=body.agent_instance_id,
+        idempotency_key=body.idempotency_key)
+
+
+@router.post("/instances/{instance_id}/relay")
+def relay_instance(
+    instance_id: str,
+    body: InstanceRelayRequest,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return watchdog.relay_instance(
+        service, actor, instance_id,
+        target_node_id=body.target_node_id,
+        target_daemon_instance_id=body.target_daemon_instance_id,
+        handoff_packet=body.handoff_packet,
         idempotency_key=body.idempotency_key)
 
 

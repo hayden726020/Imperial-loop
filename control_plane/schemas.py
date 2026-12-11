@@ -938,3 +938,41 @@ class UnownedSweepRequest(BaseModel):
     now: str | None = None
     limit: int = Field(default=50, ge=1, le=200)
     idempotency_key: str = Field(min_length=1, max_length=200)
+
+
+class WatchdogCycleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    now: str | None = None
+    max_findings: int = Field(default=50, ge=1, le=200)
+    dry_run: bool = False
+    idempotency_key: str = Field(min_length=1, max_length=200)
+
+
+class SideEffectVerifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    task_id: str = Field(min_length=1, max_length=200)
+    check_kind: Literal["process_terminated", "remote_state", "ledger_consistency"]
+    expected_state: str = Field(min_length=1, max_length=2000)
+    observed_state: str = Field(min_length=1, max_length=2000)
+    verdict: Literal["safe_to_retry", "already_applied", "unsafe", "unknown"]
+    evidence_ref: str = Field(min_length=1, max_length=500)
+    evidence_sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    async_tool_call_id: str | None = None
+    agent_instance_id: str | None = None
+    idempotency_key: str = Field(min_length=1, max_length=200)
+
+
+class WatchdogRecoverRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["retry", "stop", "relay", "block"]
+    evidence_ref: str = Field(min_length=1, max_length=500)
+    evidence_sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    idempotency_key: str = Field(min_length=1, max_length=200)
+
+
+class InstanceRelayRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target_node_id: str = Field(min_length=1, max_length=200)
+    target_daemon_instance_id: str = Field(min_length=1, max_length=200)
+    handoff_packet: dict
+    idempotency_key: str = Field(min_length=1, max_length=200)
