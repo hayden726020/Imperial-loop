@@ -129,6 +129,10 @@
                                {
                                    "path":  "docs/contracts/phase5-autonomy-selfhealing-contracts.md",
                                    "sha256":  "bd77137a375a709556339f910cfa22ca65b970abf60fd76d0ff88caeb7cb14d3"
+                               },
+                               {
+                                   "path":  "docs/contracts/phase6-governance-delivery-contracts.md",
+                                   "sha256":  "b56e62d7a6f80c52d63320a55ffff7f69aaf910fc46ba81e7ca2db7b0289c126"
                                }
                                ]
 }
