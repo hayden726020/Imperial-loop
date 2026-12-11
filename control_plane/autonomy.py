@@ -21,6 +21,8 @@ from .models import (
     AsyncToolCall,
     BudgetPool,
     DelegationRecord,
+    EventSubscription,
+    EventThreadEvent,
     ExecutionLease,
     IdempotencyKey,
     MemoryArtifact,
@@ -28,24 +30,31 @@ from .models import (
     Project,
     ProjectAutonomousPolicy,
     ProjectMembership,
+    RouterInbox,
     SessionHandoffPacket,
     Task,
     TaskBudgetEnvelope,
     TaskMandate,
     TaskRevision,
+    UnownedClaimQueue,
     Worker,
     WorkerInstance,
 )
 from .service import (
+    ACTION_ROLES,
     AGENT,
     SUPREME,
     WORKER,
     DomainError,
     _agent_instance,
     _mandate,
+    _revision,
+    _task,
+    mandate_is_expired,
     new_id,
     now,
     payload_hash,
+    verify_mandate_chain,
 )
 
 _BUDGET_KEYS = (
@@ -1342,4 +1351,393 @@ def drain_agent_instance(service, actor, instance_id: str, *, reason: str,
         service._record_rejection(
             actor, "autonomy.instance.drain", "agent_instance", instance_id,
             exc.code, project_id=project_id_for_audit)
+        raise
+
+
+def _event_source_authorized(
+    session,
+    *,
+    event_id: str,
+    project_id: str,
+    event_type: str,
+    policy: ProjectAutonomousPolicy,
+) -> bool:
+    if event_type in list(policy.allowed_event_sources_json):
+        return True
+    thread_ids = select(EventThreadEvent.thread_id).where(
+        EventThreadEvent.event_id == event_id)
+    subscriptions = session.execute(
+        select(EventSubscription).where(
+            EventSubscription.thread_id.in_(thread_ids),
+            EventSubscription.project_id == project_id,
+            EventSubscription.status == "active",
+        )
+    ).scalars().all()
+    for subscription in subscriptions:
+        if subscription.mandate_id:
+            mandate = session.get(TaskMandate, subscription.mandate_id)
+            if (
+                mandate is None
+                or mandate.status != "active"
+                or mandate_is_expired(mandate)
+            ):
+                continue
+            try:
+                verify_mandate_chain(session, mandate)
+            except DomainError:
+                continue
+            return True
+        membership = session.execute(
+            select(ProjectMembership).where(
+                ProjectMembership.project_id == project_id,
+                ProjectMembership.actor_id == subscription.subscriber_actor_id,
+            )
+        ).scalar_one_or_none()
+        if (
+            membership is not None
+            and membership.project_role
+            in ACTION_ROLES["autonomy.event.write"]
+        ):
+            return True
+    return False
+
+
+def _event_task_result(
+    session, service, task: Task, event_id: str, *, deduped: bool
+) -> dict:
+    revision = session.get(TaskRevision, task.current_revision_id)
+    mandate = session.execute(
+        select(TaskMandate).where(
+            TaskMandate.task_id == task.id,
+            TaskMandate.parent_mandate_id.is_(None),
+        )
+    ).scalars().first()
+    envelope = session.execute(
+        select(TaskBudgetEnvelope).where(TaskBudgetEnvelope.task_id == task.id)
+    ).scalars().first()
+    return {
+        "task": _task(task),
+        "revision": _revision(revision) if revision is not None else None,
+        "mandate": _mandate(mandate) if mandate is not None else None,
+        "envelope": (
+            service._budget_envelope_view(envelope)
+            if envelope is not None else None
+        ),
+        "event_id": event_id,
+        "deduped": deduped,
+    }
+
+
+def _normalize_sweep_now(value) -> str:
+    if value is None:
+        return now()
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.strip())
+        except ValueError as exc:
+            raise DomainError(
+                "validation_error", "now must be an ISO timestamp", 422
+            ) from exc
+    else:
+        raise DomainError(
+            "validation_error", "now must be an ISO timestamp", 422)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
+def create_autonomous_task_from_event(
+    service,
+    actor,
+    event_id: str,
+    *,
+    title: str,
+    goal: str,
+    priority_band: str,
+    difficulty: str,
+    target_profile_id: str,
+    requested_actions: list[str],
+    requested_tools: list[str],
+    requested_executors: list[str],
+    requested_path_prefixes: list[str],
+    requested_budget: dict,
+    acceptance_criteria: list[str],
+    constraints: list[str],
+    initiator_id: str | None = None,
+    requested_merge_risk: str | None = None,
+    requested_release_risk: str | None = None,
+    pool_id: str | None = None,
+    idempotency_key: str | None,
+) -> dict:
+    """基于已落盘事件与有效订阅/策略白名单创建无主自治任务（§3.1）。"""
+    service._precheck_actor_type(actor, "autonomy.event.write")
+    if not isinstance(event_id, str) or not event_id.strip():
+        raise DomainError("validation_error", "event_id is required", 422)
+    if not isinstance(title, str) or not title.strip():
+        raise DomainError("validation_error", "title is required", 422)
+    if not isinstance(goal, str) or not goal.strip():
+        raise DomainError("validation_error", "goal is required", 422)
+    if priority_band not in ("urgent", "normal", "background"):
+        raise DomainError("validation_error", "priority_band is invalid", 422)
+    if difficulty not in ("D1", "D2", "D3", "D4"):
+        raise DomainError("validation_error", "difficulty is invalid", 422)
+    if (
+        requested_merge_risk is not None
+        and requested_merge_risk not in _RISK_ORDER["merge"]
+    ):
+        raise DomainError(
+            "validation_error", "requested_merge_risk is invalid", 422)
+    if (
+        requested_release_risk is not None
+        and requested_release_risk not in _RISK_ORDER["release"]
+    ):
+        raise DomainError(
+            "validation_error", "requested_release_risk is invalid", 422)
+    if not isinstance(target_profile_id, str) or not target_profile_id.strip():
+        raise DomainError(
+            "validation_error", "target_profile_id is required", 422)
+    if pool_id is not None and (
+        not isinstance(pool_id, str) or not pool_id.strip()
+    ):
+        raise DomainError("validation_error", "pool_id is invalid", 422)
+    actions = _str_list(requested_actions, "requested_actions")
+    tools = _str_list(requested_tools, "requested_tools")
+    executors = _str_list(requested_executors, "requested_executors")
+    prefixes = _str_list(requested_path_prefixes, "requested_path_prefixes")
+    acceptance = _str_list(acceptance_criteria, "acceptance_criteria")
+    constraints_list = _str_list(constraints, "constraints")
+    budget = service._validate_budget_envelope(requested_budget)
+    key = _require_key(idempotency_key)
+    normalized_event_id = event_id.strip()
+    project_id_for_audit: str | None = None
+    try:
+        with service.database.session() as session:
+            event = session.get(RouterInbox, normalized_event_id)
+            if event is None:
+                raise DomainError("not_found", "event not found", 404)
+            project = session.get(Project, event.project_id)
+            if project is None:
+                raise DomainError("not_found", "project not found", 404)
+            if actor.actor_type != SUPREME:
+                membership = session.execute(
+                    select(ProjectMembership).where(
+                        ProjectMembership.project_id == event.project_id,
+                        ProjectMembership.actor_id == actor.actor_id,
+                    )
+                ).scalar_one_or_none()
+                if membership is None:
+                    raise DomainError("not_found", "event not found", 404)
+            service._authorize(
+                session, actor, "autonomy.event.write", event.project_id)
+            project_id_for_audit = event.project_id
+            project_id = event.project_id
+            event_type = event.event_type
+        payload = {
+            "event_id": normalized_event_id,
+            "project_id": project_id,
+            "title": title.strip(),
+            "goal": goal.strip(),
+            "priority_band": priority_band,
+            "difficulty": difficulty,
+            "target_profile_id": target_profile_id.strip(),
+            "requested_actions": actions,
+            "requested_tools": tools,
+            "requested_executors": executors,
+            "requested_path_prefixes": prefixes,
+            "requested_budget": budget,
+            "acceptance_criteria": acceptance,
+            "constraints": constraints_list,
+            "initiator_id": initiator_id,
+            "requested_merge_risk": requested_merge_risk,
+            "requested_release_risk": requested_release_risk,
+            "pool_id": pool_id,
+            "actor_id": actor.actor_id,
+        }
+        scope = f"autonomous.event:{project_id}"
+        with service.database.session() as session, session.begin():
+            replay = _idempotent_lookup(session, scope, key, payload)
+            if replay is not None:
+                return replay
+            if initiator_id is not None and str(initiator_id).strip():
+                raise DomainError(
+                    "autonomous_origin_forbidden",
+                    "agent_event task must not carry a human initiator",
+                    403,
+                )
+            existing_task = session.execute(
+                select(Task)
+                .where(
+                    Task.project_id == project_id,
+                    Task.origin_type == "agent_event",
+                    Task.origin_ref == normalized_event_id,
+                )
+                .order_by(Task.created_at)
+            ).scalars().first()
+            if existing_task is not None:
+                result = _event_task_result(
+                    session, service, existing_task, normalized_event_id,
+                    deduped=True)
+                _idempotent_store(session, scope, key, payload, result)
+                return result
+            policy = session.execute(
+                select(ProjectAutonomousPolicy).where(
+                    ProjectAutonomousPolicy.project_id == project_id)
+            ).scalar_one_or_none()
+            if policy is None or policy.status != "active":
+                raise DomainError(
+                    "autonomous_policy_missing_or_disabled",
+                    "project autonomous policy is missing or disabled",
+                    403,
+                )
+            if not _event_source_authorized(
+                session,
+                event_id=normalized_event_id,
+                project_id=project_id,
+                event_type=event_type,
+                policy=policy,
+            ):
+                raise DomainError(
+                    "unauthorized_autonomous_event_source",
+                    "event source is not authorized by subscription or policy",
+                    403,
+                )
+            result = service._create_autonomous_task_in_tx(
+                session,
+                actor,
+                project_id=project_id,
+                event_source=event_type,
+                origin_ref=normalized_event_id,
+                title=title.strip(),
+                goal=goal.strip(),
+                priority_band=priority_band,
+                difficulty=difficulty,
+                target_profile_id=target_profile_id.strip(),
+                requested_actions=actions,
+                requested_tools=tools,
+                requested_executors=executors,
+                requested_path_prefixes=prefixes,
+                requested_budget=budget,
+                acceptance_criteria=acceptance,
+                constraints=constraints_list,
+                initiator_id=None,
+                requested_merge_risk=requested_merge_risk,
+                requested_release_risk=requested_release_risk,
+                pool_id=pool_id.strip() if pool_id else None,
+                enforce_source_whitelist=False,
+            )
+            result = dict(result)
+            result["event_id"] = normalized_event_id
+            result["deduped"] = False
+            _idempotent_store(session, scope, key, payload, result)
+            return result
+    except DomainError as exc:
+        service._record_rejection(
+            actor, "autonomy.event.create", "router_inbox",
+            normalized_event_id, exc.code, project_id=project_id_for_audit)
+        raise
+
+
+def sweep_unowned_escalations(
+    service,
+    actor,
+    project_id: str,
+    *,
+    now=None,
+    limit: int = 50,
+    idempotency_key: str | None,
+) -> dict:
+    """确定性无主超时扫描：只读取候选后逐条独立事务调用既有挂起入口。"""
+    service._precheck_actor_type(actor, "autonomy.escalation.sweep")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+        raise DomainError(
+            "validation_error", "limit must be an integer in 1..200", 422)
+    if not isinstance(project_id, str) or not project_id.strip():
+        raise DomainError("validation_error", "project_id is required", 422)
+    key = _require_key(idempotency_key)
+    now_iso = _normalize_sweep_now(now)
+    payload = {
+        "project_id": project_id,
+        "now": None if now is None else now_iso,
+        "limit": limit,
+        "actor_id": actor.actor_id,
+    }
+    try:
+        with service.database.session() as session:
+            project = session.get(Project, project_id)
+            if project is None:
+                raise DomainError("not_found", "project not found", 404)
+            service._authorize(
+                session, actor, "autonomy.escalation.sweep", project_id)
+            replay = _idempotent_lookup(
+                session, f"unowned.sweep:{project_id}", key, payload)
+            if replay is not None:
+                return replay
+            candidate_rows = session.execute(
+                select(UnownedClaimQueue.id, UnownedClaimQueue.task_id)
+                .join(Task, Task.id == UnownedClaimQueue.task_id)
+                .where(
+                    UnownedClaimQueue.project_id == project_id,
+                    UnownedClaimQueue.status == "awaiting_claim",
+                    UnownedClaimQueue.timeout_at <= now_iso,
+                    Task.current_owner_id.is_(None),
+                )
+                .order_by(
+                    UnownedClaimQueue.timeout_at, UnownedClaimQueue.id)
+                .limit(limit)
+            ).all()
+            candidates = [(row[0], row[1]) for row in candidate_rows]
+        suspended: list[dict] = []
+        failed: list[dict] = []
+        for claim_id, _claim_task_id in candidates:
+            try:
+                outcome = service.suspend_timed_out_unowned_task(
+                    actor,
+                    claim_id,
+                    process_terminated_verified=False,
+                    verify_per_reservation=True,
+                    now_override=now_iso,
+                    idempotency_key=f"{key}:{claim_id}",
+                )
+                suspended.append({
+                    "claim_entry_id": claim_id,
+                    "status": outcome["claim_entry"]["status"],
+                    "resource_settlement": (
+                        outcome["claim_entry"]["resource_settlement"]),
+                })
+            except DomainError as exc:
+                failed.append({"claim_entry_id": claim_id, "code": exc.code})
+        result = {
+            "project_id": project_id,
+            "now": now_iso,
+            "scanned": len(candidates),
+            "suspended": suspended,
+            "failed": failed,
+            "deduped": False,
+        }
+        with service.database.session() as session, session.begin():
+            _idempotent_store(
+                session, f"unowned.sweep:{project_id}", key, payload, result)
+            service._audit(
+                session,
+                actor_type=actor.actor_type,
+                actor_id=actor.actor_id,
+                action="unowned.sweep",
+                object_type="project",
+                object_id=project_id,
+                project_id=project_id,
+                payload={
+                    "scanned": len(candidates),
+                    "suspended": [
+                        item["claim_entry_id"] for item in suspended
+                    ],
+                    "failed": failed,
+                },
+            )
+        return result
+    except DomainError as exc:
+        service._record_rejection(
+            actor, "autonomy.sweep", "project", project_id, exc.code,
+            project_id=project_id)
         raise

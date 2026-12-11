@@ -60,6 +60,7 @@ from .service import (
     new_id,
     now,
     payload_hash,
+    recheck_bound_mandates,
 )
 
 VISIBILITY_SCOPES = (
@@ -317,6 +318,28 @@ class EventRuntimeService:
                 created_at=now(),
             ))
         raise DomainError(code, message, status_code)
+
+    def _reject_async_mandate(self, actor: ActorContext,
+                              exc: _AsyncReject) -> None:
+        """锁外写 ``async.mandate.rejected`` 后返 403，不写 ``event.rejected``。"""
+        with self.database.session(allow_reentrant=True) as session, session.begin():
+            session.add(AuditEvent(
+                audit_id=new_id("AUD"),
+                actor_type=actor.actor_type,
+                actor_id=actor.actor_id,
+                action="async.mandate.rejected",
+                object_type="async_tool",
+                object_id=exc.call_id,
+                project_id=exc.project_id,
+                payload={
+                    "code": exc.code,
+                    "reason": exc.message,
+                    **(exc.details or {}),
+                },
+                created_at=now(),
+            ))
+        raise DomainError(
+            exc.code, exc.message, exc.status_code, details=exc.details)
 
     def _precheck(self, actor: ActorContext, action: str) -> None:
         allowed = ACTION_ROLES.get(action)
@@ -1899,6 +1922,8 @@ class EventRuntimeService:
                         result_sha256, expected_version, idempotency_key),
                 )
         except _AsyncReject as exc:
+            if exc.code == "async_mandate_invalid":
+                self._reject_async_mandate(actor, exc)
             self._reject(
                 actor, "event.async.complete", exc.project_id, "async_tool",
                 exc.call_id, exc.code, exc.message, exc.status_code,
@@ -1918,6 +1943,26 @@ class EventRuntimeService:
                 call.project_id, call.call_id, "async_tool_result_stale",
                 "async tool call is already terminal", 409,
                 {"status": call.status})
+        try:
+            mandate_recheck = recheck_bound_mandates(
+                session,
+                task_id=call.task_id,
+                session_id=call.session_id,
+                agent_instance_id=call.agent_instance_id,
+            )
+        except DomainError as exc:
+            if exc.code == "async_mandate_invalid":
+                raise _AsyncReject(
+                    call.project_id, call.call_id, "async_mandate_invalid",
+                    exc.message, 403, exc.details) from exc
+            raise
+        if mandate_recheck["sources"]:
+            session.add(AuditEvent(
+                audit_id=new_id("AUD"), actor_type=actor.actor_type,
+                actor_id=actor.actor_id, action="async.mandate.recheck",
+                object_type="async_tool", object_id=call.call_id,
+                project_id=call.project_id,
+                payload=mandate_recheck, created_at=now()))
         if fencing_token != call.fencing_token:
             raise _AsyncReject(
                 call.project_id, call.call_id, "async_tool_result_stale",

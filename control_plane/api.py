@@ -119,6 +119,8 @@ from .schemas import (
     NodeDrainRequest,
     NodeResumeRequest,
     InstanceDrainRequest,
+    AutonomousTaskFromEventCreate,
+    UnownedSweepRequest,
 )
 from . import autonomy
 from .events import EventRuntimeService
@@ -2772,6 +2774,29 @@ def drain_agent_instance(
 ):
     return autonomy.drain_agent_instance(
         service, actor, instance_id, reason=body.reason,
+        idempotency_key=body.idempotency_key)
+
+
+@router.post("/events/{event_id}/autonomous-tasks")
+def create_autonomous_task_from_event(
+    event_id: str,
+    body: AutonomousTaskFromEventCreate,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return autonomy.create_autonomous_task_from_event(
+        service, actor, event_id, **body.model_dump())
+
+
+@router.post("/projects/{project_id}/unowned/sweep")
+def sweep_unowned_escalations(
+    project_id: str,
+    body: UnownedSweepRequest,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return autonomy.sweep_unowned_escalations(
+        service, actor, project_id, now=body.now, limit=body.limit,
         idempotency_key=body.idempotency_key)
 
 

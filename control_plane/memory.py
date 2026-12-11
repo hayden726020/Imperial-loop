@@ -53,6 +53,7 @@ from .service import (
     DomainError,
     new_id,
     now,
+    recheck_bound_mandates,
 )
 
 DIFFICULTIES = ("D1", "D2", "D3", "D4")
@@ -2065,6 +2066,35 @@ class _RecoveryBlocked(Exception):
         self.already = already
 
 
+class _AsyncMandateRejected(Exception):
+    """内部信号：绑定 Mandate 失效，退出写锁后独立审计并返 403。"""
+
+    def __init__(self, message: str, details: dict | None = None):
+        super().__init__(message)
+        self.message = message
+        self.details = details
+
+
+def _persist_async_mandate_rejected(service, actor: ActorContext,
+                                    project_id: str, handoff_id: str,
+                                    exc: _AsyncMandateRejected) -> None:
+    with service.database.session(allow_reentrant=True) as session, session.begin():
+        service._audit(
+            session,
+            actor_type=actor.actor_type,
+            actor_id=actor.actor_id,
+            action="async.mandate.rejected",
+            object_type="session_handoff_packet",
+            object_id=handoff_id,
+            project_id=project_id,
+            payload={
+                "code": "async_mandate_invalid",
+                "reason": exc.message,
+                **(exc.details or {}),
+            },
+        )
+
+
 def _checkpoint_view(row: SessionCheckpoint) -> dict:
     return {
         "checkpoint_id": row.checkpoint_id,
@@ -2738,12 +2768,14 @@ def recover_session(
         raise DomainError(
             "idempotency_key_required", "Idempotency-Key is required", 422)
 
+    project_id_for_audit: str | None = None
     try:
         with service.database.session() as session, session.begin():
             packet = _load_handoff_for_actor(
                 service, session, actor, handoff_id)
             _authorize_write(
                 service, session, actor, "session.recover", packet.project_id)
+            project_id_for_audit = packet.project_id
             request = {
                 "handoff_id": handoff_id,
                 "new_session_id": new_session_id,
@@ -2764,6 +2796,25 @@ def recover_session(
                         raise _RecoveryBlocked(
                             "target session does not match the handoff packet")
                     return _handoff_view(packet)
+                target = session.get(AgentSession, packet.new_session_id)
+                inst = (
+                    session.get(AgentInstance, target.agent_instance_id)
+                    if target is not None else None)
+                try:
+                    mandate_recheck = recheck_bound_mandates(
+                        session,
+                        task_id=packet.task_id,
+                        session_id=packet.new_session_id,
+                        agent_instance_id=(
+                            inst.id if inst is not None
+                            and inst.bound_mandate_id is not None else None),
+                        mandate_id=packet.mandate_id,
+                    )
+                except DomainError as exc:
+                    if exc.code == "async_mandate_invalid":
+                        raise _AsyncMandateRejected(
+                            exc.message, exc.details) from exc
+                    raise
                 if packet.recovery_status == "blocked":
                     raise _RecoveryBlocked(
                         packet.blocked_reason or "handoff recovery was blocked",
@@ -2772,14 +2823,23 @@ def recover_session(
                         and new_session_id != packet.new_session_id):
                     raise _RecoveryBlocked(
                         "target session does not match the handoff packet")
-                target = session.get(AgentSession, packet.new_session_id)
                 if target is None or target.status != "active":
                     raise _RecoveryBlocked(
                         "target session is not active")
-                inst = session.get(AgentInstance, target.agent_instance_id)
                 if inst is None or inst.current_session_id != target.id:
                     raise _RecoveryBlocked(
                         "phase 3 subscription continuity is not preserved")
+                if mandate_recheck["sources"]:
+                    service._audit(
+                        session,
+                        actor_type=actor.actor_type,
+                        actor_id=actor.actor_id,
+                        action="async.mandate.recheck",
+                        object_type="session_handoff_packet",
+                        object_id=handoff_id,
+                        project_id=packet.project_id,
+                        payload=mandate_recheck,
+                    )
                 if packet.task_id is not None:
                     task = session.get(Task, packet.task_id)
                     if task is None:
@@ -2846,6 +2906,11 @@ def recover_session(
                 session, scope, idempotency_key, request, action)
             result["deduped"] = existing_idem is not None
             return result
+    except _AsyncMandateRejected as exc:
+        _persist_async_mandate_rejected(
+            service, actor, project_id_for_audit or "-", handoff_id, exc)
+        raise DomainError(
+            "async_mandate_invalid", exc.message, 403, details=exc.details)
     except _RecoveryBlocked as exc:
         snapshot = _persist_handoff_blocked(
             service, handoff_id, exc.reason)

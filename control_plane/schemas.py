@@ -910,3 +910,31 @@ class InstanceDrainRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reason: str = Field(min_length=1, max_length=500)
     idempotency_key: str = Field(min_length=1, max_length=200)
+
+
+class AutonomousTaskFromEventCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(min_length=1, max_length=500)
+    goal: str = Field(min_length=1, max_length=2000)
+    priority_band: Literal["urgent", "normal", "background"]
+    difficulty: Literal["D1", "D2", "D3", "D4"]
+    target_profile_id: str = Field(min_length=1, max_length=200)
+    requested_actions: list[str] = Field(default_factory=list)
+    requested_tools: list[str] = Field(default_factory=list)
+    requested_executors: list[str] = Field(default_factory=list)
+    requested_path_prefixes: list[str] = Field(default_factory=list)
+    requested_budget: dict[str, int] = Field(default_factory=dict)
+    acceptance_criteria: list[str] = Field(default_factory=list)
+    constraints: list[str] = Field(default_factory=list)
+    initiator_id: str | None = None
+    requested_merge_risk: Literal["M0", "M1", "M2", "M3"] | None = None
+    requested_release_risk: Literal["R0", "R1", "R2"] | None = None
+    pool_id: str | None = None
+    idempotency_key: str = Field(min_length=1, max_length=200)
+
+
+class UnownedSweepRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    now: str | None = None
+    limit: int = Field(default=50, ge=1, le=200)
+    idempotency_key: str = Field(min_length=1, max_length=200)
