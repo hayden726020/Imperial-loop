@@ -348,6 +348,11 @@ ACTION_ROLES = {
     "agent.activity.read": {SUPREME, DEVELOPER, TESTER, AGENT},
     "merge.record.create": {SUPREME, AGENT},
     "merge.record.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "ci.remote.record": {SUPREME, DEVELOPER, AGENT},
+    "ci.remote.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "branch.protection.record": {SUPREME},
+    "branch.protection.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "merge.trusted.check": {SUPREME, DEVELOPER, TESTER},
     "cabinet.report.create": {SUPREME, AGENT},
     "cabinet.report.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "org.department.manage": {SUPREME},
@@ -1285,12 +1290,15 @@ def m3_approval_reasons(
     session: Session, delivery: GitDelivery, revision_no: int
 ) -> list[str]:
     approval = session.execute(
-        select(MergeApproval).where(
+        select(MergeApproval)
+        .where(
             MergeApproval.task_id == delivery.task_id,
             MergeApproval.delivery_id == delivery.id,
             MergeApproval.head_sha == delivery.head_sha,
             MergeApproval.revision_no == revision_no,
         )
+        .order_by(MergeApproval.created_at.desc(), MergeApproval.id.desc())
+        .limit(1)
     ).scalar_one_or_none()
     if approval is not None:
         return []
@@ -9173,6 +9181,72 @@ class LedgerService:
             self, actor, project_id, payload=payload, idempotency_key=idempotency_key
         )
 
+    def record_remote_ci_evidence(
+        self, actor: ActorContext, delivery_id: str, *, payload: dict, idempotency_key: str | None
+    ) -> dict:
+        from . import git_trust
+
+        return git_trust.record_remote_ci_evidence(
+            self, actor, delivery_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_remote_ci_evidence(
+        self, actor: ActorContext, delivery_id: str, *, limit: int, offset: int
+    ) -> dict:
+        from . import git_trust
+
+        return git_trust.list_remote_ci_evidence(
+            self, actor, delivery_id, limit=limit, offset=offset
+        )
+
+    def record_branch_protection_evidence(
+        self, actor: ActorContext, project_id: str, *, payload: dict, idempotency_key: str | None
+    ) -> dict:
+        from . import git_trust
+
+        return git_trust.record_branch_protection_evidence(
+            self, actor, project_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_branch_protection_evidence(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        branch: str | None,
+        limit: int,
+        offset: int,
+    ) -> dict:
+        from . import git_trust
+
+        return git_trust.list_branch_protection_evidence(
+            self, actor, project_id, branch=branch, limit=limit, offset=offset
+        )
+
+    def check_trusted_merge_gate(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        expected_revision_no: int,
+        base_sha: str,
+        head_sha: str,
+        require_remote_ci: bool = True,
+        require_branch_protection: bool = True,
+    ) -> dict:
+        from . import git_trust
+
+        return git_trust.check_trusted_merge_gate(
+            self,
+            actor,
+            task_id,
+            expected_revision_no=expected_revision_no,
+            base_sha=base_sha,
+            head_sha=head_sha,
+            require_remote_ci=require_remote_ci,
+            require_branch_protection=require_branch_protection,
+        )
+
     def update_channel(
         self, actor: ActorContext, channel_id: str, *, payload: dict, idempotency_key: str | None
     ) -> dict:
@@ -9312,7 +9386,13 @@ class LedgerService:
         return cabinet.get_delivery(self, actor, delivery_id)
 
     def create_merge(
-        self, actor: ActorContext, task_id: str, *, payload: dict, idempotency_key: str | None
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+        require_remote_evidence: bool = False,
     ) -> dict:
         mandate_id = payload.get("mandate_id")
         if mandate_id is not None:
@@ -9334,7 +9414,12 @@ class LedgerService:
         from . import cabinet
 
         return cabinet.create_merge(
-            self, actor, task_id, payload=payload, idempotency_key=idempotency_key
+            self,
+            actor,
+            task_id,
+            payload=payload,
+            idempotency_key=idempotency_key,
+            require_remote_evidence=require_remote_evidence,
         )
 
     def list_merges(

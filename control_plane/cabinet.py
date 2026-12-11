@@ -594,9 +594,22 @@ def get_delivery(service, actor: ActorContext, delivery_id: str) -> dict:
 
 
 def create_merge(
-    service, actor: ActorContext, task_id: str, *, payload: dict, idempotency_key: str | None
+    service,
+    actor: ActorContext,
+    task_id: str,
+    *,
+    payload: dict,
+    idempotency_key: str | None,
+    require_remote_evidence: bool = False,
 ) -> dict:
     project_id = None
+    request_payload = {
+        "task_id": task_id,
+        "actor_id": actor.actor_id,
+        "payload": payload,
+    }
+    if require_remote_evidence:
+        request_payload["require_remote_evidence"] = True
     try:
         with service.database.session() as session, session.begin():
             task = service._require(session, Task, task_id, "task")
@@ -756,12 +769,18 @@ def create_merge(
                         },
                     )
                 approval = session.execute(
-                    select(MergeApproval).where(
+                    select(MergeApproval)
+                    .where(
                         MergeApproval.task_id == task_id,
                         MergeApproval.delivery_id == delivery.id,
                         MergeApproval.head_sha == head_sha,
                         MergeApproval.revision_no == revision.revision_no,
                     )
+                    .order_by(
+                        MergeApproval.created_at.desc(),
+                        MergeApproval.id.desc(),
+                    )
+                    .limit(1)
                 ).scalar_one_or_none()
                 if approval is None:
                     stale = session.execute(
@@ -777,6 +796,12 @@ def create_merge(
                     )
                     raise DomainError(code, REASON_MESSAGES[code], 409)
                 approval_ref = approval.approval_ref
+            if require_remote_evidence:
+                from . import git_trust
+
+                git_trust.enforce_merge_evidence_in_tx(
+                    session, delivery, branch=target_branch
+                )
             business = _merge_business(
                 project_id=project_id,
                 task_id=task_id,
@@ -795,7 +820,6 @@ def create_merge(
                 merged_by=actor.actor_id,
             )
             scope = f"merge.record:{project_id}:{actor.actor_id}:{task_id}"
-            request_payload = {"task_id": task_id, "actor_id": actor.actor_id, "payload": payload}
 
             def action():
                 row = MergeRecord(
@@ -882,7 +906,7 @@ def create_merge(
             "merge.record.create",
             f"merge.record:{project_id or 'unknown'}:{actor.actor_id}:{task_id}",
             idempotency_key or "",
-            {"task_id": task_id, "actor_id": actor.actor_id, "payload": payload},
+            request_payload,
             exc,
         )
 

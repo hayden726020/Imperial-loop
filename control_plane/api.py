@@ -88,6 +88,7 @@ from .schemas import (
 from .schemas import (
     AccountPoolCreate,
     AccountPoolDecide,
+    BranchProtectionEvidenceCreate,
     CabinetReportCreate,
     CiCheckRecord,
     GitDeliveryCreate,
@@ -109,11 +110,13 @@ from .schemas import (
     QuotaPolicyCreate,
     QuotaPolicyUpdate,
     QuotaUsageCreate,
+    RemoteCiEvidenceCreate,
     SkillCreate,
     SkillReview,
     SkillSubmit,
     SkillVersionCreate,
     DelegationSpawnRequest,
+    TrustedMergeGateRequest,
     NodeSharePauseRequest,
     NodeShareResumeRequest,
     NodeDrainRequest,
@@ -996,6 +999,77 @@ def merge_gate_check(
     )
 
 
+@router.post("/tasks/{task_id}/trusted-merge-gate-check")
+def trusted_merge_gate_check(
+    task_id: str,
+    body: TrustedMergeGateRequest,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.check_trusted_merge_gate(
+        actor,
+        task_id,
+        expected_revision_no=body.expected_revision_no,
+        base_sha=body.base_sha,
+        head_sha=body.head_sha,
+        require_remote_ci=body.require_remote_ci,
+        require_branch_protection=body.require_branch_protection,
+    )
+
+
+@router.post("/git-deliveries/{delivery_id}/remote-ci-evidence")
+def record_remote_ci_evidence(
+    delivery_id: str,
+    body: RemoteCiEvidenceCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.record_remote_ci_evidence(
+        actor, delivery_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/git-deliveries/{delivery_id}/remote-ci-evidence")
+def list_remote_ci_evidence(
+    delivery_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_remote_ci_evidence(
+        actor, delivery_id, limit=limit, offset=offset
+    )
+
+
+@router.post("/projects/{project_id}/branch-protection-evidence")
+def record_branch_protection_evidence(
+    project_id: str,
+    body: BranchProtectionEvidenceCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.record_branch_protection_evidence(
+        actor, project_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/projects/{project_id}/branch-protection-evidence")
+def list_branch_protection_evidence(
+    project_id: str,
+    branch: str | None = Query(default=None, max_length=200),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_branch_protection_evidence(
+        actor, project_id, branch=branch, limit=limit, offset=offset
+    )
+
+
 @router.post("/projects/{project_id}/channels")
 def create_channel(
     project_id: str,
@@ -1171,7 +1245,11 @@ def create_merge_record(
     service: LedgerService = Depends(get_service),
 ):
     return service.create_merge(
-        actor, task_id, payload=body.model_dump(), idempotency_key=idempotency_key
+        actor,
+        task_id,
+        payload=body.model_dump(),
+        idempotency_key=idempotency_key,
+        require_remote_evidence=body.require_remote_evidence,
     )
 
 

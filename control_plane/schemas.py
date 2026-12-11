@@ -230,6 +230,44 @@ class MergeGateRequest(BaseModel):
     head_sha: str = Field(min_length=1)
 
 
+class TrustedMergeGateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision_no: int = Field(ge=1)
+    base_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
+    head_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
+    require_remote_ci: bool = True
+    require_branch_protection: bool = True
+
+
+class RemoteCiEvidenceCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    head_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
+    provider: Literal[
+        "github_actions", "gitea_actions", "gitlab_ci", "local_deterministic"
+    ]
+    run_id: str = Field(min_length=1, max_length=200)
+    check_name: str = Field(min_length=1, max_length=200)
+    conclusion: Literal["success", "failure", "neutral", "cancelled", "skipped"]
+    exit_code: int | None = Field(default=None, ge=0, le=255)
+    pr_number: int | None = Field(default=None, ge=1)
+    evidence_url: str = Field(min_length=1, max_length=1000)
+    evidence_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class BranchProtectionEvidenceCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    provider: Literal["github", "gitea", "gitlab"]
+    repo_ref: str = Field(min_length=1, max_length=200)
+    branch: str = Field(min_length=1, max_length=200)
+    protected: bool
+    required_checks: list[str] = Field(default_factory=list, max_length=64)
+    ruleset_ref: str | None = Field(default=None, max_length=500)
+    http_status: int | None = Field(default=None, ge=100, le=599)
+    verdict: Literal["protected", "unprotected", "unverifiable", "blocked"]
+    evidence_ref: str = Field(min_length=1, max_length=1000)
+    evidence_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class ChannelCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=100)
@@ -308,6 +346,7 @@ class MergeRecordCreate(BaseModel):
     xingbu_verdict: str = Field(min_length=1)
     ci_check_summary: str = Field(min_length=1)
     m3_approval_ref: str | None = None
+    require_remote_evidence: bool = False
 
 
 class CabinetReportCreate(BaseModel):
