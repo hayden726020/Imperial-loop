@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import sqlite3
 
 from sqlalchemy import or_, select, update
+from sqlalchemy.exc import IntegrityError
 
 from .admission import SECRET_PATTERNS
 from .models import (
@@ -13,15 +16,26 @@ from .models import (
     KnowledgeEntryVersion,
     KnowledgeSkillEvent,
     KnowledgeSkillRef,
+    MemoryArtifact,
     Project,
     ProjectMembership,
     ReleaseBuild,
     Skill,
     SkillReviewEvent,
+    SkillSecurityReview,
     SkillVersion,
     Task,
 )
-from .service import SUPREME, ActorContext, DomainError, new_id, now
+from .service import (
+    ACTION_ROLES,
+    PROJECT_ROLE_CAP,
+    SUPREME,
+    WORKER,
+    ActorContext,
+    DomainError,
+    new_id,
+    now,
+)
 
 KNOWLEDGE_CATEGORIES = (
     "project_knowledge",
@@ -66,6 +80,21 @@ def _member_or_404(service, session, actor: ActorContext, project_id: str) -> No
         raise DomainError("not_found", "object not found", 404)
 
 
+def _worker_restricted_in_tx(session, actor: ActorContext, project_id: str) -> bool:
+    """WORKER 命中项目内 ``restricted_test`` 资源时整体 404 隐藏。"""
+    if actor.actor_type != WORKER:
+        return False
+    found = session.execute(
+        select(MemoryArtifact.artifact_id)
+        .where(
+            MemoryArtifact.project_id == project_id,
+            MemoryArtifact.visibility_scope == "restricted_test",
+        )
+        .limit(1)
+    ).first()
+    return found is not None
+
+
 def _content_hash(*parts: str) -> str:
     payload = "\n".join(part.strip() for part in parts)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -93,7 +122,16 @@ def _contains_secret(value: str) -> bool:
     return any(pattern.search(value) for _, pattern in SECRET_PATTERNS)
 
 
+def _confirmed_project_id(service, project_id: str | None) -> str | None:
+    """Project 未确认存在时不把无效 id 写入审计外键位。"""
+    if project_id is None:
+        return None
+    with service.database.session() as session:
+        return project_id if session.get(Project, project_id) is not None else None
+
+
 def _audit_secret_rejection(service, actor: ActorContext, project_id: str, field: str):
+    audit_project = _confirmed_project_id(service, project_id)
     with service.database.session() as session, session.begin():
         service._audit(
             session,
@@ -102,7 +140,7 @@ def _audit_secret_rejection(service, actor: ActorContext, project_id: str, field
             action="knowledge.secret_rejected",
             object_type="knowledge_skill",
             object_id="pending",
-            project_id=project_id,
+            project_id=audit_project,
             payload={"field": field},
         )
 
@@ -267,6 +305,231 @@ def _write_event(
             reason=reason,
             created_at=now(),
         )
+    )
+
+
+_SECURITY_REVIEW_FIELDS = frozenset(
+    {
+        "review_level",
+        "verdict",
+        "skill_version_no",
+        "findings",
+        "evidence_ref",
+        "evidence_sha256",
+        "idempotency_key",
+    }
+)
+_SECURITY_REVIEW_LEVELS = ("S1", "S2", "S3")
+_SECURITY_REVIEW_VERDICTS = ("passed", "failed")
+
+
+def _normalize_security_review_payload(payload) -> dict:
+    """服务端规范化 Skill 安全审核载荷（在 ``_idempotent`` 之前）。"""
+    if not isinstance(payload, dict):
+        raise DomainError("validation_error", "payload must be an object", 422)
+    unknown = set(payload) - _SECURITY_REVIEW_FIELDS
+    if unknown:
+        raise DomainError(
+            "validation_error",
+            f"unsupported payload field(s): {sorted(unknown)}",
+            422,
+        )
+    review_level = payload.get("review_level")
+    if review_level not in _SECURITY_REVIEW_LEVELS:
+        raise DomainError("validation_error", "review_level is invalid", 422)
+    verdict = payload.get("verdict")
+    if verdict not in _SECURITY_REVIEW_VERDICTS:
+        raise DomainError("validation_error", "verdict is invalid", 422)
+    version_no = payload.get("skill_version_no")
+    if isinstance(version_no, bool) or not isinstance(version_no, int) or version_no < 1:
+        raise DomainError("validation_error", "skill_version_no is invalid", 422)
+    findings = payload.get("findings", [])
+    if not isinstance(findings, list) or len(findings) > 100:
+        raise DomainError("validation_error", "findings must be a list", 422)
+    if verdict == "failed" and not findings:
+        raise DomainError(
+            "validation_error", "failed review requires findings", 422
+        )
+    evidence_ref = payload.get("evidence_ref")
+    if not isinstance(evidence_ref, str) or not 1 <= len(evidence_ref.strip()) <= 1000:
+        raise DomainError("validation_error", "evidence_ref is invalid", 422)
+    evidence_sha256 = payload.get("evidence_sha256")
+    if not isinstance(evidence_sha256, str) or not _is_lower_hex(
+        evidence_sha256, 64
+    ):
+        raise DomainError(
+            "validation_error", "evidence_sha256 must be 64 lowercase hex", 422
+        )
+    return {
+        "review_level": review_level,
+        "verdict": verdict,
+        "skill_version_no": version_no,
+        "findings": findings,
+        "evidence_ref": evidence_ref.strip(),
+        "evidence_sha256": evidence_sha256,
+    }
+
+
+def _is_lower_hex(value: str, length: int) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == length
+        and all(char in "0123456789abcdef" for char in value)
+    )
+
+
+def _security_review_view(row: SkillSecurityReview) -> dict:
+    try:
+        findings = json.loads(row.findings_json)
+    except (TypeError, ValueError):
+        findings = []
+    return {
+        "review_id": row.id,
+        "project_id": row.project_id,
+        "skill_id": row.skill_id,
+        "skill_version_no": row.skill_version_no,
+        "review_level": row.review_level,
+        "verdict": row.verdict,
+        "findings": findings,
+        "evidence_ref": row.evidence_ref,
+        "evidence_sha256": row.evidence_sha256,
+        "reviewer_actor_id": row.reviewer_actor_id,
+        "created_at": row.created_at,
+    }
+
+
+def _authorize_readonly(
+    service, session, actor: ActorContext, action: str, project_id: str | None
+) -> None:
+    """只读权限检查：绝不写 ``audit_events``，权限不足直接 403。"""
+    allowed = ACTION_ROLES.get(action)
+    if allowed is None or actor.actor_type not in allowed:
+        raise DomainError(
+            "forbidden", "actor is not permitted for this operation", 403
+        )
+    if project_id is not None and actor.actor_type != SUPREME:
+        membership = session.execute(
+            select(ProjectMembership).where(
+                ProjectMembership.project_id == project_id,
+                ProjectMembership.actor_id == actor.actor_id,
+            )
+        ).scalar_one_or_none()
+        if membership is None:
+            raise DomainError("not_found", "object not found", 404)
+        project_cap = PROJECT_ROLE_CAP.get(
+            membership.project_role, membership.project_role
+        )
+        if project_cap not in allowed:
+            raise DomainError(
+                "forbidden", "actor is not permitted for this operation", 403
+            )
+
+
+def _verified_skill_version_in_tx(
+    session, skill: Skill, version_no: int
+) -> SkillVersion:
+    """取指定 Skill 版本并复核内容哈希；缺失 404、篡改 403。"""
+    version = session.execute(
+        select(SkillVersion).where(
+            SkillVersion.skill_id == skill.id,
+            SkillVersion.version_no == version_no,
+        )
+    ).scalar_one_or_none()
+    if version is None:
+        raise DomainError("not_found", "skill version not found", 404)
+    if _content_hash(version.instruction) != version.content_sha256:
+        raise DomainError(
+            "unverified_skill_rejected",
+            "skill content hash does not match its recorded digest",
+            403,
+        )
+    return version
+
+
+def _security_review_exists_in_tx(
+    session, project_id: str, skill_id: str, version_no: int, level: str,
+    verdict: str = "passed",
+) -> bool:
+    found = session.execute(
+        select(SkillSecurityReview.id).where(
+            SkillSecurityReview.project_id == project_id,
+            SkillSecurityReview.skill_id == skill_id,
+            SkillSecurityReview.skill_version_no == version_no,
+            SkillSecurityReview.review_level == level,
+            SkillSecurityReview.verdict == verdict,
+        )
+    ).scalars().first()
+    return found is not None
+
+
+def _failed_review_exists_in_tx(
+    session, project_id: str, skill_id: str, version_no: int
+) -> bool:
+    found = session.execute(
+        select(SkillSecurityReview.id).where(
+            SkillSecurityReview.project_id == project_id,
+            SkillSecurityReview.skill_id == skill_id,
+            SkillSecurityReview.skill_version_no == version_no,
+            SkillSecurityReview.verdict == "failed",
+        )
+    ).scalars().first()
+    return found is not None
+
+
+def _skill_transition_in_tx(
+    service,
+    session,
+    actor: ActorContext,
+    project_id: str,
+    skill: Skill,
+    previous: str,
+    target: str,
+    reason: str,
+) -> None:
+    result = session.execute(
+        update(Skill)
+        .where(Skill.id == skill.id, Skill.version == skill.version)
+        .values(status=target, updated_at=now(), version=Skill.version + 1)
+    )
+    if result.rowcount != 1:
+        raise DomainError("stale_version", "skill changed before request", 409)
+    session.refresh(skill)
+    outcome = {"approved": "approve", "active": "activate", "rejected": "reject"}[
+        target
+    ]
+    session.add(
+        SkillReviewEvent(
+            id=new_id("SKREV"),
+            project_id=project_id,
+            skill_id=skill.id,
+            skill_version_no=skill.current_version_no,
+            from_status=previous,
+            to_status=target,
+            reviewer_id=actor.actor_id,
+            reason=reason,
+            created_at=now(),
+        )
+    )
+    _write_event(
+        session,
+        actor,
+        project_id,
+        "skill",
+        skill.id,
+        EVENT_TYPES[outcome],
+        previous,
+        target,
+        reason,
+    )
+    service._audit(
+        session,
+        actor_type=actor.actor_type,
+        actor_id=actor.actor_id,
+        action="skill.transitioned",
+        object_type="skill",
+        object_id=skill.id,
+        project_id=project_id,
+        payload={"from_status": previous, "to_status": target},
     )
 
 
@@ -1170,6 +1433,14 @@ def submit_skill(
         }
 
         def action():
+            if _failed_review_exists_in_tx(
+                session, project_id, skill.id, skill.current_version_no
+            ):
+                raise DomainError(
+                    "skill_security_review_failed",
+                    "failed security review requires a new skill version",
+                    409,
+                )
             previous = skill.status
             if previous == "revoked":
                 raise DomainError("skill_revoked", "skill is revoked", 409)
@@ -1240,6 +1511,49 @@ def review_skill(
             reason = payload.get("reason", "").strip()
             _reject_secret(service, actor, project_id, {"reason": reason})
             _require_review_reason(outcome, reason)
+            version = _verified_skill_version_in_tx(
+                session, skill, skill.current_version_no
+            )
+            if outcome in ("approve", "activate") and _failed_review_exists_in_tx(
+                session, project_id, skill.id, version.version_no
+            ):
+                raise DomainError(
+                    "skill_security_review_failed",
+                    "failed security review requires a new skill version",
+                    409,
+                )
+            if outcome in ("approve", "activate") and version.risk_level == "medium":
+                if not _security_review_exists_in_tx(
+                    session,
+                    project_id,
+                    skill.id,
+                    version.version_no,
+                    "S2",
+                ):
+                    raise DomainError(
+                        "skill_s2_validation_required",
+                        "S2 isolation security validation is required before approval or activation",
+                        409,
+                    )
+            if outcome in ("approve", "activate") and version.risk_level == "high":
+                if actor.actor_type != SUPREME:
+                    raise DomainError(
+                        "skill_s3_requires_governor",
+                        "S3 high-risk skill requires the supreme governor",
+                        403,
+                    )
+                if not _security_review_exists_in_tx(
+                    session,
+                    project_id,
+                    skill.id,
+                    version.version_no,
+                    "S3",
+                ):
+                    raise DomainError(
+                        "skill_security_review_required",
+                        "S3 security review is required before publishing",
+                        409,
+                    )
             previous = skill.status
             if previous == "revoked":
                 raise DomainError("skill_revoked", "skill is revoked", 409)
@@ -1315,6 +1629,264 @@ def review_skill(
             request,
             action,
         )
+
+
+def submit_skill_security_review(
+    service,
+    actor: ActorContext,
+    project_id: str,
+    skill_id: str,
+    *,
+    payload: dict,
+    idempotency_key: str | None,
+) -> dict:
+    """P6-S4 礼部 S1–S3 安全审核：追加不可变证据并驱动低风险自动发布。"""
+    service._precheck_actor_type(actor, "skill.security.review")
+    if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+        raise DomainError(
+            "idempotency_key_required", "Idempotency-Key is required", 422
+        )
+    normalized = _normalize_security_review_payload(payload)
+    material = json.dumps(normalized["findings"], ensure_ascii=False, default=str)
+    if _contains_secret(material) or _contains_secret(normalized["evidence_ref"]):
+        _audit_secret_rejection(service, actor, project_id, "findings")
+        raise DomainError(
+            "credential_material_detected",
+            "credential material must not be stored",
+            422,
+        )
+    with service.database.session() as session:
+        service._require(session, Project, project_id, "project")
+        _member_or_404(service, session, actor, project_id)
+        _authorize_readonly(
+            service, session, actor, "skill.security.review", project_id
+        )
+        _require_skill(service, session, actor, project_id, skill_id)
+        if normalized["review_level"] == "S3" and actor.actor_type != SUPREME:
+            raise DomainError(
+                "skill_s3_requires_governor",
+                "S3 security review requires the supreme governor",
+                403,
+            )
+    adapters = service._ensure_runtime_bindings()[0]
+    request_payload = {
+        "project_id": project_id,
+        "skill_id": skill_id,
+        "actor_id": actor.actor_id,
+        "payload": normalized,
+    }
+    try:
+        with service.database.session() as session, session.begin():
+            skill = _require_skill(service, session, actor, project_id, skill_id)
+
+            def action():
+                if skill.status == "revoked":
+                    raise DomainError("skill_revoked", "skill is revoked", 409)
+                version = _verified_skill_version_in_tx(
+                    session, skill, normalized["skill_version_no"]
+                )
+                existing = session.execute(
+                    select(SkillSecurityReview.verdict).where(
+                        SkillSecurityReview.project_id == project_id,
+                        SkillSecurityReview.skill_id == skill.id,
+                        SkillSecurityReview.skill_version_no == version.version_no,
+                        SkillSecurityReview.review_level
+                        == normalized["review_level"],
+                    )
+                ).scalars().first()
+                if existing is not None:
+                    if existing == "failed":
+                        raise DomainError(
+                            "skill_security_review_failed",
+                            "failed reviews require a new skill version",
+                            409,
+                        )
+                    raise DomainError(
+                        "skill_status_invalid",
+                        "security review already exists",
+                        409,
+                    )
+                row = SkillSecurityReview(
+                    id=new_id("SKSECR"),
+                    project_id=project_id,
+                    skill_id=skill.id,
+                    skill_version_no=version.version_no,
+                    review_level=normalized["review_level"],
+                    verdict=normalized["verdict"],
+                    findings_json=json.dumps(
+                        normalized["findings"], ensure_ascii=False, default=str
+                    ),
+                    evidence_ref=normalized["evidence_ref"],
+                    evidence_sha256=normalized["evidence_sha256"],
+                    reviewer_actor_id=actor.actor_id,
+                    created_at=now(),
+                )
+                session.add(row)
+                session.flush()
+                if normalized["verdict"] == "failed":
+                    if skill.status in ("pending", "approved"):
+                        _skill_transition_in_tx(
+                            service,
+                            session,
+                            actor,
+                            project_id,
+                            skill,
+                            skill.status,
+                            "rejected",
+                            "security review failed",
+                        )
+                elif (
+                    normalized["review_level"] == "S1"
+                    and version.risk_level == "low"
+                ):
+                    from .adapters.boundaries import SkillCandidate
+
+                    report = adapters.skills.validate_skill_safety(
+                        SkillCandidate(
+                            project_id=project_id,
+                            skill_key=skill.skill_key,
+                            instruction=version.instruction,
+                            risk_level=version.risk_level,
+                        )
+                    )
+                    if not report.safe:
+                        if "credential_material_detected" in report.reasons:
+                            raise DomainError(
+                                "credential_material_detected",
+                                "credential material must not be stored",
+                                422,
+                            )
+                        raise DomainError(
+                            "skill_security_review_failed",
+                            "deterministic safety validation failed: "
+                            + ",".join(report.reasons),
+                            409,
+                        )
+                    if skill.status == "pending":
+                        _skill_transition_in_tx(
+                            service,
+                            session,
+                            actor,
+                            project_id,
+                            skill,
+                            "pending",
+                            "approved",
+                            "S1 deterministic security review passed",
+                        )
+                    elif skill.status not in ("approved", "active"):
+                        raise DomainError(
+                            "skill_status_invalid",
+                            "S1 auto publish requires a pending or approved skill",
+                            409,
+                        )
+                    if skill.status == "approved":
+                        _skill_transition_in_tx(
+                            service,
+                            session,
+                            actor,
+                            project_id,
+                            skill,
+                            "approved",
+                            "active",
+                            "S1 deterministic security review passed",
+                        )
+                service._audit(
+                    session,
+                    actor_type=actor.actor_type,
+                    actor_id=actor.actor_id,
+                    action="skill.security.reviewed",
+                    object_type="skill_security_review",
+                    object_id=row.id,
+                    project_id=project_id,
+                    payload={
+                        "skill_id": skill.id,
+                        "skill_version_no": version.version_no,
+                        "review_level": normalized["review_level"],
+                        "verdict": normalized["verdict"],
+                    },
+                )
+                return {
+                    "review": _security_review_view(row),
+                    "skill": _skill_view(skill),
+                }
+
+            return service._idempotent(
+                session,
+                f"skill.security.review:{project_id}:{skill_id}:{actor.actor_id}",
+                idempotency_key,
+                request_payload,
+                action,
+            )
+    except IntegrityError as exc:
+        if (
+            isinstance(exc.orig, sqlite3.IntegrityError)
+            and "skill_security_reviews" in str(exc.orig)
+        ):
+            with service.database.session() as session:
+                failed = session.execute(
+                    select(SkillSecurityReview.id).where(
+                        SkillSecurityReview.project_id == project_id,
+                        SkillSecurityReview.skill_id == skill_id,
+                        SkillSecurityReview.skill_version_no
+                        == normalized["skill_version_no"],
+                        SkillSecurityReview.review_level
+                        == normalized["review_level"],
+                        SkillSecurityReview.verdict == "failed",
+                    )
+                ).scalars().first()
+            if failed is not None:
+                raise DomainError(
+                    "skill_security_review_failed",
+                    "failed reviews require a new skill version",
+                    409,
+                ) from exc
+            raise DomainError(
+                "skill_status_invalid",
+                "security review already exists",
+                409,
+            ) from exc
+        raise
+
+
+def list_skill_security_reviews(
+    service,
+    actor: ActorContext,
+    project_id: str,
+    skill_id: str,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict:
+    service._precheck_actor_type(actor, "skill.security.read")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+        raise DomainError("validation_error", "limit is invalid", 422)
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        raise DomainError("validation_error", "offset is invalid", 422)
+    with service.database.session() as session:
+        service._require(session, Project, project_id, "project")
+        _member_or_404(service, session, actor, project_id)
+        _authorize_readonly(
+            service, session, actor, "skill.security.read", project_id
+        )
+        if _worker_restricted_in_tx(session, actor, project_id):
+            raise DomainError("not_found", "object not found", 404)
+        skill = _require_skill(service, session, actor, project_id, skill_id)
+        rows = session.execute(
+            select(SkillSecurityReview)
+            .where(
+                SkillSecurityReview.project_id == project_id,
+                SkillSecurityReview.skill_id == skill.id,
+            )
+            .order_by(
+                SkillSecurityReview.skill_version_no.asc(),
+                SkillSecurityReview.review_level.asc(),
+                SkillSecurityReview.created_at.asc(),
+                SkillSecurityReview.id.asc(),
+            )
+            .offset(offset)
+            .limit(limit)
+        ).scalars().all()
+        return {"items": [_security_review_view(row) for row in rows]}
 
 
 def list_skill_events(

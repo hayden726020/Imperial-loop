@@ -114,6 +114,7 @@ from .schemas import (
     RemoteCiEvidenceCreate,
     SkillCreate,
     SkillReview,
+    SkillSecurityReviewCreate,
     SkillSubmit,
     SkillVersionCreate,
     DelegationSpawnRequest,
@@ -129,6 +130,12 @@ from .schemas import (
     SideEffectVerifyRequest,
     WatchdogRecoverRequest,
     InstanceRelayRequest,
+    ToolApproveRequest,
+    ToolAuthorizationCreate,
+    ToolAuthorizationRevoke,
+    ToolInvokeRequest,
+    ToolRegistryCreate,
+    ToolStatusUpdate,
 )
 from . import autonomy
 from . import watchdog
@@ -2240,6 +2247,186 @@ def review_skill(
         skill_id,
         payload=body.model_dump(),
         idempotency_key=idempotency_key,
+    )
+
+
+def _coalesce_idempotency_key(
+    header_key: str | None, body_key: str | None
+) -> str | None:
+    header_value = header_key.strip() if isinstance(header_key, str) else ""
+    body_value = body_key.strip() if isinstance(body_key, str) else ""
+    if header_value and body_value and header_value != body_value:
+        raise DomainError(
+            "validation_error",
+            "Idempotency-Key header and body must match when both are provided",
+            422,
+        )
+    return header_value or body_value or None
+
+
+@router.post("/projects/{project_id}/skills/{skill_id}/security-reviews")
+def submit_skill_security_review(
+    project_id: str,
+    skill_id: str,
+    body: SkillSecurityReviewCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    key = _coalesce_idempotency_key(idempotency_key, body.idempotency_key)
+    return service.submit_skill_security_review(
+        actor,
+        project_id,
+        skill_id,
+        payload=body.model_dump(),
+        idempotency_key=key,
+    )
+
+
+@router.get("/projects/{project_id}/skills/{skill_id}/security-reviews")
+def list_skill_security_reviews(
+    project_id: str,
+    skill_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_skill_security_reviews(
+        actor, project_id, skill_id, limit=limit, offset=offset
+    )
+
+
+@router.post("/projects/{project_id}/tools")
+def register_tool(
+    project_id: str,
+    body: ToolRegistryCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    key = _coalesce_idempotency_key(idempotency_key, body.idempotency_key)
+    return service.register_tool(
+        actor, project_id, payload=body.model_dump(), idempotency_key=key
+    )
+
+
+@router.get("/projects/{project_id}/tools")
+def list_tools(
+    project_id: str,
+    tool_kind: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_tools(
+        actor,
+        project_id,
+        tool_kind=tool_kind,
+        status=status,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post("/projects/{project_id}/tools/{tool_id}/approve")
+def approve_tool(
+    project_id: str,
+    tool_id: str,
+    body: ToolApproveRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    key = _coalesce_idempotency_key(idempotency_key, body.idempotency_key)
+    return service.approve_tool(
+        actor,
+        project_id,
+        tool_id,
+        payload=body.model_dump(),
+        idempotency_key=key,
+    )
+
+
+@router.patch("/projects/{project_id}/tools/{tool_id}/status")
+def update_tool_status(
+    project_id: str,
+    tool_id: str,
+    body: ToolStatusUpdate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    key = _coalesce_idempotency_key(idempotency_key, body.idempotency_key)
+    return service.update_tool_status(
+        actor,
+        project_id,
+        tool_id,
+        payload=body.model_dump(),
+        idempotency_key=key,
+    )
+
+
+@router.post("/tasks/{task_id}/tool-authorizations")
+def grant_tool_authorization(
+    task_id: str,
+    body: ToolAuthorizationCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    key = _coalesce_idempotency_key(idempotency_key, body.idempotency_key)
+    return service.grant_tool_authorization(
+        actor, task_id, payload=body.model_dump(), idempotency_key=key
+    )
+
+
+@router.get("/tasks/{task_id}/tool-authorizations")
+def list_tool_authorizations(
+    task_id: str,
+    status: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_tool_authorizations(
+        actor, task_id, status=status, limit=limit, offset=offset
+    )
+
+
+@router.post("/tool-authorizations/{grant_id}/revoke")
+def revoke_tool_authorization(
+    grant_id: str,
+    body: ToolAuthorizationRevoke,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    key = _coalesce_idempotency_key(idempotency_key, body.idempotency_key)
+    return service.revoke_tool_authorization(
+        actor, grant_id, payload=body.model_dump(), idempotency_key=key
+    )
+
+
+@router.post("/tasks/{task_id}/tool-invocations")
+def invoke_registered_tool(
+    task_id: str,
+    body: ToolInvokeRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    key = _coalesce_idempotency_key(idempotency_key, body.idempotency_key)
+    return service.invoke_registered_tool(
+        actor,
+        task_id,
+        tool_key=body.tool_key,
+        action=body.action,
+        arguments=body.arguments,
+        idempotency_key=key,
     )
 
 

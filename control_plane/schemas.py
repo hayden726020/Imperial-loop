@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class BootstrapRequest(BaseModel):
@@ -455,6 +455,94 @@ class BugTargetReleaseCreate(BaseModel):
         min_length=40, max_length=40, pattern=r"^[0-9a-f]{40}$"
     )
     target_env: str = Field(min_length=1, max_length=200)
+
+
+class SkillSecurityReviewCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    review_level: Literal["S1", "S2", "S3"]
+    verdict: Literal["passed", "failed"]
+    skill_version_no: int = Field(ge=1)
+    findings: list = Field(default_factory=list, max_length=100)
+    evidence_ref: str = Field(min_length=1, max_length=1000)
+    evidence_sha256: str = Field(
+        min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$"
+    )
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def _failed_requires_findings(self):
+        if self.verdict == "failed" and not self.findings:
+            raise ValueError("failed review requires findings")
+        return self
+
+
+class ToolRegistryCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tool_key: str = Field(min_length=2, max_length=64)
+    display_name: str = Field(min_length=1, max_length=200)
+    tool_kind: Literal["tool", "mcp"]
+    provider: str = Field(min_length=1, max_length=100)
+    risk_level: Literal["low", "medium", "high"]
+    credential_ref: str = Field(min_length=1, max_length=200)
+    scopes: list[str] = Field(default_factory=list, max_length=64)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class ToolApproveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1)
+    reason: str | None = Field(default=None, max_length=2000)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class ToolStatusUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["disabled", "revoked"]
+    expected_version: int = Field(ge=1)
+    reason: str | None = Field(default=None, max_length=2000)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def _validate_reason(self):
+        reason = (self.reason or "").strip()
+        if reason and not 8 <= len(reason) <= 2000:
+            raise ValueError("reason must be 8-2000 characters")
+        if self.status == "revoked" and not 8 <= len(reason) <= 2000:
+            raise ValueError("revoked status requires an 8-2000 character reason")
+        return self
+
+
+class ToolAuthorizationCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tool_id: str = Field(min_length=1)
+    mandate_id: str = Field(min_length=1)
+    agent_instance_id: str | None = Field(default=None, min_length=1)
+    session_id: str | None = Field(default=None, min_length=1)
+    action: str = Field(min_length=2, max_length=64)
+    scope: dict = Field(default_factory=dict)
+    expires_at: str | None = Field(default=None, max_length=64)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class ToolAuthorizationRevoke(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1)
+    reason: str = Field(min_length=8, max_length=2000)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def _validate_reason(self):
+        if not self.reason.strip():
+            raise ValueError("reason must not be blank")
+        return self
+
+
+class ToolInvokeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tool_key: str = Field(min_length=2, max_length=64)
+    action: str = Field(min_length=2, max_length=64)
+    arguments: dict = Field(default_factory=dict)
+    idempotency_key: str | None = Field(default=None, max_length=200)
 
 
 class BugCloseCreate(BaseModel):

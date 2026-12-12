@@ -385,6 +385,16 @@ ACTION_ROLES = {
     "skill.submit": {SUPREME, AGENT},
     "skill.review": {SUPREME},
     "skill.events.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "skill.security.review": {SUPREME, TESTER},
+    "skill.security.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "tool.registry.manage": {SUPREME, DEVELOPER},
+    "tool.registry.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "tool.registry.approve": {SUPREME},
+    "tool.registry.status": {SUPREME, DEVELOPER},
+    "tool.authorization.grant": {SUPREME, DEVELOPER},
+    "tool.authorization.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "tool.authorization.revoke": {SUPREME, DEVELOPER},
+    "tool.invoke": {SUPREME, DEVELOPER, AGENT, WORKER},
     "agent.profile.create": {SUPREME, DEVELOPER, AGENT},
     "agent.instance.spawn": {SUPREME, DEVELOPER, AGENT, WORKER},
     "agent.instance.rebuild": {SUPREME, DEVELOPER, AGENT, WORKER},
@@ -10289,6 +10299,192 @@ class LedgerService:
 
         return bugs.list_bug_target_releases(
             self, actor, case_id, limit=limit, offset=offset
+        )
+
+    def submit_skill_security_review(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        skill_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import knowledge
+
+        return knowledge.submit_skill_security_review(
+            self,
+            actor,
+            project_id,
+            skill_id,
+            payload=payload,
+            idempotency_key=idempotency_key,
+        )
+
+    def list_skill_security_reviews(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        skill_id: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict:
+        from . import knowledge
+
+        return knowledge.list_skill_security_reviews(
+            self,
+            actor,
+            project_id,
+            skill_id,
+            limit=limit,
+            offset=offset,
+        )
+
+    def register_tool(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import tools
+
+        return tools.register_tool(
+            self, actor, project_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_tools(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        tool_kind: str | None = None,
+        status: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict:
+        from . import tools
+
+        return tools.list_tools(
+            self,
+            actor,
+            project_id,
+            tool_kind=tool_kind,
+            status=status,
+            limit=limit,
+            offset=offset,
+        )
+
+    def approve_tool(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        tool_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import tools
+
+        return tools.approve_tool(
+            self,
+            actor,
+            project_id,
+            tool_id,
+            payload=payload,
+            idempotency_key=idempotency_key,
+        )
+
+    def update_tool_status(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        tool_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import tools
+
+        return tools.update_tool_status(
+            self,
+            actor,
+            project_id,
+            tool_id,
+            payload=payload,
+            idempotency_key=idempotency_key,
+        )
+
+    def grant_tool_authorization(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import tools
+
+        return tools.grant_tool_authorization(
+            self, actor, task_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_tool_authorizations(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        status: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict:
+        from . import tools
+
+        return tools.list_tool_authorizations(
+            self,
+            actor,
+            task_id,
+            status=status,
+            limit=limit,
+            offset=offset,
+        )
+
+    def revoke_tool_authorization(
+        self,
+        actor: ActorContext,
+        grant_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import tools
+
+        return tools.revoke_tool_authorization(
+            self, actor, grant_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def invoke_registered_tool(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        tool_key: str,
+        action: str,
+        arguments: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import tools
+
+        return tools.invoke_registered_tool(
+            self,
+            actor,
+            task_id,
+            tool_key=tool_key,
+            action=action,
+            arguments=arguments,
+            idempotency_key=idempotency_key,
         )
 
     def create_release_build(

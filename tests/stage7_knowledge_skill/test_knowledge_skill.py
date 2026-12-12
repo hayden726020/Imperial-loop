@@ -244,6 +244,22 @@ def test_ref03_skill_reference_requires_eligible_version(client, db_url):
     assert added.status_code == 200, added.text
     pending = added.json()["skill"]
 
+    security_reviewed = g.post(
+        client,
+        team["tester_token"],
+        g.project_path(team, f"skills/{pending['skill_id']}/security-reviews"),
+        {
+            "review_level": "S2",
+            "verdict": "passed",
+            "skill_version_no": 2,
+            "findings": [],
+            "evidence_ref": "evidence/ref03-s2",
+            "evidence_sha256": "5" * 64,
+        },
+        "ref03-v2-s2",
+    )
+    assert security_reviewed.status_code == 200, security_reviewed.text
+
     approved = g.review_skill(
         client, team, pending, "ref03-v2-approve", "approve"
     )
