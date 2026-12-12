@@ -27,7 +27,7 @@
 | CPU | Intel Core 7 240H，10 核 / 16 逻辑处理器 | `[实测]` |
 | RAM | 15.7 GB | `[实测]` |
 | E: 可用空间 | 211 GB | `[实测]` |
-| 工作目录 | `E:\Imperial-loop` | `[实测]` |
+| 工作目录 | `<redacted-repo-root>` | `[实测]` |
 
 采集命令（PowerShell）：
 
@@ -201,6 +201,6 @@ CLAUDE_VERSION_EXIT=0
 - 环境快照：`python scripts/verify_stage0.py --output-dir .runtime/stage0-evidence` 的 `environment` 字段（显式输出，默认不写）
 - 硬件：本次会话实际 PowerShell 输出（CPU/RAM/OS/磁盘）
 - 工具路径：`command -v` 实际输出（报告已脱敏）
-- DSH 版本：`E:\Autoloop\trial\app\resources\primary-runtime\runtime.json`
+- DSH 版本：`<redacted-dsh-resources>/primary-runtime/runtime.json`
 - Git/凭据：`git config`、`cmdkey /list`、环境变量检查
 - GitHub：公共 API 返回 404 与 SSH 连接关闭的实际输出

@@ -51,7 +51,7 @@
 - 不新增迁移、不改 `001`–`009`、不重建 `acceptance_reviews`/`git_deliveries`/`merge_records`。
 - 不新增 API 端点、动作键或角色；适配器仅由测试与后续切片直接调用。
 - 不接真实 GitHub 远端 PR/Actions/分支保护（`[需开发]`）；不虚构远端保护。
-- 严禁 `git push`、`git reset --hard`、`git clean -fdx`、改全局 git config、写宿主仓库 `E:\Imperial-loop`。
+- 严禁 `git push`、`git reset --hard`、`git clean -fdx`、改全局 git config、写宿主仓库 `<redacted-repo-root>`。
 - 不改 `Plan/`、`control_plane/web`、`.github/workflows/`、DS Bot。
 - 不做跨物理机断电、27 项本地 TCP、GUI 浏览器与付费调用（`[待验证]`）。
 

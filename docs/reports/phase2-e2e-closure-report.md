@@ -88,7 +88,7 @@ Codex 探针实测（隔离临时 HOME/USERPROFILE）：
 
 | 缺口 | 红灯实测 | 最小修复 |
 | --- | --- | --- |
-| 执行器入口先 `_require` 后鉴权，WORKER 查不存在 task 返回 404（存在性探测） | `%TEMP%\whale-p2-s5-e2e-1208-r2\logs\p2s5-r2-red-auth-probe.log`：E2E-C `AssertionError: 404 != 403`，`exit=1` | `run_codex_executor_turn` 在资源读取前调用 `_precheck_actor_type`，越权先 403 |
+| 执行器入口先 `_require` 后鉴权，WORKER 查不存在 task 返回 404（存在性探测） | `<redacted-tmp>/whale-p2-s5-e2e-1208-r2/logs/p2s5-r2-red-auth-probe.log`：E2E-C `AssertionError: 404 != 403`，`exit=1` | `run_codex_executor_turn` 在资源读取前调用 `_precheck_actor_type`，越权先 403 |
 
 该预检保留，红灯日志已冻结；恢复该 1 行后 E2E-C 转绿，未弱化断言。
 

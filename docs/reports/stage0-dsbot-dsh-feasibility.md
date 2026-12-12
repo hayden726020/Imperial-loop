@@ -30,9 +30,9 @@
 
 | 检查 | 结果 | 等级 |
 |---|---|---|
-| 安装目录 | `E:\Autoloop\trial\app\resources\` | `[实测]` |
+| 安装目录 | `<redacted-dsh-resources>/` | `[实测]` |
 | `app.asar` | 310,161,801 bytes | `[实测]` |
-| `runtime.json` 实际路径 | `E:\Autoloop\trial\app\resources\primary-runtime\runtime.json` | `[实测]` |
+| `runtime.json` 实际路径 | `<redacted-dsh-resources>/primary-runtime/runtime.json` | `[实测]` |
 | `runtime.json` → `desktopVersion` | `0.3.8` | `[实测]` |
 | `runtime.json` → `platform/arch` | `win32 / x64` | `[实测]` |
 | `runtime.json` → `payloadDigest` | `30a96b42...f469451`（完整值见文件） | `[实测]` |
@@ -59,7 +59,7 @@
 
 ### 2.3 当前会话能力
 
-当前会话通过 DSH Web GUI `http://127.0.0.1:53352` 提供（运行时上下文）`[实测]`。会话中实际可用的能力包括：
+当前会话通过 DSH Web GUI `http://127.0.0.1:<redacted-port>` 提供（运行时上下文）`[实测]`。会话中实际可用的能力包括：
 
 - 读写文件、编辑、搜索、Glob/Grep
 - 执行 shell 命令、后台任务与进程管理
@@ -188,9 +188,9 @@ DSH/DS-Bot 适合作为**统一 GUI 与 Bot 协作层**的起点，能减少重�
 
 ## 9. 证据索引
 
-- 本机：`E:\Autoloop\trial\app\resources\primary-runtime\runtime.json`
-- 本机：`E:\Autoloop\trial\app\resources\app-update.yml`
-- 本机：`E:\Autoloop\trial\app\resources\` 目录清单
+- 本机：`<redacted-dsh-resources>/primary-runtime/runtime.json`
+- 本机：`<redacted-dsh-resources>/app-update.yml`
+- 本机：`<redacted-dsh-resources>/` 目录清单
 - 上游：`https://api.github.com/repos/Fei2411/DS-Bot`
 - 上游：`https://api.github.com/repos/Fei2411/DS-Bot/releases/latest`
-- 运行时：当前 DSH Web GUI `http://127.0.0.1:53352`；端口探测命令被执行环境拒绝，未补写结果
+- 运行时：当前 DSH Web GUI `http://127.0.0.1:<redacted-port>`；端口探测命令被执行环境拒绝，未补写结果

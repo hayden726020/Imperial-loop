@@ -11,7 +11,7 @@
 
 ## 0. 结论摘要
 
-1. 工作目录 `E:\Imperial-loop` 初始只有 `Plan/` 与 `.codeartsdoer/`，**不是 Git 仓库**，没有源码、README、CI 或工程脚本 `[实测]`。
+1. 工作目录 `<redacted-repo-root>` 初始只有 `Plan/` 与 `.codeartsdoer/`，**不是 Git 仓库**，没有源码、README、CI 或工程脚本 `[实测]`。
 2. 两份 DOCX 基线可读、未修改；`Plan/README.txt` 明确“未经人工批准请勿修改文件内容” `[实测]`。
 3. `origin/main` 已由大肥龙规划师在共享工作区获取：`git fetch origin main` 退出码 0，SHA `b345cafca3cc1e8ec4bc7d94a273b79d8a4998e3`；`git ls-tree` 显示远端仅 `README.md` `[实测]`。
 4. 远端 `README.md` 只有 `# Imperial-loop`；本分支保留该标题并合并阶段 0 内容，未覆盖远端已有信息 `[实测]`。
@@ -44,7 +44,7 @@
 ### 2.1 目录
 
 ```text
-E:\Imperial-loop\
+<redacted-repo-root>\
 ├─ Plan\
 │  ├─ README.txt
 │  ├─ 朝廷式DSBot_Master_PRD_V1.0_已批准基线_五人团队版(1).docx   (67,506 bytes)

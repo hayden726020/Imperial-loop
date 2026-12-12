@@ -27,7 +27,7 @@ codex exec resume --last --json --skip-git-repo-check \
 | reasoning_output_tokens | 9 |
 
 - 未见 429 / quota / rate-limit。
-- `thread.started` 的 `thread_id` = `01a21c92-6f37-70c0-a9e3-1fd938760b2a`：该线程为此前探针中一度挂起、未返回事件流的既有 session，`resume --last` 成功接管并续跑出结果，因此本次同时验证了「既有线程可被 resume 接管并完成回合」与「曾挂起线程亦可被接管」。input 454421 / cached 286976 仅支持「resume 时既有上下文被载入」的推断，不能证明此前对话的具体内容被保留。
+- `thread.started` 的 `thread_id` = `<redacted-codex-thread-id>`：该线程为此前探针中一度挂起、未返回事件流的既有 session，`resume --last` 成功接管并续跑出结果，因此本次同时验证了「既有线程可被 resume 接管并完成回合」与「曾挂起线程亦可被接管」。input 454421 / cached 286976 仅支持「resume 时既有上下文被载入」的推断，不能证明此前对话的具体内容被保留。
 - 模型切换警告 `[实测]`：当时事件流记录了本回合执行模型由 `gpt-6-astra` 切换至 `gpt-6-sol` 的警告。原始 events.jsonl 为本团队探针自有临时产物、未入库仓库但并未缺失（SHA-256 与字节数见下节），2026-11-27 已只读复核原始事件字节（UTF-16 编码 5 行，未访问私人 rollout）：`item_0` 错误项原文为 "This session was recorded with model gpt-6-astra but is resuming with gpt-6-sol. Consider switching back to gpt-6-astra as it may affect Codex performance."，同文件内 `thread_id` 与 `turn.completed` 用量事件与本节记录相互印证，与 Grok 独立复审所载事件描述一致。
 
 ## 证据文件（临时目录未入库，仅脱敏记录）

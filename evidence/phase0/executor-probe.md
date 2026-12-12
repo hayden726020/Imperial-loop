@@ -64,7 +64,7 @@
 
 ## P0-PROBE 三项离线实测（哦鲸鲸接手复跑）
 
-千巡因模型错误中断后，用户决定改由哦鲸鲸接手。哦鲸鲸复用千巡已实测的 AppContainer 启动器 `achost.exe`、驱动 `p0_extra_driver.py` 与 ctl 工具，自建 4 个全新案例独立复跑取证。源二进制经 DS Bot bridge 脚本线索定位为 `E:\Tools\OpenCode\opencode.exe`（278,383,496 B，SHA-256 `f3da11bf51ace25b86f52e20368d415451d200d6b48101d9f4e5d721b1d2020e`），与前序一致。全程无 `session/prompt`、无模型请求、无网络调用，仅对自建临时 `run\` 授 ACL。
+千巡因模型错误中断后，用户决定改由哦鲸鲸接手。哦鲸鲸复用千巡已实测的 AppContainer 启动器 `achost.exe`、驱动 `p0_extra_driver.py` 与 ctl 工具，自建 4 个全新案例独立复跑取证。源二进制经 DS Bot bridge 脚本线索定位为 `<redacted-opencode-bin>`（278,383,496 B，SHA-256 `f3da11bf51ace25b86f52e20368d415451d200d6b48101d9f4e5d721b1d2020e`），与前序一致。全程无 `session/prompt`、无模型请求、无网络调用，仅对自建临时 `run\` 授 ACL。
 
 - **[实测]** 取消与进程树终止：案例 `p0-cancel-resume-jjing`。`initialize` + `session/new` 成功后，ACP `session/cancel` 作为请求返回 `-32601 "Method not found: session/cancel"`（OpenCode 2.4.1 不支持该 RPC 方法）；`$/cancelRequest` 通知发送后无错误响应。进程树 5 PID（achost→opencode acp→serve 全链），`taskkill /PID <pid> /T /F` exit 0（1233ms），杀后 achost 不存活、残留 0。9 断言全 true，EXIT=0。**边界结论：2.4.1 无原生 ACP cancel 方法，取消语义依赖 `$/cancelRequest` 通知 + 外层 `taskkill /T /F` 进程树终止。**
 - **[实测]** 预算配置上界：案例 `p0-budget-resume-jjing`。容器内 `run/xdg/config/opencode/opencode.json` 设 `agent.build.maxOutputTokens=128`、`thinkingBudget=64`；容器内 `opencode debug config --standalone` exit 0 且完整解析（budget_parsed_in_container=true）；`session/new` 的 `configOptions.currentValue` 正确反映 model。但预算字段未出现在 ACP 会话初始化（configOptions 仅 mode/model，budget_visible_in_acp_session_init=false）。**[待验证]** 强制生效需真实模型调用才能闭环，本轮无模型请求，标记 `[待验证]`，不以配置透传顶替。残留 0，7 断言全 true，EXIT=0。
@@ -79,7 +79,7 @@
 对上述 `[待验证]` 项按局部熔断原则重新核查"实际执行条件"，不虚假关闭，也不因 P0-GIT 裁决而停滞：
 
 - `[实测]` 本机 `codex login status` 返回 `Logged in using ChatGPT`（存在已登录 ChatGPT 账户；`~/.codex/auth.json` 存在但凭据值未读取、不打印）。`.codex`、`.claude` 配置目录均存在。
-- `[实测]` 本机 OpenCode 无已保存账户凭据：`~/.local/share/opencode`、`~/.config/opencode`、`~/.opencode`、Roaming/Local 五处 `auth.json` 均 absent，`~/.local/share/opencode/settings.json` 顶层仅 `security` 键；与先前免费模型 `provider.free-limit`（HTTP 429）及"无账户凭据"结论一致。`opencode auth list` 曾因现役 managed service 占用端口 28894 而无法在宿主服务下读取，`--standalone` 复跑亦未就绪，未取得已连接集成清单。
+- `[实测]` 本机 OpenCode 无已保存账户凭据：`~/.local/share/opencode`、`~/.config/opencode`、`~/.opencode`、Roaming/Local 五处 `auth.json` 均 absent，`~/.local/share/opencode/settings.json` 顶层仅 `security` 键；与先前免费模型 `provider.free-limit`（HTTP 429）及"无账户凭据"结论一致。`opencode auth list` 曾因现役 managed service 占用端口 <redacted-local-port> 而无法在宿主服务下读取，`--standalone` 复跑亦未就绪，未取得已连接集成清单。
 - `[待验证]` 已登录的 Codex（ChatGPT 账户）是否为可承受"必要真实技术验证"的合法订阅额度通道。下一步由开发 Bot 以最小有界真实调用实测：不新增支出、不发付费模型、记录模型/用量（实际·估算·未知）/退出码/预算上界是否被强制，结果另行落盘并经 Grok 独立复审。
 
 ## Codex（ChatGPT 登录态）最小有界真实调用验证（2026-11-27）
@@ -101,8 +101,8 @@
 
 承接三项收尾调度（Session 轮转、预算结论定格、多设备阻断留据），基于新现实（通道已由 `codex-live-call.md` 实测成功）逐项落盘：
 
-- **[实测]** 轮转前置数据均已具备：① 通道可用性已由成功调用实证（见上节与 [codex-live-call.md](./codex-live-call.md)）；② 已定位本团队自有探针 session `01a21c92-6f37-70c0-a9e3-1fd938760b2a`——第二次挂起调用虽未返回事件流，仍在 `~/.codex/sessions/2026/11/27/` 落盘 rollout 文件（`rollout-…T04-34-48-…`，本地时区命名），只读核验 meta 仅限归属字段（`type=session_meta`、`session_id`、`cwd`），未展开账户标识符、未读对话内容。同目录另有 `codex-live-call-*` cwd 的 session（对应成功调用），非挂起探针，未触碰。
-- **[待验证]** Session resume 轮转实测未执行（约 11:40Z）：拟执行 `codex exec resume 01a21c92-6f37-70c0-a9e3-1fd938760b2a --json --strict-config -c sandbox_mode="read-only" -c approval_policy="never" -c model_reasoning_effort=low -o <redacted-tmp>/last-message.txt "Return exactly P0-RESUME-OK. Do not use tools."`，因运行时审批策略禁用导致自动拒绝，未发起调用。按准则不重试、不换工具绕过（本日累计自动拒绝动作第 4 项）。最小解除条件：所有者授权一次 resume 调用；届时优先验证已正常完成的 `codex-live-call-*` session（真实调用成功样本），再议对挂起探针 session 的处置。轮转能力保持 `[待验证]`——语法已实测确认、前置 session 已定位、通道已证明可用，仅缺执行授权；不得表述为已实测。
+- **[实测]** 轮转前置数据均已具备：① 通道可用性已由成功调用实证（见上节与 [codex-live-call.md](./codex-live-call.md)）；② 已定位本团队自有探针 session `<redacted-codex-thread-id>`——第二次挂起调用虽未返回事件流，仍在 `~/.codex/sessions/2026/11/27/` 落盘 rollout 文件（`rollout-…T04-34-48-…`，本地时区命名），只读核验 meta 仅限归属字段（`type=session_meta`、`session_id`、`cwd`），未展开账户标识符、未读对话内容。同目录另有 `codex-live-call-*` cwd 的 session（对应成功调用），非挂起探针，未触碰。
+- **[待验证]** Session resume 轮转实测未执行（约 11:40Z）：拟执行 `codex exec resume <redacted-codex-thread-id> --json --strict-config -c sandbox_mode="read-only" -c approval_policy="never" -c model_reasoning_effort=low -o <redacted-tmp>/last-message.txt "Return exactly P0-RESUME-OK. Do not use tools."`，因运行时审批策略禁用导致自动拒绝，未发起调用。按准则不重试、不换工具绕过（本日累计自动拒绝动作第 4 项）。最小解除条件：所有者授权一次 resume 调用；届时优先验证已正常完成的 `codex-live-call-*` session（真实调用成功样本），再议对挂起探针 session 的处置。轮转能力保持 `[待验证]`——语法已实测确认、前置 session 已定位、通道已证明可用，仅缺执行授权；不得表述为已实测。
 - **[暂不可行]** Codex CLI 0.171.0-alpha.13.2 通道的输出 token 上界配置（范围仅限此项，不覆盖 P0-PROBE 其他项；结论定格，无需重跑）：该版本无可强制"最大输出 token 上界"的配置键——三轮 `--strict-config` 实测拒绝（`model_max_output_tokens` / `model.max_output_tokens` / `max_output_tokens`）+ 官方 config-reference 全键表检索（`[文档依据·未实测]`）双重确认；官方 config-schema.json 因下载动作被自动拒绝、未完成 schema 级二次核对（该未核实限制保留）。如需硬上界需另法实现（外层超时/进程级终止，属 `[需开发]`）。
 - **[待验证]** 多设备连通：本机为单设备环境、无第二台授权设备，属依赖不满足——单机范围无法验证多设备会话同步（session 跨设备共享、轮转、接管等能力）。按 V3.1 局部熔断原则挂起留据，不发起任何虚假验证。解除条件：提供第二台授权设备。
 - 未验证项汇总：Session resume/fork 实测（缺授权）、多设备连通（缺第二台授权设备）、预算上界强制生效（OpenCode 通道缺可用账户未做真实模型调用；Codex 通道需另法实现并验证，必要时属 `[需开发]` 外层超时/进程级终止）、持续可用性与取消/进程树终止（Codex 侧）、挂起根因（诊断读取被运行时审批策略自动拒绝）。

@@ -11,7 +11,7 @@
 
 | 检查 | 结果 | 等级 |
 |---|---|---|
-| `app.asar` | `E:\Autoloop\trial\app\resources\app.asar`，310,161,801 bytes | `[实测]` |
+| `app.asar` | `<redacted-dsh-resources>/app.asar`，310,161,801 bytes | `[实测]` |
 | 应用包 | `name=dsbot`、`version=0.3.8`、main=`src/main.mjs` | `[实测]` |
 | 顶层目录 | `engine`、`src`、`ui`、`node_modules`、`assets`、`scripts`、`test` | `[实测]` |
 | `engine/package.json` | `dsbot-engine` 0.2.1；依赖 `dsh-plugin-manager`、`dsh-api-*`、`dsh-host-webserver` 等 | `[实测]` |
