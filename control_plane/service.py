@@ -370,6 +370,8 @@ ACTION_ROLES = {
     "governance.evaluate": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "governance.usage.record": {SUPREME, AGENT},
     "governance.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "governance.quota.report": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "account.pool.governance.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "knowledge.entry.create": {SUPREME, AGENT},
     "knowledge.entry.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "knowledge.entry.version.create": {SUPREME, AGENT},
@@ -10904,6 +10906,58 @@ class LedgerService:
             actor,
             project_id,
             department_key=department_key,
+            limit=limit,
+            offset=offset,
+        )
+
+    def reserve_task_budget_with_governance(
+        self,
+        actor: ActorContext,
+        task_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import org_governance
+
+        return org_governance.reserve_task_budget_with_governance(
+            self, actor, task_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def get_quota_usage_report(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        period: str,
+        department_key: str | None = None,
+    ) -> dict:
+        from . import org_governance
+
+        return org_governance.get_quota_usage_report(
+            self,
+            actor,
+            project_id,
+            period=period,
+            department_key=department_key,
+        )
+
+    def list_account_governance(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        status: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict:
+        from . import org_governance
+
+        return org_governance.list_account_governance(
+            self,
+            actor,
+            project_id,
+            status=status,
             limit=limit,
             offset=offset,
         )

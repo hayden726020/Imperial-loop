@@ -706,6 +706,12 @@ class QuotaUsageCreate(BaseModel):
     usage_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
 
 
+class QuotaReportQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    period: Literal["daily", "monthly"]
+    department_key: DepartmentKey | None = None
+
+
 KnowledgeCategory = Literal[
     "project_knowledge",
     "engineering_standard",

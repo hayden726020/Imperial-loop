@@ -5,12 +5,15 @@ from __future__ import annotations
 import re
 from datetime import date
 
+from pydantic import ValidationError
 from sqlalchemy import func, select, update
 
 from .admission import SECRET_PATTERNS
 from .models import (
     AccountPoolEntry,
     AgentIdentity,
+    BudgetReservation,
+    MemoryArtifact,
     OrgAgentRoster,
     OrgCertificationEvent,
     OrgDepartment,
@@ -18,8 +21,20 @@ from .models import (
     ProjectMembership,
     QuotaPolicy,
     QuotaUsageLedger,
+    Task,
+    TaskBudgetEnvelope,
 )
-from .service import SUPREME, ActorContext, DomainError, new_id, now
+from .schemas import QuotaReportQuery
+from .service import (
+    ACTION_ROLES,
+    PROJECT_ROLE_CAP,
+    SUPREME,
+    WORKER,
+    ActorContext,
+    DomainError,
+    new_id,
+    now,
+)
 
 DEPARTMENT_KEYS = (
     "cabinet",
@@ -48,6 +63,38 @@ def _member_or_404(service, session, actor: ActorContext, project_id: str) -> No
     ).scalar_one_or_none()
     if membership is None:
         raise DomainError("not_found", "object not found", 404)
+
+
+def _assert_budget_reserve_authorized(
+    session, actor: ActorContext, project_id: str
+) -> None:
+    """与 ``service._authorize`` 等价的纯只读授权校验。
+
+    拒绝时直接抛 403 域错误，绝不调用 ``service._deny``：后者另开连接写
+    ``auth.forbidden`` 审计，在 ``BEGIN IMMEDIATE`` 写锁内会自死锁。拒绝
+    审计由调用方退出写锁后经 ``service._record_rejection`` 落账。
+    """
+    allowed = ACTION_ROLES.get("budget.reserve")
+    if allowed is None or actor.actor_type not in allowed:
+        raise DomainError("forbidden", "actor is not permitted for this operation", 403)
+    if project_id is not None and actor.actor_type != SUPREME:
+        membership = session.execute(
+            select(ProjectMembership).where(
+                ProjectMembership.project_id == project_id,
+                ProjectMembership.actor_id == actor.actor_id,
+            )
+        ).scalar_one_or_none()
+        if membership is None:
+            raise DomainError(
+                "forbidden", "actor is not permitted for this operation", 403
+            )
+        project_cap = PROJECT_ROLE_CAP.get(
+            membership.project_role, membership.project_role
+        )
+        if project_cap not in allowed:
+            raise DomainError(
+                "forbidden", "actor is not permitted for this operation", 403
+            )
 
 
 def _normalize_tiers(value, field: str = "allowed_tiers") -> list[str]:
@@ -1102,7 +1149,12 @@ def evaluate_dispatch(
             .where(OrgDepartment.project_id == project_id)
         ).scalar_one()
         department = None
-        if department_count == 0:
+        if department_key is not None and department_count == 0:
+            reason(
+                "department_not_configured",
+                "department is not configured",
+            )
+        elif department_count == 0:
             warning("department_governance_missing", "project has no department setup")
         elif department_key is None:
             department = None
@@ -1333,3 +1385,454 @@ def list_quota_usage(
             .limit(limit)
         ).scalars().all()
         return {"items": [_usage_view(row) for row in rows]}
+
+
+def _worker_restricted_in_tx(session, actor: ActorContext, project_id: str) -> bool:
+    """WORKER 命中项目内 ``restricted_test`` 资源时整体 404 隐藏。"""
+    if actor.actor_type != WORKER:
+        return False
+    found = session.execute(
+        select(MemoryArtifact.artifact_id)
+        .where(
+            MemoryArtifact.project_id == project_id,
+            MemoryArtifact.visibility_scope == "restricted_test",
+        )
+        .limit(1)
+    ).first()
+    return found is not None
+
+
+def _governance_guard_in_tx(
+    session, project_id: str, *, policy_context: dict
+) -> dict:
+    """在同一事务内执行部门/认证/账号/层级/硬额度/策略/未对账 hold 校验。"""
+    department_key = policy_context.get("department_key")
+    model_tier = policy_context.get("model_tier")
+    estimated_units = policy_context.get("estimated_units")
+    if model_tier not in MODEL_TIERS:
+        raise DomainError(
+            "validation_error", "model_tier must be one of D1-D4", 422
+        )
+    if (
+        not isinstance(estimated_units, int)
+        or isinstance(estimated_units, bool)
+        or estimated_units < 1
+    ):
+        raise DomainError(
+            "validation_error", "estimated_units must be a positive integer", 422
+        )
+    if department_key is not None and department_key not in DEPARTMENT_KEYS:
+        raise DomainError("validation_error", "department_key is invalid", 422)
+
+    department = None
+    if department_key is not None:
+        department = session.execute(
+            select(OrgDepartment).where(
+                OrgDepartment.project_id == project_id,
+                OrgDepartment.department_key == department_key,
+            )
+        ).scalar_one_or_none()
+        if department is None:
+            raise DomainError(
+                "department_not_configured", "department is not configured", 409
+            )
+        if department.status != "active":
+            raise DomainError("department_disabled", "department is disabled", 409)
+        if model_tier not in (department.allowed_tiers or []):
+            raise DomainError(
+                "tier_not_allowed",
+                "model tier is not allowed by the department",
+                403,
+            )
+
+    roster_id = policy_context.get("agent_roster_id")
+    if roster_id is not None:
+        roster = session.get(OrgAgentRoster, roster_id)
+        if roster is None or roster.project_id != project_id:
+            raise DomainError("not_found", "agent roster not found", 404)
+        if department is not None and roster.department_id != department.id:
+            raise DomainError("not_found", "agent roster not found", 404)
+        if roster.certification_status != "certified":
+            raise DomainError(
+                "agent_not_certified", "agent roster is not certified", 403
+            )
+
+    account_id = policy_context.get("account_entry_id")
+    if account_id is not None:
+        account = session.get(AccountPoolEntry, account_id)
+        if account is None or account.project_id != project_id:
+            raise DomainError(
+                "account_entry_missing",
+                "account entry is not in this project",
+                404,
+            )
+        if account.status != "approved":
+            raise DomainError(
+                "account_not_approved", "account entry is not approved", 409
+            )
+        if model_tier not in (account.allowed_tiers or []):
+            raise DomainError(
+                "tier_not_allowed",
+                "model tier is not allowed by the account",
+                403,
+            )
+
+    policy = _resolve_policy(session, project_id, department_key)
+    if policy is None:
+        raise DomainError(
+            "quota_policy_missing", "project has no active quota policy", 409
+        )
+    if policy.allowed_tiers and model_tier not in policy.allowed_tiers:
+        raise DomainError(
+            "tier_not_allowed",
+            "model tier is not allowed by the quota policy",
+            403,
+        )
+    today = now()[:10]
+    daily_used, monthly_used = _usage_totals(session, policy.id, today)
+    if (
+        daily_used + estimated_units > policy.daily_limit_units
+        or monthly_used + estimated_units > policy.monthly_limit_units
+    ):
+        raise DomainError(
+            "quota_hard_limit_exceeded",
+            "estimated usage exceeds the hard quota limit",
+            409,
+        )
+    unreconciled = session.execute(
+        select(BudgetReservation.id)
+        .where(
+            BudgetReservation.project_id == project_id,
+            BudgetReservation.status == "conservative_held",
+        )
+        .limit(1)
+    ).first()
+    if unreconciled is not None:
+        raise DomainError(
+            "conservative_hold_unreconciled",
+            "unreconciled conservative hold blocks new reservations",
+            409,
+        )
+    return {
+        "policy_id": policy.id,
+        "daily_used_units": daily_used,
+        "monthly_used_units": monthly_used,
+        "model_tier": model_tier,
+        "estimated_units": estimated_units,
+    }
+
+
+def _reserve_budget_with_governance_in_tx(
+    session,
+    service,
+    actor: ActorContext,
+    task: Task,
+    *,
+    request: dict,
+    policy_context: dict,
+) -> dict:
+    """同一事务先治理校验、再调用既有 ``_reserve_budget_locked``（无嵌套 begin）。"""
+    envelope = session.get(TaskBudgetEnvelope, request["envelope_id"])
+    if (
+        envelope is None
+        or envelope.project_id != task.project_id
+        or envelope.task_id != task.id
+    ):
+        raise DomainError("not_found", "budget envelope not found", 404)
+    guard = _governance_guard_in_tx(
+        session, task.project_id, policy_context=policy_context
+    )
+    result = service._reserve_budget_locked(session, actor, **request)
+    result["governance"] = guard
+    return result
+
+
+def reserve_task_budget_with_governance(
+    service,
+    actor: ActorContext,
+    task_id: str,
+    *,
+    payload: dict,
+    idempotency_key: str | None,
+) -> dict:
+    """治理校验 + 原子预留单事务入口（供外部/测试调用，不新增 HTTP 写路由）。"""
+    if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+        raise DomainError(
+            "idempotency_key_required", "Idempotency-Key is required", 422
+        )
+    policy_context = {
+        "department_key": payload.get("department_key"),
+        "agent_roster_id": payload.get("agent_roster_id"),
+        "account_entry_id": payload.get("account_entry_id"),
+        "model_tier": payload.get("model_tier"),
+        "estimated_units": payload.get("estimated_units"),
+    }
+    known = (
+        "envelope_id",
+        "mandate_id",
+        "expected_mandate_version",
+        "agent_instance_id",
+        "session_id",
+        "executor_kind",
+        "bound_enforcement_mode",
+        "bound_tokens",
+    )
+    missing = [field for field in known if payload.get(field) in (None, "")]
+    if missing:
+        raise DomainError(
+            "validation_error",
+            f"missing required fields: {', '.join(missing)}",
+            422,
+        )
+    request = {
+        "envelope_id": payload["envelope_id"],
+        "mandate_id": payload["mandate_id"],
+        "expected_mandate_version": payload["expected_mandate_version"],
+        "agent_instance_id": payload["agent_instance_id"],
+        "session_id": payload["session_id"],
+        "executor_kind": payload["executor_kind"],
+        "bound_enforcement_mode": payload["bound_enforcement_mode"],
+        "bound_tokens": payload["bound_tokens"],
+        "slots": payload.get("slots", 1),
+        "calls": payload.get("calls", 1),
+        "bound_cost_micros": payload.get("bound_cost_micros", 0),
+        "lease_id": payload.get("lease_id"),
+        "attempt_id": payload.get("attempt_id"),
+        "idempotency_key": idempotency_key,
+    }
+    normalized_payload = {
+        key: value for key, value in payload.items() if key != "idempotency_key"
+    }
+    confirmed_project_id: str | None = None
+    try:
+        with service.database.session() as read_session:
+            task = read_session.get(Task, task_id)
+            if task is None:
+                raise DomainError("not_found", "task not found", 404)
+            _member_or_404(service, read_session, actor, task.project_id)
+            confirmed_project_id = task.project_id
+            _assert_budget_reserve_authorized(read_session, actor, task.project_id)
+        with service._immediate_write_session() as session:
+            task = session.get(Task, task_id)
+            if task is None:
+                raise DomainError("not_found", "task not found", 404)
+            _assert_budget_reserve_authorized(session, actor, task.project_id)
+            request_payload = {
+                "project_id": task.project_id,
+                "task_id": task_id,
+                "actor_id": actor.actor_id,
+                "payload": normalized_payload,
+            }
+
+            def action():
+                current = session.get(Task, task_id)
+                if current is None:
+                    raise DomainError("not_found", "task not found", 404)
+                return _reserve_budget_with_governance_in_tx(
+                    session,
+                    service,
+                    actor,
+                    current,
+                    request=request,
+                    policy_context=policy_context,
+                )
+
+            return service._idempotent(
+                session,
+                f"governance.budget.reserve:{task_id}:{actor.actor_id}",
+                idempotency_key,
+                request_payload,
+                action,
+            )
+    except DomainError as exc:
+        service._record_rejection(
+            actor,
+            "governance.budget.reserve",
+            "task",
+            task_id,
+            exc.code,
+            project_id=confirmed_project_id,
+        )
+        raise
+
+
+def _quota_usage_report_in_tx(
+    session, project_id: str, period: str, department_key: str | None = None
+) -> dict:
+    """聚合 ``quota_usage_ledger`` 与 ``budget_reservations``，未知量单独列账。"""
+    today = now()[:10]
+    if period == "daily":
+        period_key = today
+        ledger_period = QuotaUsageLedger.usage_date == period_key
+        reservation_period = (
+            func.substr(BudgetReservation.created_at, 1, 10) == period_key
+        )
+    else:
+        period_key = today[:7]
+        ledger_period = (
+            func.substr(QuotaUsageLedger.usage_date, 1, 7) == period_key
+        )
+        reservation_period = (
+            func.substr(BudgetReservation.created_at, 1, 7) == period_key
+        )
+    ledger_query = select(QuotaUsageLedger).where(
+        QuotaUsageLedger.project_id == project_id, ledger_period
+    )
+    if department_key is not None:
+        ledger_query = ledger_query.where(
+            QuotaUsageLedger.department_key == department_key
+        )
+    ledger_rows = session.execute(ledger_query).scalars().all()
+    reservations = session.execute(
+        select(BudgetReservation).where(
+            BudgetReservation.project_id == project_id, reservation_period
+        )
+    ).scalars().all()
+    totals = {
+        "reserved_calls": 0,
+        "reserved_tokens": 0,
+        "reserved_cost_micros": 0,
+        "actual_calls": 0,
+        "actual_tokens": 0,
+        "actual_cost_micros": 0,
+        "estimated_calls": 0,
+        "estimated_tokens": 0,
+        "estimated_cost_micros": 0,
+        "unknown_calls": 0,
+        "unknown_tokens": 0,
+        "unknown_cost_micros": 0,
+        "conservative_held_calls": 0,
+        "conservative_held_tokens": 0,
+        "conservative_held_cost_micros": 0,
+    }
+    unknown_reservation_count = 0
+    reconciled_released_count = 0
+    for row in reservations:
+        if row.status == "reserved":
+            totals["reserved_calls"] += row.reserved_calls
+            totals["reserved_tokens"] += row.reserved_tokens
+            totals["reserved_cost_micros"] += row.reserved_cost_micros
+        if row.status == "conservative_held":
+            if row.usage_kind == "estimated":
+                totals["estimated_calls"] += row.held_calls
+                totals["estimated_tokens"] += row.held_tokens
+                totals["estimated_cost_micros"] += row.held_cost_micros
+            elif row.usage_kind == "unknown":
+                unknown_reservation_count += 1
+                totals["unknown_calls"] += row.held_calls
+                totals["unknown_tokens"] += row.held_tokens
+                totals["unknown_cost_micros"] += row.held_cost_micros
+            totals["conservative_held_calls"] += row.held_calls
+            totals["conservative_held_tokens"] += row.held_tokens
+            totals["conservative_held_cost_micros"] += row.held_cost_micros
+        elif row.status in ("settled", "reconciled_settled") and row.usage_kind == "actual":
+            totals["actual_calls"] += row.actual_calls
+            totals["actual_tokens"] += row.actual_tokens
+            totals["actual_cost_micros"] += row.actual_cost_micros
+        elif row.status == "reconciled_released":
+            reconciled_released_count += 1
+    return {
+        "project_id": project_id,
+        "period": period,
+        "period_key": period_key,
+        "department_key": department_key,
+        "ledger": {
+            "units": sum(row.units for row in ledger_rows),
+            "entry_count": len(ledger_rows),
+        },
+        "reservations": {
+            **totals,
+            "reservation_count": len(reservations),
+            "unknown_reservation_count": unknown_reservation_count,
+            "reconciled_released_count": reconciled_released_count,
+        },
+        "generated_at": now(),
+    }
+
+
+def get_quota_usage_report(
+    service,
+    actor: ActorContext,
+    project_id: str,
+    *,
+    period: str,
+    department_key: str | None = None,
+) -> dict:
+    """只读额度报告：零审计、跨项目 404、WORKER ``restricted_test`` 404。"""
+    if period not in ("daily", "monthly"):
+        raise DomainError(
+            "quota_report_period_invalid",
+            "period must be daily or monthly",
+            422,
+        )
+    try:
+        QuotaReportQuery(period=period, department_key=department_key)
+    except ValidationError as exc:
+        raise DomainError(
+            "validation_error", "invalid quota report query", 422
+        ) from exc
+    with service.database.session() as session:
+        service._require(session, Project, project_id, "project")
+        _member_or_404(service, session, actor, project_id)
+        if _worker_restricted_in_tx(session, actor, project_id):
+            raise DomainError("not_found", "object not found", 404)
+        service._authorize(session, actor, "governance.quota.report", project_id)
+        return _quota_usage_report_in_tx(
+            session, project_id, period, department_key=department_key
+        )
+
+
+def list_account_governance(
+    service,
+    actor: ActorContext,
+    project_id: str,
+    *,
+    status: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict:
+    """只读账号治理视图：零审计、跨项目 404、WORKER ``restricted_test`` 404。"""
+    if status is not None and status not in (
+        "pending",
+        "approved",
+        "rejected",
+        "revoked",
+    ):
+        raise DomainError(
+            "validation_error",
+            "status must be one of pending/approved/rejected/revoked",
+            422,
+        )
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
+        raise DomainError(
+            "validation_error", "limit must be an integer between 1 and 100", 422
+        )
+    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+        raise DomainError(
+            "validation_error", "offset must be a non-negative integer", 422
+        )
+    with service.database.session() as session:
+        service._require(session, Project, project_id, "project")
+        _member_or_404(service, session, actor, project_id)
+        if _worker_restricted_in_tx(session, actor, project_id):
+            raise DomainError("not_found", "object not found", 404)
+        service._authorize(
+            session, actor, "account.pool.governance.read", project_id
+        )
+        query = select(AccountPoolEntry).where(
+            AccountPoolEntry.project_id == project_id
+        )
+        if status is not None:
+            query = query.where(AccountPoolEntry.status == status)
+        rows = session.execute(
+            query.order_by(
+                AccountPoolEntry.created_at.asc(), AccountPoolEntry.id.asc()
+            )
+            .offset(offset)
+            .limit(limit)
+        ).scalars().all()
+        return {
+            "items": [_account_view(row) for row in rows],
+            "limit": limit,
+            "offset": offset,
+        }

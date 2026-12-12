@@ -1969,6 +1969,33 @@ def list_quota_usage(
     )
 
 
+@router.get("/projects/{project_id}/governance/quota-report")
+def get_governance_quota_report(
+    project_id: str,
+    period: str = Query(...),
+    department_key: str | None = Query(default=None),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.get_quota_usage_report(
+        actor, project_id, period=period, department_key=department_key
+    )
+
+
+@router.get("/projects/{project_id}/governance/accounts")
+def list_governance_accounts(
+    project_id: str,
+    status: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_account_governance(
+        actor, project_id, status=status, limit=limit, offset=offset
+    )
+
+
 @router.post("/projects/{project_id}/knowledge/entries")
 def create_knowledge_entry(
     project_id: str,
