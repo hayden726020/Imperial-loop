@@ -207,15 +207,24 @@ def _check_env_level(level: str, target_env: str) -> None:
         )
 
 
-def _require_deployable(build: ReleaseBuild) -> None:
+def verify_release_signature(build: ReleaseBuild) -> None:
+    """§4.3.1：签名必须 `verified` 且未被撤销；未验证签名不得部署。"""
+    if build.signature_status == "revoked":
+        raise DomainError("release_build_revoked", "build signature is revoked", 409)
+    if build.signature_status != "verified":
+        raise DomainError("signature_not_verified", "signature is not verified", 409)
+
+
+def _require_deployable_in_tx(build: ReleaseBuild) -> None:
     if build.status == "revoked" or build.signature_status == "revoked":
         raise DomainError("release_build_revoked", "build is revoked", 409)
     if build.status != "verified":
-        raise DomainError(
-            "release_build_not_verified", "build is not verified", 409
-        )
-    if build.signature_status != "verified":
-        raise DomainError("signature_not_verified", "signature is not verified", 409)
+        raise DomainError("release_build_not_verified", "build is not verified", 409)
+    verify_release_signature(build)
+
+
+def _require_deployable(build: ReleaseBuild) -> None:
+    _require_deployable_in_tx(build)
 
 
 def _r3_approval(service, session, build: ReleaseBuild, target_env: str) -> ReleaseApproval:
@@ -242,6 +251,12 @@ def _r3_approval(service, session, build: ReleaseBuild, target_env: str) -> Rele
     if stale is not None:
         raise DomainError("r3_approval_stale", "R3 approval is stale", 409)
     raise DomainError("r3_approval_missing", "R3 approval is missing", 409)
+
+
+def _require_r3_approval_in_tx(
+    service, session, build: ReleaseBuild, target_env: str
+) -> ReleaseApproval:
+    return _r3_approval(service, session, build, target_env)
 
 
 def create_build(

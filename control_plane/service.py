@@ -287,6 +287,8 @@ ACTION_ROLES = {
     "bug.retest.create": {SUPREME, TESTER},
     "bug.close": {SUPREME, TESTER},
     "bug.reopen": {SUPREME, TESTER},
+    "bug.target.bind": {SUPREME, TESTER},
+    "bug.target.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "acceptance.layer.review": {SUPREME, TESTER},
     "merge.approval.m3": {SUPREME},
     "module.rule.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
@@ -10259,6 +10261,34 @@ class LedgerService:
 
         return bugs.reopen_case(
             self, actor, case_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def bind_bug_target_release(
+        self,
+        actor: ActorContext,
+        case_id: str,
+        *,
+        payload: dict,
+        idempotency_key: str | None,
+    ) -> dict:
+        from . import bugs
+
+        return bugs.bind_bug_target_release(
+            self, actor, case_id, payload=payload, idempotency_key=idempotency_key
+        )
+
+    def list_bug_target_releases(
+        self,
+        actor: ActorContext,
+        case_id: str,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> dict:
+        from . import bugs
+
+        return bugs.list_bug_target_releases(
+            self, actor, case_id, limit=limit, offset=offset
         )
 
     def create_release_build(

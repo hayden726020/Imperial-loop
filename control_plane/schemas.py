@@ -444,6 +444,19 @@ class BugRetestCreate(BaseModel):
     failure_reason: str = Field(default="", max_length=4000)
 
 
+class BugTargetReleaseCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1)
+    fix_task_id: str = Field(min_length=1)
+    delivery_id: str = Field(min_length=1)
+    version_tag: str = Field(min_length=1, max_length=200)
+    release_build_id: str | None = None
+    verified_head_sha: str = Field(
+        min_length=40, max_length=40, pattern=r"^[0-9a-f]{40}$"
+    )
+    target_env: str = Field(min_length=1, max_length=200)
+
+
 class BugCloseCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_version: int = Field(ge=1)

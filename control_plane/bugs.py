@@ -3,27 +3,35 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
+import sqlite3
 import unicodedata
 
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 
 from .models import (
     BugCase,
     BugCaseFixTask,
     BugReport,
     BugRetestRecord,
+    BugTargetRelease,
     ExecutionAttempt,
     ExecutionLease,
     GitDelivery,
+    IdempotencyKey,
     MergeRecord,
     Project,
     ProjectMembership,
+    ReleaseBuild,
     Task,
     TaskRevision,
     Worker,
 )
 from .service import (
+    ACTION_ROLES,
+    PROJECT_ROLE_CAP,
     SUPREME,
     ActorContext,
     DomainError,
@@ -31,10 +39,14 @@ from .service import (
     content_hash,
     new_id,
     now,
+    payload_hash,
 )
 
 _WS = re.compile(r"\s+")
 _TRIM = " \t\r\n.,;:!?\"'()[]{}<>"
+IDEMPOTENCY_UNIQUE = (
+    "UNIQUE constraint failed: idempotency_keys.scope, idempotency_keys.key"
+)
 
 
 class BugSelfViolation(Exception):
@@ -55,6 +67,80 @@ def _view_sha256(value: str, field: str) -> str:
             "validation_error", f"{field} must be 64 lowercase hex", 422
         )
     return value
+
+
+_TARGET_RELEASE_FIELDS = frozenset(
+    {
+        "expected_version",
+        "fix_task_id",
+        "delivery_id",
+        "version_tag",
+        "release_build_id",
+        "verified_head_sha",
+        "target_env",
+    }
+)
+
+
+def _normalize_target_release_payload(payload) -> dict:
+    """服务端规范化并校验绑定目标版本的请求载荷（在 ``_idempotent`` 之前）。
+
+    - 必须为 ``dict``，仅允许固定字段集合；客户端一旦传入服务端推导的
+      ``fix_round`` 或任何未知键，一律 ``validation_error``(422)；
+    - 逐字段做形式校验，避免脏值落入 SQLite CHECK 触发 500；
+    - 返回剔除未知键后的规范化副本，供幂等 ``request_payload`` 使用。
+    """
+    if not isinstance(payload, dict):
+        raise DomainError("validation_error", "payload must be an object", 422)
+    unknown = set(payload) - _TARGET_RELEASE_FIELDS
+    if unknown:
+        raise DomainError(
+            "validation_error",
+            f"unsupported payload field(s): {sorted(unknown)}",
+            422,
+        )
+    expected_version = payload.get("expected_version")
+    if (
+        isinstance(expected_version, bool)
+        or not isinstance(expected_version, int)
+        or expected_version < 1
+    ):
+        raise DomainError("validation_error", "expected_version is invalid", 422)
+    fix_task_id = payload.get("fix_task_id")
+    if not isinstance(fix_task_id, str) or not fix_task_id.strip():
+        raise DomainError("validation_error", "fix_task_id is invalid", 422)
+    delivery_id = payload.get("delivery_id")
+    if not isinstance(delivery_id, str) or not delivery_id.strip():
+        raise DomainError("validation_error", "delivery_id is invalid", 422)
+    version_tag = payload.get("version_tag")
+    if not isinstance(version_tag, str) or not 1 <= len(version_tag.strip()) <= 200:
+        raise DomainError("validation_error", "version_tag is invalid", 422)
+    target_env = payload.get("target_env")
+    if not isinstance(target_env, str) or not 1 <= len(target_env.strip()) <= 200:
+        raise DomainError("validation_error", "target_env is invalid", 422)
+    release_build_id = payload.get("release_build_id")
+    if release_build_id is not None and (
+        not isinstance(release_build_id, str) or not release_build_id.strip()
+    ):
+        raise DomainError("validation_error", "release_build_id is invalid", 422)
+    verified_head_sha = payload.get("verified_head_sha")
+    if not isinstance(verified_head_sha, str) or not re.fullmatch(
+        r"[0-9a-f]{40}", verified_head_sha
+    ):
+        raise DomainError(
+            "validation_error", "verified_head_sha must be 40 lowercase hex", 422
+        )
+    normalized = {
+        "expected_version": expected_version,
+        "fix_task_id": fix_task_id,
+        "delivery_id": delivery_id,
+        "version_tag": version_tag,
+        "target_env": target_env,
+        "verified_head_sha": verified_head_sha,
+    }
+    if release_build_id is not None:
+        normalized["release_build_id"] = release_build_id
+    return normalized
 
 
 def _normalize(value: str) -> str:
@@ -146,6 +232,70 @@ def _retest_view(row: BugRetestRecord) -> dict:
     }
 
 
+def _target_release_view(row: BugTargetRelease) -> dict:
+    return {
+        "id": row.id,
+        "project_id": row.project_id,
+        "bug_case_id": row.bug_case_id,
+        "fix_task_id": row.fix_task_id,
+        "fix_round": row.fix_round,
+        "delivery_id": row.delivery_id,
+        "release_build_id": row.release_build_id,
+        "version_tag": row.version_tag,
+        "verified_head_sha": row.verified_head_sha,
+        "target_env": row.target_env,
+        "bound_by": row.bound_by,
+        "bound_at": row.bound_at,
+    }
+
+
+def _target_release_for_case_in_tx(
+    session, case: BugCase, *, target_env: str | None = None
+) -> BugTargetRelease | None:
+    query = select(BugTargetRelease).where(
+        BugTargetRelease.bug_case_id == case.id,
+        BugTargetRelease.fix_round == case.fix_round,
+    )
+    if target_env is not None:
+        query = query.where(BugTargetRelease.target_env == target_env)
+    return session.execute(
+        query.order_by(
+            BugTargetRelease.bound_at.asc(), BugTargetRelease.id.asc()
+        ).limit(1)
+    ).scalar_one_or_none()
+
+
+def _recover_idempotency(
+    service,
+    actor: ActorContext,
+    project_id: str,
+    action: str,
+    scope: str,
+    key: str,
+    request_payload: dict,
+    exc: IntegrityError,
+) -> dict:
+    if (
+        not isinstance(exc.orig, sqlite3.IntegrityError)
+        or str(exc.orig) != IDEMPOTENCY_UNIQUE
+    ):
+        raise exc
+    with service.database.session() as session, session.begin():
+        _authorize_readonly(service, session, actor, action, project_id)
+        row = session.execute(
+            select(IdempotencyKey).where(
+                IdempotencyKey.scope == scope, IdempotencyKey.key == key
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            raise exc
+        if row.request_hash != payload_hash(request_payload):
+            raise DomainError(
+                "idempotency_conflict", "same key with a different payload", 409
+            )
+        return json.loads(row.response_json)
+
+
 def _member_or_404(service, session, actor: ActorContext, project_id: str) -> None:
     if actor.actor_type == SUPREME:
         return
@@ -157,6 +307,37 @@ def _member_or_404(service, session, actor: ActorContext, project_id: str) -> No
     ).scalar_one_or_none()
     if membership is None:
         raise DomainError("not_found", "object not found", 404)
+
+
+def _authorize_readonly(
+    service, session, actor: ActorContext, action: str, project_id: str | None
+) -> None:
+    """只读权限检查：绝不写 ``audit_events``，权限不足直接 403。
+
+    与 ``service._authorize`` 不同，本函数不调用 ``service._deny``（其会开启
+    第二连接写审计并可能撞 SQLite 写锁），用于只读查询以及写事务外的预检。
+    """
+    allowed = ACTION_ROLES.get(action)
+    if allowed is None or actor.actor_type not in allowed:
+        raise DomainError(
+            "forbidden", "actor is not permitted for this operation", 403
+        )
+    if project_id is not None and actor.actor_type != SUPREME:
+        membership = session.execute(
+            select(ProjectMembership).where(
+                ProjectMembership.project_id == project_id,
+                ProjectMembership.actor_id == actor.actor_id,
+            )
+        ).scalar_one_or_none()
+        if membership is None:
+            raise DomainError("not_found", "object not found", 404)
+        project_cap = PROJECT_ROLE_CAP.get(
+            membership.project_role, membership.project_role
+        )
+        if project_cap not in allowed:
+            raise DomainError(
+                "forbidden", "actor is not permitted for this operation", 403
+            )
 
 
 def _first_report(session, case_id: str) -> BugReport | None:
@@ -664,6 +845,212 @@ def list_fix_tasks(service, actor: ActorContext, case_id: str) -> dict:
         return {"items": [_link_view(row) for row in rows]}
 
 
+def bind_bug_target_release(
+    service, actor: ActorContext, case_id: str, *, payload: dict, idempotency_key: str | None
+) -> dict:
+    service._precheck_actor_type(actor, "bug.target.bind")
+    if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+        raise DomainError("idempotency_key_required", "Idempotency-Key is required", 422)
+    payload = _normalize_target_release_payload(payload)
+    verified_input = payload["verified_head_sha"]
+    with service.database.session() as session:
+        case = _require_case(service, session, actor, case_id)
+        project_id = case.project_id
+        _authorize_readonly(service, session, actor, "bug.target.bind", project_id)
+    request_payload = {
+        "case_id": case_id,
+        "actor_id": actor.actor_id,
+        "payload": payload,
+    }
+    try:
+        with service.database.session() as session, session.begin():
+            case = _require_case(service, session, actor, case_id)
+            scope = f"bug.target.bind:{case.project_id}:{actor.actor_id}:{case_id}"
+
+            def action():
+                if case.status not in ("fixing", "retesting"):
+                    raise DomainError(
+                        "bug_case_not_active",
+                        "bug case is not active for target release binding",
+                        409,
+                    )
+                if payload.get("expected_version") != case.version:
+                    raise DomainError(
+                        "stale_version", "bug case changed before this request", 409
+                    )
+                fix_task_id = payload.get("fix_task_id")
+                if fix_task_id != case.current_fix_task_id:
+                    raise DomainError(
+                        "target_release_mismatch",
+                        "fix_task_id is not the current fix task",
+                        409,
+                    )
+                fix_round = case.fix_round
+                if fix_round < 1:
+                    raise DomainError(
+                        "bug_case_not_active", "bug case has no active fix round", 409
+                    )
+                task = session.get(Task, fix_task_id)
+                if task is None or task.project_id != case.project_id:
+                    raise DomainError("not_found", "fix task not found", 404)
+                if task.lifecycle_status != "merged":
+                    raise DomainError(
+                        "fix_task_not_merged", "fix task is not merged", 409
+                    )
+                delivery_id = payload.get("delivery_id")
+                delivery = session.get(GitDelivery, delivery_id) if delivery_id else None
+                if (
+                    delivery is None
+                    or delivery.project_id != case.project_id
+                    or delivery.task_id != fix_task_id
+                ):
+                    raise DomainError(
+                        "target_release_mismatch",
+                        "delivery does not belong to this fix task",
+                        409,
+                    )
+                if delivery.head_sha != verified_input:
+                    raise DomainError(
+                        "head_sha_mismatch",
+                        "delivery head does not match verified_head_sha",
+                        409,
+                    )
+                version_tag = payload["version_tag"].strip()
+                target_env = payload["target_env"].strip()
+                release_build_id = payload.get("release_build_id")
+                if release_build_id is not None:
+                    build = session.get(ReleaseBuild, release_build_id)
+                    if build is None or build.project_id != case.project_id:
+                        raise DomainError("not_found", "release build not found", 404)
+                    if (
+                        build.git_commit_sha != verified_input
+                        or build.version_tag != version_tag
+                    ):
+                        raise DomainError(
+                            "target_release_mismatch",
+                            "release build does not match version_tag/verified_head_sha",
+                            409,
+                        )
+                existing = session.execute(
+                    select(BugTargetRelease.id).where(
+                        BugTargetRelease.project_id == case.project_id,
+                        BugTargetRelease.bug_case_id == case.id,
+                        BugTargetRelease.fix_round == fix_round,
+                        BugTargetRelease.target_env == target_env,
+                    )
+                ).scalars().first()
+                if existing is not None:
+                    raise DomainError(
+                        "target_release_conflict",
+                        "target release already bound for this round/env",
+                        409,
+                    )
+                row = BugTargetRelease(
+                    id=new_id("BUGTR"),
+                    project_id=case.project_id,
+                    bug_case_id=case.id,
+                    fix_task_id=fix_task_id,
+                    fix_round=fix_round,
+                    delivery_id=delivery_id,
+                    release_build_id=release_build_id,
+                    version_tag=version_tag,
+                    verified_head_sha=verified_input,
+                    target_env=target_env,
+                    bound_by=actor.actor_id,
+                    bound_at=now(),
+                )
+                session.add(row)
+                try:
+                    session.flush()
+                except IntegrityError as exc:
+                    if (
+                        isinstance(exc.orig, sqlite3.IntegrityError)
+                        and "bug_target_releases" in str(exc.orig)
+                    ):
+                        raise DomainError(
+                            "target_release_conflict",
+                            "target release already bound for this round/env",
+                            409,
+                        ) from exc
+                    raise
+                result = session.execute(
+                    update(BugCase)
+                    .where(BugCase.id == case.id, BugCase.version == case.version)
+                    .values(version=BugCase.version + 1, updated_at=now())
+                )
+                if result.rowcount != 1:
+                    raise DomainError(
+                        "stale_version", "bug case changed before this request", 409
+                    )
+                session.refresh(case)
+                service._audit(
+                    session,
+                    actor_type=actor.actor_type,
+                    actor_id=actor.actor_id,
+                    action="bug.case.target_release_bound",
+                    object_type="bug_case",
+                    object_id=case.id,
+                    project_id=case.project_id,
+                    payload={
+                        "fix_task_id": fix_task_id,
+                        "fix_round": fix_round,
+                        "delivery_id": delivery_id,
+                        "version_tag": version_tag,
+                        "target_env": target_env,
+                        "verified_head_sha": verified_input,
+                    },
+                )
+                return {
+                    "target_release": _target_release_view(row),
+                    "case": _case_view(case),
+                }
+
+            return service._idempotent(
+                session, scope, idempotency_key, request_payload, action
+            )
+    except IntegrityError as exc:
+        resolved = project_id or "unknown"
+        return _recover_idempotency(
+            service,
+            actor,
+            resolved,
+            "bug.target.bind",
+            f"bug.target.bind:{resolved}:{actor.actor_id}:{case_id}",
+            idempotency_key or "",
+            request_payload,
+            exc,
+        )
+
+
+def list_bug_target_releases(
+    service, actor: ActorContext, case_id: str, *, limit: int = 100, offset: int = 0
+) -> dict:
+    service._precheck_actor_type(actor, "bug.target.read")
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 200:
+        raise DomainError("validation_error", "limit is invalid", 422)
+    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+        raise DomainError("validation_error", "offset is invalid", 422)
+    with service.database.session() as session:
+        case = _require_case(service, session, actor, case_id)
+        _authorize_readonly(service, session, actor, "bug.target.read", case.project_id)
+        rows = session.execute(
+            select(BugTargetRelease)
+            .where(BugTargetRelease.bug_case_id == case.id)
+            .order_by(
+                BugTargetRelease.fix_round.asc(),
+                BugTargetRelease.bound_at.asc(),
+                BugTargetRelease.id.asc(),
+            )
+            .offset(offset)
+            .limit(limit)
+        ).scalars().all()
+        return {
+            "items": [_target_release_view(row) for row in rows],
+            "limit": limit,
+            "offset": offset,
+        }
+
+
 def submit_retest(
     service, actor: ActorContext, case_id: str, *, payload: dict, idempotency_key: str | None
 ) -> dict:
@@ -726,6 +1113,52 @@ def submit_retest(
                         "target_env does not match first report",
                         409,
                     )
+                binding_any = _target_release_for_case_in_tx(session, case)
+                if binding_any is not None or delivery_id is not None:
+                    if delivery_id is None:
+                        raise DomainError(
+                            "retest_delivery_required",
+                            "bound target release requires delivery_id",
+                            422,
+                        )
+                    bound_delivery = session.get(GitDelivery, delivery_id)
+                    if (
+                        bound_delivery is None
+                        or bound_delivery.head_sha != verified
+                    ):
+                        raise DomainError(
+                            "head_sha_mismatch",
+                            "delivery head does not match verified_head_sha",
+                            409,
+                        )
+                    if binding_any is not None:
+                        binding = _target_release_for_case_in_tx(
+                            session, case, target_env=target_env
+                        )
+                        if binding is None:
+                            raise DomainError(
+                                "target_env_mismatch",
+                                "target_env does not match bound target release",
+                                409,
+                            )
+                        if bound_delivery.id != binding.delivery_id:
+                            raise DomainError(
+                                "target_release_mismatch",
+                                "delivery does not match bound target release",
+                                409,
+                            )
+                        if target_env != binding.target_env:
+                            raise DomainError(
+                                "target_env_mismatch",
+                                "target_env does not match bound target release",
+                                409,
+                            )
+                        if binding.verified_head_sha != verified:
+                            raise DomainError(
+                                "head_sha_mismatch",
+                                "verified head does not match bound target release",
+                                409,
+                            )
                 verdict = payload["verdict"]
                 failure = payload.get("failure_reason", "")
                 evidence = _view_sha256(payload["evidence_sha256"], "evidence_sha256")
@@ -907,6 +1340,32 @@ def close_case(
                         "failed retest in the current round is unresolved",
                         409,
                     )
+                binding_any = _target_release_for_case_in_tx(session, case)
+                if binding_any is not None:
+                    binding = _target_release_for_case_in_tx(
+                        session, case, target_env=retest.target_env
+                    )
+                    if binding is None:
+                        raise DomainError(
+                            "target_env_mismatch",
+                            "target_env does not match any bound target release",
+                            409,
+                        )
+                    if (
+                        retest.delivery_id is None
+                        or retest.delivery_id != binding.delivery_id
+                    ):
+                        raise DomainError(
+                            "target_release_mismatch",
+                            "retest delivery does not match bound target release",
+                            409,
+                        )
+                    if retest.verified_head_sha != binding.verified_head_sha:
+                        raise DomainError(
+                            "head_sha_mismatch",
+                            "retest head does not match bound target release",
+                            409,
+                        )
                 _assert_retest_independent(service, session, actor, task)
                 result = session.execute(
                     update(BugCase)

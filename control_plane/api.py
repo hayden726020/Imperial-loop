@@ -26,6 +26,7 @@ from .schemas import (
     BugReopenCreate,
     BugReportCreate,
     BugRetestCreate,
+    BugTargetReleaseCreate,
     BuildRevokeCreate,
     BuildVerifyCreate,
     HeartbeatCreate,
@@ -1553,6 +1554,30 @@ def reopen_bug_case(
     return service.reopen_bug_case(
         actor, case_id, payload=body.model_dump(), idempotency_key=idempotency_key
     )
+
+
+@router.post("/bug-cases/{case_id}/target-release")
+def bind_bug_target_release(
+    case_id: str,
+    body: BugTargetReleaseCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.bind_bug_target_release(
+        actor, case_id, payload=body.model_dump(), idempotency_key=idempotency_key
+    )
+
+
+@router.get("/bug-cases/{case_id}/target-releases")
+def list_bug_target_releases(
+    case_id: str,
+    limit: int = Query(default=100, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return service.list_bug_target_releases(actor, case_id, limit=limit, offset=offset)
 
 
 @router.post("/projects/{project_id}/release-builds")
