@@ -311,3 +311,17 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .state-forbidden { color: var(--danger); }
 [aria-current="page"] { font-weight: 650; }
 @media (max-width: 900px) { .workbench-grid { grid-template-columns: 1fr; } }
+.team-grid { display: grid; grid-template-columns: 200px 1fr 240px; gap: 12px; align-items: start; }
+.team-channel-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-height: 40vh; overflow: auto; }
+.team-channel-item { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; font-size: 13px; }
+.team-channel-item:hover { border-color: var(--gold); }
+.team-thread-wrap { min-width: 0; display: grid; gap: 8px; }
+.team-message-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-height: 34vh; overflow: auto; }
+.team-message-item { border-left: 2px solid var(--gold); padding: 5px 10px; border-radius: 0 8px 8px 0; background: color-mix(in srgb, var(--porcelain) 55%, var(--white)); font-size: 12px; }
+.team-composer { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.team-composer input { flex: 1; min-width: 120px; }
+.team-notification-panel { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; max-height: 40vh; overflow: auto; }
+.team-notification-panel ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.team-notification-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.notification-badge { display: inline-flex; min-width: 18px; height: 18px; align-items: center; justify-content: center; padding: 0 5px; border-radius: 9px; background: var(--danger); color: var(--white); font-size: 11px; font-weight: 650; }
+@media (max-width: 900px) { .team-grid { grid-template-columns: 1fr; } }

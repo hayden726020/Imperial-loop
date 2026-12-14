@@ -117,7 +117,8 @@ const state = {
   workbenchFilter: "all",
   advancedLifecycle: "",
   search: "",
-  lastFocusBeforeInspector: null
+  lastFocusBeforeInspector: null,
+  teamNotifyAfterSeq: 0
 };
 
 const $ = (id) => document.getElementById(id);
@@ -215,6 +216,10 @@ function switchView(view) {
     renderWorkbench();
     loadAgentActivity().catch(showError);
     loadWorkbenchConversations().catch(showError);
+  }
+  if (view === "team") {
+    loadTeamChannels().catch(showError);
+    loadTeamNotifications().catch(showError);
   }
 }
 
@@ -1300,6 +1305,8 @@ function switchProject() {
   state.current = null;
   state.search = "";
   state.advancedLifecycle = "";
+  state.notifications = [];
+  state.teamNotifyAfterSeq = 0;
   $("task-search").value = "";
   $("lifecycle-filter").value = "";
   $("detail-root").classList.add("hidden");
@@ -1388,10 +1395,11 @@ function setWorkbenchState(name) {
     if (element) element.hidden = item !== name;
   });
   const blocked = name === "stale" || name === "forbidden";
-  ["workbench-send", "workbench-new-conversation"].forEach((id) => {
-    const element = $(id);
-    if (element) element.disabled = blocked;
-  });
+  ["workbench-send", "workbench-new-conversation", "team-send", "team-new-channel"]
+    .forEach((id) => {
+      const element = $(id);
+      if (element) element.disabled = blocked;
+    });
 }
 
 function workbenchErrorState(error) {
@@ -1602,6 +1610,8 @@ function bind() {
   });
   $("workbench-new-conversation").addEventListener("click", () => createWorkbenchConversation().catch(showError));
   $("workbench-composer").addEventListener("submit", (event) => sendWorkbenchMessage(event).catch(showError));
+  $("team-composer").addEventListener("submit", (event) => sendTeamMessage(event).catch(showError));
+  $("team-new-channel").addEventListener("click", () => createTeamChannel().catch(showError));
   document.addEventListener("keydown", handleShortcut);
 }
 
@@ -1663,3 +1673,217 @@ document.addEventListener("DOMContentLoaded", async () => {
   await refreshHealth();
   if (state.token) await login();
 });
+
+async function loadTeamChannels() {
+  if (!state.projectId) return;
+  try {
+    const data = await api(`/api/v1/projects/${state.projectId}/team-channels`);
+    state.channels = data.channels || [];
+    renderTeamChannels();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+function renderTeamChannels() {
+  const list = $("team-channel-list");
+  if (!list) return;
+  Array.from(list.querySelectorAll(".team-channel-item:not([hidden])"))
+    .forEach((item) => item.remove());
+  (state.channels || []).forEach((channel) => {
+    const item = node("li", "team-channel-item", channel.display_name);
+    item.dataset.testid = "team-channel-item";
+    item.dataset.channelId = channel.channel_id;
+    item.tabIndex = 0;
+    item.setAttribute("role", "button");
+    const open = () => openTeamChannel(channel).catch(showError);
+    item.addEventListener("click", open);
+    item.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        open();
+      }
+    });
+    list.appendChild(item);
+  });
+}
+
+async function openTeamChannel(channel) {
+  state.activeChannel = channel;
+  state.teamAfterSeq = 0;
+  await loadTeamMessages(0);
+}
+
+async function loadTeamMessages(after) {
+  if (!state.activeChannel) return;
+  const channelId = state.activeChannel.channel_id;
+  const data = await api(
+    `/api/v1/team-channels/${channelId}/messages?after_seq=${after}`);
+  const messages = data.messages || [];
+  const list = $("team-message-list");
+  if (!list) return;
+  if (after === 0) {
+    Array.from(list.querySelectorAll(".team-message-item:not([hidden])"))
+      .forEach((item) => item.remove());
+  }
+  messages.forEach((message) => {
+    const kind = message.speaker_kind === "cabinet" ? "[内阁]"
+      : message.speaker_kind === "human" ? "[成员]" : "";
+    const body = message.body || message.payload_ref || "";
+    const text = `${kind} #${message.seq_id} ${body}`.trim();
+    const item = node("li", "team-message-item", text);
+    item.dataset.testid = "team-message-item";
+    list.appendChild(item);
+  });
+  if (messages.length) {
+    state.teamAfterSeq = messages[messages.length - 1].seq_id;
+  }
+}
+
+async function sendTeamMessage(event) {
+  event.preventDefault();
+  if (!state.activeChannel || !state.projectId) return;
+  const input = $("team-input");
+  const text = input.value;
+  if (!text) return;
+  const channel = state.activeChannel;
+  const slot = workbenchRequestId("pending-team-" + channel.channel_id);
+  const mentionSelect = $("team-mention-picker");
+  const mentions = Array.from(mentionSelect.selectedOptions || [])
+    .map((option) => option.value);
+  const attachmentSelect = $("team-attachment-picker");
+  const attachments = Array.from(attachmentSelect.selectedOptions || [])
+    .map((option) => option.value);
+  try {
+    await api(`/api/v1/team-channels/${channel.channel_id}/messages`, {
+      method: "POST",
+      headers: { "Idempotency-Key": slot.requestId },
+      body: JSON.stringify({
+        body: text,
+        mention_actor_ids: mentions,
+        attachment_artifact_ids: attachments,
+      }),
+    });
+    sessionStorage.removeItem(slot.cacheKey);
+  } catch (error) {
+    showError(error);
+    return;
+  }
+  input.value = "";
+  await loadTeamMessages(state.teamAfterSeq || 0);
+}
+
+async function createTeamChannel() {
+  if (!state.projectId) return;
+  const name = (window.prompt("频道名称") || "").trim();
+  if (!name) return;
+  const key = "team-" + Date.now().toString(36);
+  const slot = workbenchRequestId("pending-team-create-" + state.projectId);
+  try {
+    await api(`/api/v1/projects/${state.projectId}/team-channels`, {
+      method: "POST",
+      headers: { "Idempotency-Key": slot.requestId },
+      body: JSON.stringify({ channel_key: key, display_name: name }),
+    });
+    sessionStorage.removeItem(slot.cacheKey);
+  } catch (error) {
+    showError(error);
+    return;
+  }
+  await loadTeamChannels();
+}
+
+async function loadTeamNotifications() {
+  if (!state.projectId) return;
+  const after = state.teamNotifyAfterSeq || 0;
+  const data = await api(
+    `/api/v1/projects/${state.projectId}/notifications?after_seq=${after}`);
+  const incoming = data.notifications || [];
+  const merged = new Map(
+    (state.notifications || []).map((note) => [note.notification_id, note]));
+  incoming.forEach((note) => merged.set(note.notification_id, note));
+  state.notifications = Array.from(merged.values())
+    .sort((left, right) => left.seq_id - right.seq_id);
+  if (incoming.length) {
+    state.teamNotifyAfterSeq = incoming[incoming.length - 1].seq_id;
+  }
+  renderTeamNotifications();
+}
+
+function renderTeamNotifications() {
+  const rows = state.notifications || [];
+  const unread = rows.filter((note) => note.is_unread).length;
+  const badge = $("team-notification-badge");
+  if (badge) {
+    badge.textContent = String(unread);
+    badge.hidden = unread === 0;
+  }
+  const list = $("team-notification-list");
+  if (!list) return;
+  clear(list);
+  rows.forEach((note) => {
+    const item = node("li", "team-notification-item", `${note.notification_kind} · ${note.status}`);
+    item.dataset.notificationId = note.notification_id;
+    if (note.is_unread) {
+      const mark = node("button", "ghost compact", "已读");
+      mark.addEventListener("click", () => markTeamNotification(note).catch(showError));
+      item.appendChild(mark);
+    }
+    if (note.status !== "dismissed") {
+      const dismiss = node("button", "ghost compact", "忽略");
+      dismiss.addEventListener("click", () => dismissTeamNotification(note).catch(showError));
+      item.appendChild(dismiss);
+    }
+    list.appendChild(item);
+  });
+}
+
+async function markTeamNotification(note) {
+  const slot = workbenchRequestId("pending-notify-read-" + note.notification_id);
+  try {
+    await api(`/api/v1/notifications/${note.notification_id}/read`, {
+      method: "POST",
+      headers: { "Idempotency-Key": slot.requestId },
+      body: JSON.stringify({ expected_version: note.version }),
+    });
+    sessionStorage.removeItem(slot.cacheKey);
+  } catch (error) {
+    showError(error);
+    return;
+  }
+  await advanceTeamReadCursor(note.channel_id, note.seq_id);
+  await loadTeamNotifications();
+}
+
+async function dismissTeamNotification(note) {
+  const slot = workbenchRequestId("pending-notify-dismiss-" + note.notification_id);
+  try {
+    await api(`/api/v1/notifications/${note.notification_id}/dismiss`, {
+      method: "POST",
+      headers: { "Idempotency-Key": slot.requestId },
+      body: JSON.stringify({ expected_version: note.version }),
+    });
+    sessionStorage.removeItem(slot.cacheKey);
+  } catch (error) {
+    showError(error);
+    return;
+  }
+  await loadTeamNotifications();
+}
+
+async function advanceTeamReadCursor(channelId, lastReadSeq) {
+  if (!state.projectId || !channelId) return;
+  const slot = workbenchRequestId("pending-read-cursor-" + channelId);
+  try {
+    await api(
+      `/api/v1/projects/${state.projectId}/team-channels/${channelId}/read-cursor`,
+      {
+        method: "POST",
+        headers: { "Idempotency-Key": slot.requestId },
+        body: JSON.stringify({ last_read_seq: lastReadSeq }),
+      });
+    sessionStorage.removeItem(slot.cacheKey);
+  } catch (error) {
+    showError(error);
+  }
+}

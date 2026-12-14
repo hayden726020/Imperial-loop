@@ -140,6 +140,14 @@ from .schemas import (
     ToolRegistryCreate,
     ToolStatusUpdate,
 )
+from .schemas import (
+    CabinetMessageCreate,
+    ChannelMessageCreate,
+    NotificationActionRequest,
+    ReadCursorAdvanceRequest,
+    TeamChannelCreate,
+    TeamChannelUpdate,
+)
 from . import autonomy
 from . import watchdog
 from .events import EventRuntimeService
@@ -2550,6 +2558,147 @@ def workbench_dashboard_route(
     service: LedgerService = Depends(get_service),
 ):
     return gui_views.get_workbench_dashboard(service, actor, project_id)
+
+
+@router.post("/projects/{project_id}/team-channels")
+def create_team_channel_route(
+    project_id: str,
+    body: TeamChannelCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    key = idempotency_key or body.idempotency_key
+    return team_chat.create_team_channel(
+        service, actor, project_id, payload=body.model_dump(), idempotency_key=key)
+
+
+@router.get("/projects/{project_id}/team-channels")
+def list_team_channels_route(
+    project_id: str,
+    status: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return team_chat.list_team_channels(
+        service, actor, project_id, status=status, limit=limit, offset=offset)
+
+
+@router.get("/team-channels/{channel_id}")
+def get_team_channel_route(
+    channel_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return team_chat.get_team_channel(service, actor, channel_id)
+
+
+@router.patch("/team-channels/{channel_id}")
+def update_team_channel_route(
+    channel_id: str,
+    body: TeamChannelUpdate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    key = idempotency_key or body.idempotency_key
+    return team_chat.update_team_channel(
+        service, actor, channel_id, payload=body.model_dump(), idempotency_key=key)
+
+
+@router.post("/team-channels/{channel_id}/messages")
+def post_channel_message_route(
+    channel_id: str,
+    body: ChannelMessageCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    key = idempotency_key or body.idempotency_key
+    return team_chat.post_channel_message_human(
+        service, actor, channel_id, payload=body.model_dump(), idempotency_key=key)
+
+
+@router.post("/team-channels/{channel_id}/cabinet-messages")
+def post_cabinet_message_route(
+    channel_id: str,
+    body: CabinetMessageCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    key = idempotency_key or body.idempotency_key
+    return team_chat.post_cabinet_message(
+        service, actor, channel_id, payload=body.model_dump(), idempotency_key=key)
+
+
+@router.get("/team-channels/{channel_id}/messages")
+def list_channel_messages_route(
+    channel_id: str,
+    after_seq: int = Query(default=0, ge=0),
+    limit: int = Query(default=200, ge=1, le=500),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return team_chat.list_channel_messages(
+        service, actor, channel_id, after_seq=after_seq, limit=limit)
+
+
+@router.get("/projects/{project_id}/notifications")
+def list_notifications_route(
+    project_id: str,
+    status: str | None = Query(default=None),
+    after_seq: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return team_chat.list_notifications(
+        service, actor, project_id, status=status, after_seq=after_seq,
+        limit=limit, offset=offset)
+
+
+@router.post("/notifications/{notification_id}/read")
+def mark_notification_read_route(
+    notification_id: str,
+    body: NotificationActionRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    key = idempotency_key or body.idempotency_key
+    return team_chat.mark_notification_read(
+        service, actor, notification_id, payload=body.model_dump(), idempotency_key=key)
+
+
+@router.post("/notifications/{notification_id}/dismiss")
+def dismiss_notification_route(
+    notification_id: str,
+    body: NotificationActionRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    key = idempotency_key or body.idempotency_key
+    return team_chat.dismiss_notification(
+        service, actor, notification_id, payload=body.model_dump(), idempotency_key=key)
+
+
+@router.post("/projects/{project_id}/team-channels/{channel_id}/read-cursor")
+def advance_read_cursor_route(
+    project_id: str,
+    channel_id: str,
+    body: ReadCursorAdvanceRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return team_chat.advance_read_cursor(
+        service, actor, project_id, channel_id,
+        payload=body.model_dump(), idempotency_key=idempotency_key)
 
 
 @router.get("/router/inbox/{event_id}")

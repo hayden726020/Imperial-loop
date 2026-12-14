@@ -1,6 +1,10 @@
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+EventIdRef = Annotated[str, Field(min_length=5, max_length=200, pattern=r"^EVT-")]
+ActorIdRef = Annotated[str, Field(min_length=1, max_length=200)]
+ArtifactIdRef = Annotated[str, Field(min_length=1, max_length=200)]
 
 
 class BootstrapRequest(BaseModel):
@@ -818,6 +822,56 @@ class WorkbenchConversationUpdate(BaseModel):
     archived: bool | None = Field(default=None, strict=True)
     expected_version: int = Field(ge=1, strict=True)
     idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class TeamChannelCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    channel_key: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{1,63}$")
+    display_name: str = Field(min_length=1, max_length=100)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class TeamChannelUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    display_name: str | None = Field(default=None, min_length=1, max_length=100)
+    status: str | None = Field(default=None, pattern="^(active|archived)$")
+    expected_version: int = Field(ge=1, strict=True)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class ChannelMessageCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    body: str = Field(min_length=1, max_length=20000)
+    reference_event_ids: list[EventIdRef] = Field(default_factory=list, max_length=20)
+    mention_actor_ids: list[ActorIdRef] = Field(default_factory=list, max_length=20)
+    attachment_artifact_ids: list[ArtifactIdRef] = Field(
+        default_factory=list, max_length=10)
+    task_id: str | None = Field(default=None, max_length=200)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class CabinetMessageCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    body: str = Field(min_length=1, max_length=20000)
+    reference_event_ids: list[EventIdRef] = Field(default_factory=list, max_length=20)
+    mention_actor_ids: list[ActorIdRef] = Field(default_factory=list, max_length=20)
+    attachment_artifact_ids: list[ArtifactIdRef] = Field(
+        default_factory=list, max_length=10)
+    task_id: str | None = Field(default=None, max_length=200)
+    cabinet_report_ref: str | None = Field(default=None, min_length=1, max_length=200)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class NotificationActionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1, strict=True)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class ReadCursorAdvanceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    last_read_seq: int = Field(ge=0, strict=True)
+    expected_version: int | None = Field(default=None, ge=1, strict=True)
 
 
 class RouterMessageCreate(BaseModel):

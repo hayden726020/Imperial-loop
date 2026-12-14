@@ -345,7 +345,34 @@
       </div>
 
       <div id="view-team" class="view hidden">
-        <section class="panel"><div class="section-heading"><h2>团队协作</h2></div><p class="hint">团队频道将于后续切片提供（P7-S3）。</p></section>
+        <section class="panel team-panel">
+          <div class="section-heading">
+            <h2>团队频道</h2>
+            <button type="button" id="team-new-channel" class="secondary compact">新建频道</button>
+            <span id="team-notification-badge" data-testid="team-notification-badge" class="notification-badge" hidden>0</span>
+          </div>
+          <p id="team-result-summary" class="result-summary" role="status" aria-live="polite">团队频道就绪。</p>
+          <div class="team-grid">
+            <ul id="team-channel-list" class="team-channel-list" data-testid="team-channel-list" aria-label="频道列表">
+              <li class="team-channel-item" data-testid="team-channel-item" hidden></li>
+            </ul>
+            <div class="team-thread-wrap">
+              <ol id="team-message-list" class="team-message-list" data-testid="team-message-list" aria-label="频道消息">
+                <li class="team-message-item" data-testid="team-message-item" hidden></li>
+              </ol>
+              <form id="team-composer" class="team-composer" data-testid="team-composer">
+                <select id="team-mention-picker" data-testid="team-mention-picker" aria-label="提及成员" multiple></select>
+                <select id="team-attachment-picker" data-testid="team-attachment-picker" aria-label="附件" multiple></select>
+                <input id="team-input" type="text" placeholder="发送频道消息，@ 提及成员" aria-label="频道消息输入" autocomplete="off">
+                <button type="submit" id="team-send" data-testid="team-send" class="primary">发送</button>
+              </form>
+            </div>
+            <aside id="team-notification-panel" class="team-notification-panel" data-testid="team-notification-panel" aria-label="通知面板">
+              <div class="section-heading"><h3>通知</h3></div>
+              <ul id="team-notification-list" role="list"></ul>
+            </aside>
+          </div>
+        </section>
       </div>
       <div id="view-bugs" class="view hidden">
         <section class="panel"><div class="section-heading"><h2>问题反馈</h2></div><p class="hint">Bug 中心将于后续切片提供（P7-S5）。</p></section>
