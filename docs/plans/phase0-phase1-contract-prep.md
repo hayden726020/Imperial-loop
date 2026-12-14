@@ -271,3 +271,46 @@
 - **禁止改动**：白名单文件中的全部旧业务断言；历史 `migrations/001`–`021` 的原字节及 `db.py` checksum 校验值；旧 ID、外键与既有触发器；七份冻结契约原字节（SHA-256 已登记 [BASELINE_MANIFEST](../governance/BASELINE_MANIFEST.json) `frozen_phase_contracts`）；不得援引本修订批量修改白名单之外的任何文件。
 - **验证方式**：同树实际执行 `python -B scripts/stage1_checks.py`、`python -B scripts/verify_stage0.py`、`python -B scripts/verify_baseline_manifest.py`、`python -B -m unittest discover -s tests -v`、CI 完整 Ruff 与 `git diff --check`；临时隔离库核对迁移版本集合、SHA-256、`PRAGMA foreign_keys=1`、`journal_mode=wal`、`integrity_check` 与 `foreign_key_check`；除 `P6-S1` 自身新增/改动文件与 7 份 Phase 1/2/3/4/5 迁移字面量同步外，白名单外旧 Stage 测试 `git diff` 必须为空。
 - **回滚边界**：本修订仅对 `022_phase6_governance_delivery.sql` 单一切片有效，P6-S1 验收通过后自动失效，不得用于任何其他迁移；验收发现白名单外漂移时整笔回滚测试改动，不提供追溯豁免。
+
+## 正式技术任务修订 TR-P7-MIGRATION-ASSERTIONS-001（待 Grok 核证后生效）
+
+2026-12-13 由总管依 [V3.1](../governance/V3.1_AUTONOMY_MANDATE.md) §1.2（内部技术决策权）与已冻结 [Phase 7 最小契约](../contracts/phase7-gui-system-acceptance-contracts.md) §0.3/§2.1–§2.6/§5.1/§5.2 签发，纯追加登记于本既有准备计划（不改原第 1–273 行、不新增治理文件）；本修订在 Grok 核证通过前不生效，不得据此修改任何测试文件或落盘 `023`。前任 `TR-P1-MIGRATION-ASSERTIONS-001`（`016`）、`TR-P1-MIGRATION-ASSERTIONS-002`（`017`）、`TR-P2-MIGRATION-ASSERTIONS-001`（`018`）、`TR-P3-MIGRATION-ASSERTIONS-001`（`019`）、`TR-P4-MIGRATION-ASSERTIONS-001`（`020`）、`TR-P5-MIGRATION-ASSERTIONS-001`（`021`）与 `TR-P6-MIGRATION-ASSERTIONS-001`（`022`）均已随对应切片验收自动失效，本修订为 Phase 7 单份纯追加迁移 `023` 的唯一有效授权。
+
+- **目标**：对 [phase1-core-d3d4-contracts](../contracts/phase1-core-d3d4-contracts.md) §5.1(5)（"旧回归零修改"）给予唯一有界例外——为 Phase 7 单份纯追加迁移 `migrations/023_phase7_gui_observability.sql`（承载 `workbench_conversations`、`team_channels`、`team_notifications`、`notification_read_cursors`、`task_links` 5 张纯追加旁表、7 个具名索引与 22 个完整性/单调性/不可变/禁删触发器，复用 `001`–`022` 既有主表与主键且零 `ALTER`/`DROP` 既有对象，一次性满足 Phase 7 全部 schema 增量，此后 `P7-S2..S8` 不再新增 `.sql` 迁移）同步更新精确白名单 11 份 Stage 2–7 测试文件（及 8 份既有 Phase 1–6 自身迁移与预算测试，合计精确 19 份）的迁移计数与最新版本字面量：`22` → `23`、`"022_phase6_governance_delivery"` → `"023_phase7_gui_observability"`。
+- **迁移断言规格（`023` 必测验收）**：
+  1. 迁移文件总数 `22` → `23`，`migrations/001`–`022` 原始字节 SHA-256 零变化，`db.py` 已登记校验和验证通过；`023` 为纯追加且零 `ALTER`/`DROP` 既有表、列、索引或触发器；三套表计数口径精确吻合（纯业务表 `89→94`、纯 SQL `sqlite_master` 含 `sqlite_sequence` 不含 `schema_migrations` `90→95`、正式迁移器 `db.py` 全量未过滤 `91→96`）；全库触发器 `96→118`（+22）、具名索引 `151→158`（+7）；
+  2. 5 张纯追加新表全部列、外键（全部 `ON DELETE RESTRICT`，含 `team_notifications` 与 `notification_read_cursors` 对 `team_channels(project_id, channel_id)` 的复合外键）与 CHECK 约束存在且闭合：
+     - `workbench_conversations`（`visibility_scope IN ('project_internal','personal_private')`、`pinned`/`archived` 0/1、`last_message_seq >= 0`、`version >= 1`、`length(trim(title)) BETWEEN 1 AND 200`、`(last_message_seq = 0 AND last_message_at IS NULL) OR (last_message_seq > 0 AND last_message_at IS NOT NULL)`、`thread_id UNIQUE`）；
+     - `team_channels`（`visibility_scope = 'channel_public'`、`status IN ('active','archived')`、`version >= 1`、`length(channel_key) BETWEEN 2 AND 64`、`channel_key = lower(channel_key)`、`channel_key GLOB '[a-z0-9]*'`、`channel_key NOT GLOB '*[^a-z0-9._-]*'`、`length(trim(display_name)) BETWEEN 1 AND 100`、`UNIQUE (project_id, channel_key)`、`UNIQUE (project_id, channel_id)`、`thread_id UNIQUE`）；
+     - `team_notifications`（`notification_kind` 10 枚举、`seq_id >= 1`、`status IN ('pending','delivered','read','dismissed')`、`version >= 1`、`length(trim(dedupe_key)) BETWEEN 8 AND 200`、状态与 `delivered_at`/`read_at` 四态闭合 CHECK、`UNIQUE (project_id, recipient_actor_id, dedupe_key)`、`UNIQUE (project_id, recipient_actor_id, seq_id)`、`FOREIGN KEY (project_id, channel_id) REFERENCES team_channels(project_id, channel_id) ON DELETE RESTRICT`）；
+     - `notification_read_cursors`（`last_read_seq >= 0`、`version >= 1`、`PRIMARY KEY (project_id, recipient_actor_id, channel_id)`、`FOREIGN KEY (project_id, channel_id) REFERENCES team_channels(project_id, channel_id) ON DELETE RESTRICT`）；
+     - `task_links`（`link_kind IN ('subtask','dependency','follow_up','rework')`、`parent_task_id != child_task_id`、`UNIQUE (project_id, parent_task_id, child_task_id, link_kind)`）；
+  3. 全部 7 个具名索引均存在：`idx_workbench_conversations_sidebar`、`idx_team_channels_project`、`idx_team_notifications_inbox`、`idx_team_notifications_event`、`idx_notification_read_cursors_channel`、`idx_task_links_parent`、`idx_task_links_child`；
+  4. 全部 22 个触发器生效：`workbench_conversations` 5 个（`immutable`、`version_monotonic`、`last_msg_monotonic`、`no_delete`、`thread_integrity`）、`team_channels` 4 个（`immutable`、`version_monotonic`、`thread_integrity`、`no_delete`）、`team_notifications` 6 个（`immutable`、`insert_guard`、`status_forward`、`version_monotonic`、`no_delete`、`timestamps_immutable`）、`notification_read_cursors` 4 个（`immutable`、`monotonic`、`version_monotonic`、`no_delete`）、`task_links` 3 个（`no_update`、`no_delete`、`project_integrity`）；
+  5. 临时隔离库升级（全量全新迁移及从 `022` 既有数据升级至 `023`）及幂等重跑后，`PRAGMA foreign_keys = 1`、`PRAGMA journal_mode` 为 `wal`、`PRAGMA integrity_check` 返回 `ok`、`PRAGMA foreign_key_check` 为空。
+- **精确白名单（11 份 Stage 2–7 路径 + 8 份 Phase 1–6 自身迁移测试 = 精确 19 路径，相对仓库根）**：2026-12-13 只读扫描并经 `grok` 独立复审实测，全库硬编码 `022_phase6_governance_delivery` 或迁移计数 `== 22` 的测试文件精确命中以下 19 份（无第 20 份漏网）：
+  - 11 份旧 Stage 2–7 例外白名单：
+    1. `tests/stage2_cabinet/test_git_merge_cabinet.py`
+    2. `tests/stage2_mvp_e2e/test_stage2_mvp_abc.py`
+    3. `tests/stage2_xingbu/test_xingbu_acceptance.py`
+    4. `tests/stage3_worker_daemon/test_daemon_fencing.py`
+    5. `tests/stage3_worker_fencing/test_fencing_concurrency.py`
+    6. `tests/stage3_worker_pool_queue/test_worker_pool_queue.py`
+    7. `tests/stage4_multimodule_ci/test_multimodule_ci.py`
+    8. `tests/stage5_bug_lifecycle/test_bug_migrations.py`
+    9. `tests/stage5_release_rollback/test_migrations.py`
+    10. `tests/stage6_org_governance/test_migrations.py`
+    11. `tests/stage7_knowledge_skill/test_migrations.py`
+  - 8 份既有 Phase 1–6 自身迁移与预算测试（随切片按既有形态同步，合计精确 19 份）：
+    12. `tests/test_phase1_budget.py`
+    13. `tests/test_phase1_migration_017.py`
+    14. `tests/test_phase1_migration_recovery.py`
+    15. `tests/test_phase2_migration_018.py`
+    16. `tests/test_phase3_migration_019.py`
+    17. `tests/test_phase4_migration_020.py`
+    18. `tests/test_phase5_migration_021.py`
+    19. `tests/test_phase6_migration_022.py`
+- **允许的改动形态（仅限下列三种字面量推进）**：`health["migrations"] == 22` 类计数断言推进到 `23`；`schema_version == "022_phase6_governance_delivery"` 类最新版本断言替换为 `"023_phase7_gui_observability"`；迁移清单枚举与反向源码扫描断言在保留 `"022_phase6_governance_delivery"` 行基础上追加 `"023_phase7_gui_observability"` 行（含 `stems[-1]` 最新文件期望更新）。禁止任何超出此形态的 diff。
+- **禁止改动**：白名单文件中的全部旧业务断言；历史 `migrations/001`–`022` 的原字节及 `db.py` checksum 校验值；旧 ID、外键与既有触发器；全部 8 份冻结契约原字节（SHA-256 已登记 [BASELINE_MANIFEST](../governance/BASELINE_MANIFEST.json) `frozen_phase_contracts`）；不得援引本修订批量修改白名单之外的任何文件。
+- **验证方式**：同树实际执行 `python -B scripts/stage1_checks.py`、`python -B scripts/verify_stage0.py`、`python -B scripts/verify_baseline_manifest.py`、`python -B -m unittest discover -s tests -v`、CI 完整 Ruff 与 `git diff --check`；临时隔离库核对迁移版本集合、SHA-256、`PRAGMA foreign_keys=1`、`journal_mode=wal`、`integrity_check` 与 `foreign_key_check`；除 `P7-S1` 自身新增/改动文件与上述精确 19 份白名单文件的字面量推进外，其余既有测试 `git diff` 必须为空。
+- **回滚边界**：本修订仅对 `023_phase7_gui_observability.sql` 单一切片有效，P7-S1 验收通过后自动失效，不得用于任何其他迁移；验收发现白名单外漂移时整笔回滚测试改动，不提供追溯豁免。

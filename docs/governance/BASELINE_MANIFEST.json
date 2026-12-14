@@ -133,6 +133,10 @@
                                {
                                    "path":  "docs/contracts/phase6-governance-delivery-contracts.md",
                                    "sha256":  "b56e62d7a6f80c52d63320a55ffff7f69aaf910fc46ba81e7ca2db7b0289c126"
+                               },
+                               {
+                                   "path":  "docs/contracts/phase7-gui-system-acceptance-contracts.md",
+                                   "sha256":  "c1c44427822227f6886ac1749216d114f77f7bc1bef583c920930e276e71ee41"
                                }
                                ]
 }
