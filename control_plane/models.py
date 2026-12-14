@@ -1,4 +1,13 @@
-from sqlalchemy import JSON, ForeignKey, Index, Integer, String, UniqueConstraint, text
+from sqlalchemy import (
+    JSON,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -2235,3 +2244,118 @@ class BugTargetRelease(Base):
     bound_by: Mapped[str] = mapped_column(
         ForeignKey("agent_identities.id"), nullable=False)
     bound_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class WorkbenchConversation(Base):
+    __tablename__ = "workbench_conversations"
+
+    conversation_id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id"), nullable=False)
+    thread_id: Mapped[str] = mapped_column(
+        ForeignKey("event_threads.thread_id"), unique=True, nullable=False)
+    owner_actor_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False)
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    visibility_scope: Mapped[str] = mapped_column(String, nullable=False)
+    pinned: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    archived: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_message_seq: Mapped[int] = mapped_column(
+        Integer, default=0, nullable=False)
+    last_message_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class TeamChannel(Base):
+    __tablename__ = "team_channels"
+
+    channel_id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id"), nullable=False)
+    thread_id: Mapped[str] = mapped_column(
+        ForeignKey("event_threads.thread_id"), unique=True, nullable=False)
+    channel_key: Mapped[str] = mapped_column(String, nullable=False)
+    display_name: Mapped[str] = mapped_column(String, nullable=False)
+    visibility_scope: Mapped[str] = mapped_column(
+        String, default="channel_public", nullable=False)
+    status: Mapped[str] = mapped_column(String, default="active", nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("project_id", "channel_key"),
+        UniqueConstraint("project_id", "channel_id"),
+    )
+
+
+class TeamNotification(Base):
+    __tablename__ = "team_notifications"
+
+    notification_id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id"), nullable=False)
+    channel_id: Mapped[str] = mapped_column(String, nullable=False)
+    recipient_actor_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False)
+    event_id: Mapped[str] = mapped_column(
+        ForeignKey("router_inbox.event_id"), nullable=False)
+    notification_kind: Mapped[str] = mapped_column(String, nullable=False)
+    dedupe_key: Mapped[str] = mapped_column(String, nullable=False)
+    seq_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String, default="pending", nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    delivered_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    read_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("project_id", "recipient_actor_id", "dedupe_key"),
+        UniqueConstraint("project_id", "recipient_actor_id", "seq_id"),
+        ForeignKeyConstraint(
+            ["project_id", "channel_id"],
+            ["team_channels.project_id", "team_channels.channel_id"],
+        ),
+    )
+
+
+class NotificationReadCursor(Base):
+    __tablename__ = "notification_read_cursors"
+
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id"), primary_key=True)
+    recipient_actor_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), primary_key=True)
+    channel_id: Mapped[str] = mapped_column(String, primary_key=True)
+    last_read_seq: Mapped[int] = mapped_column(
+        Integer, default=0, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "channel_id"],
+            ["team_channels.project_id", "team_channels.channel_id"],
+        ),
+    )
+
+
+class TaskLink(Base):
+    __tablename__ = "task_links"
+
+    link_id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id"), nullable=False)
+    parent_task_id: Mapped[str] = mapped_column(
+        ForeignKey("tasks.id"), nullable=False)
+    child_task_id: Mapped[str] = mapped_column(
+        ForeignKey("tasks.id"), nullable=False)
+    link_kind: Mapped[str] = mapped_column(String, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("agent_identities.id"), nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id", "parent_task_id", "child_task_id", "link_kind"),
+    )

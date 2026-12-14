@@ -128,7 +128,7 @@ def test_a06_pass_list_detail_gate_and_immutable_trigger(client, db_url):
     assert replay.status_code == 200
     assert replay.json()["review"]["review_id"] == review["review_id"]
 
-    assert client.get("/health").json()["migrations"] == 22
+    assert client.get("/health").json()["migrations"] == 23
     migration_files = sorted((Path(__file__).resolve().parents[2] / "migrations").glob("*.sql"))
     assert [path.stem for path in migration_files] == [
         "001_initial",
@@ -153,8 +153,9 @@ def test_a06_pass_list_detail_gate_and_immutable_trigger(client, db_url):
         "020_phase4_memory_context",
         "021_phase5_autonomy_selfhealing",
         "022_phase6_governance_delivery",
+        "023_phase7_gui_observability",
     ]
-    assert client.get("/health").json()["schema_version"] == "022_phase6_governance_delivery"
+    assert client.get("/health").json()["schema_version"] == "023_phase7_gui_observability"
 
     db_path = Path(db_url.removeprefix("sqlite:///"))
     with contextlib.closing(sqlite3.connect(db_path)) as connection:

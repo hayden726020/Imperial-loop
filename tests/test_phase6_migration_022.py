@@ -24,7 +24,7 @@ from control_plane.db import Database
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _MIGRATIONS = _REPO_ROOT / "migrations"
 _TS = "2026-12-11T00:00:00+00:00"
-_NEW_VERSION = "022_phase6_governance_delivery"
+_NEW_VERSION = "023_phase7_gui_observability"
 _LEGACY_LAST = "021_phase5_autonomy_selfhealing"
 _MIGRATION_SHA256 = {
     "001_initial.sql": "46229244dbea461058cd7f16679b8c26b4106fc428938660332dad6ce1399d1e",
@@ -273,7 +273,7 @@ class Phase6Migration022Test(unittest.TestCase):
             database.migrate(migrations_dir=_MIGRATIONS)
             self.assertEqual(
                 database.schema_state(),
-                {"migrations": 22, "schema_version": _NEW_VERSION},
+                {"migrations": 23, "schema_version": _NEW_VERSION},
             )
             self.assertEqual(
                 _scalar(
@@ -336,7 +336,7 @@ class Phase6Migration022Test(unittest.TestCase):
             database.migrate(migrations_dir=_MIGRATIONS)
             self.assertEqual(
                 database.schema_state(),
-                {"migrations": 22, "schema_version": _NEW_VERSION},
+                {"migrations": 23, "schema_version": _NEW_VERSION},
             )
             after = {
                 name: _scalar(db_path, f"SELECT COUNT(*) FROM {name}")
@@ -371,7 +371,7 @@ class Phase6Migration022Test(unittest.TestCase):
         lowered = text.lower()
         self.assertNotIn("alter table", lowered)
         self.assertIsNone(re.search(r"\bdrop\s+(table|index|trigger)\b", lowered))
-        self.assertEqual(len(list(_MIGRATIONS.glob("*.sql"))), 22)
+        self.assertEqual(len(list(_MIGRATIONS.glob("*.sql"))), 23)
 
     def test_p6_mig_neg_02_constraints_and_triggers(self) -> None:
         db_path = self.root / "neg.db"

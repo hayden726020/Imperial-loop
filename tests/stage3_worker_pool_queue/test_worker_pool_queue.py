@@ -33,9 +33,10 @@ def test_mig01_eight_migrations_and_schema_version(client):
         "020_phase4_memory_context",
         "021_phase5_autonomy_selfhealing",
         "022_phase6_governance_delivery",
+        "023_phase7_gui_observability",
     ]
-    assert health["migrations"] == 22
-    assert health["schema_version"] == "022_phase6_governance_delivery"
+    assert health["migrations"] == 23
+    assert health["schema_version"] == "023_phase7_gui_observability"
 
 
 def test_queue01_pool_view_visibility_and_capacity(client, db_url):
@@ -350,4 +351,4 @@ def test_reg_existing_acquire_contract_still_works(client, db_url):
     assert daemon.execute(lambda abort: None)["ok"]
     assert daemon.finish_success({})["ok"]
     health = client.get("/health").json()
-    assert health["migrations"] == 22
+    assert health["migrations"] == 23

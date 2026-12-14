@@ -209,10 +209,10 @@ class Phase1MigrationRecoveryTest(unittest.TestCase):
             self.assertEqual(verification["integrity"], "ok")
             self.assertEqual(verification["foreign_key_violations"], [])
             self.assertEqual(verification["checksum_mismatches"], [])
-            self.assertEqual(verification["schema_version"], "022_phase6_governance_delivery")
+            self.assertEqual(verification["schema_version"], "023_phase7_gui_observability")
             self.assertEqual(
                 report["schema_state"],
-                {"migrations": 22, "schema_version": "022_phase6_governance_delivery"},
+                {"migrations": 23, "schema_version": "023_phase7_gui_observability"},
             )
 
             # 历史数据行数与主键内容 100% 完好
@@ -486,7 +486,7 @@ class Phase1MigrationRecoveryTest(unittest.TestCase):
                 self.assertTrue(report["verification"]["ok"])
                 self.assertEqual(
                     report["schema_state"],
-                    {"migrations": 22, "schema_version": "022_phase6_governance_delivery"},
+                    {"migrations": 23, "schema_version": "023_phase7_gui_observability"},
                 )
             finally:
                 app.state.database.dispose()

@@ -430,9 +430,10 @@ def test_mig01_six_migrations_and_schema_version(client):
         "020_phase4_memory_context",
         "021_phase5_autonomy_selfhealing",
         "022_phase6_governance_delivery",
+        "023_phase7_gui_observability",
     ]
-    assert health["migrations"] == 22
-    assert health["schema_version"] == "022_phase6_governance_delivery"
+    assert health["migrations"] == 23
+    assert health["schema_version"] == "023_phase7_gui_observability"
 
 
 def test_mvp_a_full_chain(client, db_url, git_repo):
