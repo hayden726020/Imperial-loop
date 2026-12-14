@@ -237,7 +237,23 @@ AGENT = "agent_service"
 WORKER = "worker_service"
 ACTOR_TYPES = {SUPREME, DEVELOPER, TESTER, AGENT, WORKER}
 
+GUI_CAPABILITIES = (
+    "workbench-conversation",
+    "chat-channel-read",
+    "task-create",
+    "merge-approve",
+    "mandate-edit",
+    "workbench-admin",
+    "bug-center",
+    "bug-detail",
+    "bug-retest",
+)
+
 ACTION_ROLES = {
+    "workbench.conversation.create": {SUPREME, DEVELOPER},
+    "workbench.conversation.read": {SUPREME, DEVELOPER, AGENT, WORKER},
+    "workbench.conversation.update": {SUPREME, DEVELOPER},
+    "gui.workbench.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "project.create": {SUPREME},
     "project.list": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "project.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
@@ -1861,6 +1877,23 @@ class LedgerService:
                 }
                 for item in memberships
             ]
+            roles = [item.project_role for item in memberships]
+            restricted = (
+                actor.actor_type == TESTER
+                or (actor.actor_type != SUPREME and bool(roles)
+                    and all(role == "tester" for role in roles))
+            )
+            if restricted:
+                result["gui_capabilities"] = ["bug-center", "bug-detail", "bug-retest"]
+            elif actor.actor_type == SUPREME:
+                result["gui_capabilities"] = list(GUI_CAPABILITIES)
+            elif actor.actor_type == DEVELOPER:
+                result["gui_capabilities"] = [
+                    "workbench-conversation", "chat-channel-read", "task-create",
+                    "mandate-edit", "bug-center", "bug-detail", "bug-retest"]
+            else:
+                result["gui_capabilities"] = [
+                    "chat-channel-read", "bug-center", "bug-detail"]
             return result
 
     def create_actor(self, actor: ActorContext, *, name: str, actor_type: str) -> dict:

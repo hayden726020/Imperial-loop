@@ -21,11 +21,13 @@ from .models import (
     RouterInbox,
     RouterScopeSession,
     Task,
+    WorkbenchConversation,
 )
 from .service import (
     ACTION_ROLES,
     PROJECT_ROLE_CAP,
     SUPREME,
+    TESTER,
     ActorContext,
     DomainError,
     new_id,
@@ -119,6 +121,42 @@ class RouterRuntimeService:
         row = session.get(ProjectMembership, (project_id, actor.actor_id))
         if row is None:
             raise DomainError("forbidden", "actor is not permitted for this operation", 403)
+
+    def _membership_role(self, session: Session, actor: ActorContext,
+                         project_id: str) -> str | None:
+        if actor.actor_type == SUPREME:
+            return SUPREME
+        row = session.execute(
+            select(ProjectMembership).where(
+                ProjectMembership.project_id == project_id,
+                ProjectMembership.actor_id == actor.actor_id,
+            )
+        ).scalar_one_or_none()
+        return row.project_role if row is not None else None
+
+    def _restricted_tester(self, session: Session, actor: ActorContext,
+                           project_id: str) -> bool:
+        return (actor.actor_type == TESTER
+                or self._membership_role(session, actor, project_id) == "tester")
+
+    def _deny_restricted(self, actor: ActorContext, action: str) -> None:
+        with self.database.session(allow_reentrant=True) as session, session.begin():
+            session.add(AuditEvent(
+                audit_id=new_id("AUD"),
+                actor_type=actor.actor_type,
+                actor_id=actor.actor_id,
+                action="auth.forbidden",
+                object_type="auth",
+                object_id=actor.actor_id,
+                project_id=None,
+                payload={"attempted_action": action, "reason": "restricted tester scope"},
+                created_at=now(),
+            ))
+        raise DomainError(
+            "restricted_scope_forbidden",
+            "restricted tester scope is isolated and not exposed",
+            404,
+        )
 
     def _router_entry_allowed(self, session: Session, actor: ActorContext, action: str,
                               project_id: str | None) -> tuple[bool, str]:
@@ -250,43 +288,94 @@ class RouterRuntimeService:
                              permission_source: str | None = None) -> dict:
         if not isinstance(idempotency_key, str) or not idempotency_key.strip():
             raise DomainError("idempotency_key_required", "Idempotency-Key is required", 422)
+        kind, conv_id = (
+            conversation_ref.split(":", 1)
+            if isinstance(conversation_ref, str) and conversation_ref.count(":") == 1
+            else (None, None)
+        )
+        restricted = False
+        conv_exists = False
+        allowed = True
+        reason = ""
+        if kind == "conversation" and actor.actor_type == TESTER:
+            self._deny_restricted(actor, _CREATE_ACTION)
         with self.database.session() as session:
             scope_key = self._validate_scope(
                 session, project_id, conversation_ref, visibility_scope
             )
-            self._validate_task_scope(session, project_id, task_id)
-            allowed, reason = self._router_entry_allowed(
-                session, actor, _CREATE_ACTION, project_id
-            )
-            if thread_id is not None:
-                link_allowed, link_reason = self._router_entry_allowed(
-                    session, actor, "event.thread.link", project_id
+            if (kind == "conversation"
+                    and self._restricted_tester(session, actor, project_id)):
+                restricted = True
+            if not restricted:
+                self._validate_task_scope(session, project_id, task_id)
+                if kind == "conversation":
+                    role = self._membership_role(session, actor, project_id)
+                    conv_row = session.get(WorkbenchConversation, conv_id)
+                    if (conv_row is not None and actor.actor_type != SUPREME
+                            and role is None):
+                        raise DomainError(
+                            "conversation_not_found", "conversation not found", 404)
+                    if conv_row is not None:
+                        if conv_row.project_id != project_id:
+                            raise DomainError(
+                                "conversation_not_found", "conversation not found", 404)
+                        if conv_row.visibility_scope != visibility_scope:
+                            raise DomainError(
+                                "router_scope_invalid",
+                                "visibility_scope does not match conversation", 422)
+                        if (actor.actor_type != SUPREME
+                                and conv_row.owner_actor_id != actor.actor_id):
+                            if conv_row.visibility_scope == "personal_private":
+                                raise DomainError(
+                                    "conversation_not_found",
+                                    "conversation not found", 404)
+                            raise DomainError(
+                                "conversation_owner_required",
+                                "only the owner may post to this conversation", 403)
+                        if thread_id is not None and thread_id != conv_row.thread_id:
+                            raise DomainError(
+                                "router_scope_invalid",
+                                "thread_id does not match conversation", 422)
+                        if thread_id is None:
+                            thread_id = conv_row.thread_id
+                        conv_exists = True
+                    elif conv_id is not None and conv_id.startswith("WBC-"):
+                        raise DomainError(
+                            "conversation_not_found", "conversation not found", 404)
+                allowed, reason = self._router_entry_allowed(
+                    session, actor, _CREATE_ACTION, project_id
                 )
-                if not link_allowed:
-                    self._deny(actor, "event.thread.link", project_id,
-                               link_reason)
-                if allowed:
-                    thread = session.get(EventThread, thread_id)
-                    if thread is None:
-                        raise DomainError("not_found", "thread not found", 404)
-                    if thread.project_id != project_id:
-                        can_visit = actor.actor_type == SUPREME
-                        if not can_visit:
-                            can_visit = session.execute(
-                                select(ProjectMembership).where(
-                                    ProjectMembership.project_id == thread.project_id,
-                                    ProjectMembership.actor_id == actor.actor_id,
-                                )
-                            ).scalar_one_or_none() is not None
-                        if not can_visit:
+                if thread_id is not None:
+                    link_allowed, link_reason = self._router_entry_allowed(
+                        session, actor, "event.thread.link", project_id
+                    )
+                    if not link_allowed:
+                        self._deny(actor, "event.thread.link", project_id,
+                                   link_reason)
+                    if allowed:
+                        thread = session.get(EventThread, thread_id)
+                        if thread is None:
                             raise DomainError("not_found", "thread not found", 404)
-                        self._reject_thread_scope(
-                            actor, project_id, thread_id,
-                            "event and thread cross project")
-                    if thread.visibility_scope != visibility_scope:
-                        self._reject_thread_scope(
-                            actor, project_id, thread_id,
-                            "event and thread visibility mismatch")
+                        if thread.project_id != project_id:
+                            can_visit = actor.actor_type == SUPREME
+                            if not can_visit:
+                                can_visit = session.execute(
+                                    select(ProjectMembership).where(
+                                        ProjectMembership.project_id == thread.project_id,
+                                        ProjectMembership.actor_id == actor.actor_id,
+                                    )
+                                ).scalar_one_or_none() is not None
+                            if not can_visit:
+                                raise DomainError("not_found", "thread not found", 404)
+                            self._reject_thread_scope(
+                                actor, project_id, thread_id,
+                                "event and thread cross project")
+                        if thread.visibility_scope != visibility_scope:
+                            self._reject_thread_scope(
+                                actor, project_id, thread_id,
+                                "event and thread visibility mismatch")
+        if restricted:
+            self._deny_restricted(actor, _CREATE_ACTION)
         if not allowed:
             self._deny(actor, _CREATE_ACTION, project_id, reason)
         if (sender_actor_id is not None and sender_actor_id != actor.actor_id
@@ -307,6 +396,16 @@ class RouterRuntimeService:
                 )
             ).scalar_one_or_none()
             if existing is not None:
+                if (existing.payload_ref != payload_ref
+                        or existing.payload_sha256 != payload_sha256
+                        or existing.event_type != event_type
+                        or existing.task_id != task_id
+                        or existing.reference_refs != (reference_refs or [])):
+                    raise DomainError(
+                        "idempotency_conflict",
+                        "the same idempotency key was used with a different payload",
+                        409,
+                    )
                 return {"event": _event(existing), "event_id": existing.event_id,
                         "scope_key": scope_key, "router_session_id": self._session_id(scope_key),
                         "seq_id": existing.seq_id, "deduped": True}
@@ -341,6 +440,14 @@ class RouterRuntimeService:
                 status="pending", created_at=now(), updated_at=now())
             session.add(row)
             session.flush()
+            if conv_exists and conv_id is not None:
+                conv = session.get(WorkbenchConversation, conv_id)
+                if conv is not None:
+                    conv.last_message_seq = max(conv.last_message_seq, seq_id)
+                    conv.last_message_at = now()
+                    conv.updated_at = now()
+                    conv.version = conv.version + 1
+                    session.flush()
             if thread_id is not None:
                 thread = session.get(EventThread, thread_id)
                 if thread is None:

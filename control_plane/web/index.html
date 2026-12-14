@@ -17,14 +17,19 @@
       </div>
     </div>
     <nav class="view-nav" aria-label="主视图">
-      <button type="button" class="nav-tab active" data-view="workbench">个人工作台</button>
-      <button type="button" class="nav-tab" data-view="console">任务中台</button>
-      <button type="button" class="nav-tab" data-view="workers">Worker 管理</button>
+      <button type="button" class="nav-tab active" data-view="workbench" data-nav="workbench" data-testid="nav-workbench" aria-current="page">个人工作台</button>
+      <button type="button" class="nav-tab" data-view="console" data-nav="tasks" data-testid="nav-tasks">任务中台</button>
+      <button type="button" class="nav-tab" data-view="workers" data-nav="resources" data-testid="nav-resources">Worker 管理</button>
+      <button type="button" class="nav-tab" data-view="team" data-nav="team" data-testid="nav-team">团队协作</button>
+      <button type="button" class="nav-tab" data-view="bugs" data-nav="bugs" data-testid="nav-bugs">问题反馈</button>
+      <button type="button" class="nav-tab" data-view="outcomes" data-nav="outcomes" data-testid="nav-outcomes">成果</button>
+      <button type="button" class="nav-tab" data-view="agent-knowledge" data-nav="agent-knowledge" data-testid="nav-agent-knowledge">Agent 与知识</button>
+      <button type="button" class="nav-tab" data-view="governance" data-nav="governance" data-testid="nav-governance">治理与健康</button>
     </nav>
     <div class="topbar-meta">
       <span id="health-state" class="pill neutral">检查系统状态…</span>
       <span id="session-state" class="pill neutral">未登录</span>
-      <button type="button" id="theme-toggle" class="ghost compact" aria-label="切换深浅色">深色</button>
+      <button type="button" id="theme-toggle" class="ghost compact" aria-label="切换深浅色" aria-pressed="false">深色</button>
     </div>
   </header>
 
@@ -77,12 +82,41 @@
 
     <section class="views">
       <div id="view-workbench" class="view">
+        <section class="panel workbench-session-panel">
+          <div class="section-heading">
+            <h2>工作台会话</h2>
+            <button type="button" id="workbench-new-conversation" data-testid="workbench-new-conversation" class="secondary compact">新建会话</button>
+          </div>
+          <p id="workbench-result-summary" class="result-summary" role="status" aria-live="polite">工作台就绪。</p>
+          <div class="workbench-grid">
+            <ul id="workbench-session-sidebar" class="workbench-session-sidebar" data-testid="workbench-session-sidebar" aria-label="会话侧栏">
+              <li class="workbench-session-item" data-testid="workbench-session-item" hidden></li>
+            </ul>
+            <div class="workbench-thread-wrap">
+              <ol id="workbench-thread" class="workbench-thread" data-testid="workbench-thread" aria-label="会话消息">
+                <li class="workbench-message" data-testid="workbench-message" hidden></li>
+              </ol>
+              <form id="workbench-composer" class="workbench-composer" data-testid="workbench-composer">
+                <input id="workbench-input" type="text" placeholder="发送工作台消息…" aria-label="工作台消息输入" autocomplete="off">
+                <button type="submit" id="workbench-send" data-testid="workbench-send" class="primary">发送</button>
+              </form>
+            </div>
+          </div>
+          <div class="state-skeleton">
+            <span class="state-loading" data-testid="state-loading" hidden role="status">加载中</span>
+            <span class="state-empty" data-testid="state-empty" hidden role="status">暂无数据</span>
+            <span class="state-partial" data-testid="state-partial" hidden role="status">部分可用</span>
+            <span class="state-forbidden" data-testid="state-forbidden" hidden role="alert">无权限</span>
+            <span class="state-stale" data-testid="state-stale" hidden role="alert">待同步</span>
+            <span class="state-retryable" data-testid="state-retryable" hidden role="alert">可重试</span>
+          </div>
+        </section>
         <section class="panel chat-panel">
           <div class="section-heading">
             <h2>对话 · 自然语言控制</h2>
             <span class="hint">意图识别后复用同一控制入口，结果回奏本区</span>
           </div>
-          <div id="chat-log" class="chat-log" role="log" aria-live="polite">
+          <div id="chat-log" class="chat-log" role="log">
             <div class="empty compact">输入自然语言指令，例如「创建任务：标题：「…」；目标：「…」；验收：「…」」。</div>
           </div>
           <form id="chat-form" class="chat-form">
@@ -198,7 +232,7 @@
             </form>
           </div>
 
-          <aside class="inspector">
+          <aside class="inspector" id="context-inspector" aria-label="上下文检查器">
             <div id="detail-empty" class="empty">选择任务查看详情。</div>
             <div id="detail-root" class="hidden">
               <section class="panel">
@@ -308,6 +342,22 @@
             </form>
           </details>
         </section>
+      </div>
+
+      <div id="view-team" class="view hidden">
+        <section class="panel"><div class="section-heading"><h2>团队协作</h2></div><p class="hint">团队频道将于后续切片提供（P7-S3）。</p></section>
+      </div>
+      <div id="view-bugs" class="view hidden">
+        <section class="panel"><div class="section-heading"><h2>问题反馈</h2></div><p class="hint">Bug 中心将于后续切片提供（P7-S5）。</p></section>
+      </div>
+      <div id="view-outcomes" class="view hidden">
+        <section class="panel"><div class="section-heading"><h2>成果</h2></div><p class="hint">成果与交付摘要将于后续切片提供（P7-S6）。</p></section>
+      </div>
+      <div id="view-agent-knowledge" class="view hidden">
+        <section class="panel"><div class="section-heading"><h2>Agent 与知识</h2></div><p class="hint">Agent Registry 与知识 Skill 同屏将于后续切片提供（P7-S6）。</p></section>
+      </div>
+      <div id="view-governance" class="view hidden">
+        <section class="panel"><div class="section-heading"><h2>治理与健康</h2></div><p class="hint">待办、健康、搜索与诊断导出将于后续切片提供（P7-S7）。</p></section>
       </div>
     </section>
   </main>

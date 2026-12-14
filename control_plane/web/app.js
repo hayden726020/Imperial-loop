@@ -1,5 +1,5 @@
 const TOKEN_KEY = "imperial.actorToken";
-const THEME_KEY = "imperial.theme";
+const THEME_KEY = "imperial-theme";
 const TRANSITIONS = [
   ["ready", "进入就绪"],
   ["start_execution", "开始执行"],
@@ -42,7 +42,7 @@ const FILTERS = {
   blocked: ["failed", "test_failed", "build_failed", "acceptance_rejected", "blocked"],
   cancelled: ["cancelled"]
 };
-const VIEWS = ["workbench", "console", "workers"];
+const VIEWS = ["workbench", "console", "workers", "team", "bugs", "outcomes", "agent-knowledge", "governance"];
 const TRANSITION_ACTORS = {
   ready: ["supreme_governor", "developer"],
   start_execution: ["worker_service"],
@@ -116,7 +116,8 @@ const state = {
   quickFilter: "all",
   workbenchFilter: "all",
   advancedLifecycle: "",
-  search: ""
+  search: "",
+  lastFocusBeforeInspector: null
 };
 
 const $ = (id) => document.getElementById(id);
@@ -188,6 +189,7 @@ async function api(path, options = {}) {
 function applyTheme() {
   document.documentElement.dataset.theme = state.theme;
   $("theme-toggle").textContent = state.theme === "dark" ? "浅色" : "深色";
+  $("theme-toggle").setAttribute("aria-pressed", state.theme === "dark" ? "true" : "false");
 }
 
 function toggleTheme() {
@@ -203,12 +205,16 @@ function switchView(view) {
     $(`view-${name}`).classList.toggle("hidden", name !== view);
   });
   document.querySelectorAll(".nav-tab").forEach((tab) => {
-    tab.classList.toggle("active", tab.dataset.view === view);
+    const active = tab.dataset.view === view;
+    tab.classList.toggle("active", active);
+    if (active) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
   });
   if (view === "workers") loadWorkers().catch(showError);
   if (view === "workbench") {
     renderWorkbench();
     loadAgentActivity().catch(showError);
+    loadWorkbenchConversations().catch(showError);
   }
 }
 
@@ -570,6 +576,8 @@ function lines(value) {
 
 async function selectTask(taskId, quiet = false) {
   try {
+    const active = document.activeElement;
+    if (active && active !== document.body) state.lastFocusBeforeInspector = active;
     const task = await api(`/api/v1/tasks/${taskId}`);
     const [revisions, events] = await Promise.all([
       api(`/api/v1/tasks/${taskId}/revisions`),
@@ -1300,6 +1308,233 @@ function switchProject() {
   if (state.view === "workers") loadWorkers().catch(() => {});
 }
 
+function workbenchRequestId(slot) {
+  const cacheKey = "imperial-req-" + slot;
+  let requestId = sessionStorage.getItem(cacheKey);
+  if (!requestId) {
+    requestId = key();
+    sessionStorage.setItem(cacheKey, requestId);
+  }
+  return { cacheKey, requestId };
+}
+
+function rotr32(value, shift) {
+  return ((value >>> shift) | (value << (32 - shift))) >>> 0;
+}
+
+function sha256Sync(bytes) {
+  const K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
+    0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+    0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+    0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+    0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+    0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+    0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+    0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+    0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+  ];
+  let H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+  const bitLength = bytes.length * 8;
+  const padded = new Uint8Array((((bytes.length + 9 + 63) >> 6) << 6));
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(padded.length - 4, bitLength >>> 0);
+  view.setUint32(padded.length - 8, Math.floor(bitLength / 0x100000000));
+  const w = new Uint32Array(64);
+  for (let offset = 0; offset < padded.length; offset += 64) {
+    for (let i = 0; i < 16; i += 1) w[i] = view.getUint32(offset + i * 4);
+    for (let i = 16; i < 64; i += 1) {
+      const s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = H[0]; let b = H[1]; let c = H[2]; let d = H[3];
+    let e = H[4]; let f = H[5]; let g = H[6]; let h = H[7];
+    for (let i = 0; i < 64; i += 1) {
+      const s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + s1 + ch + K[i] + w[i]) >>> 0;
+      const s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (s0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0;
+      d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    H = [(H[0] + a) >>> 0, (H[1] + b) >>> 0, (H[2] + c) >>> 0, (H[3] + d) >>> 0,
+      (H[4] + e) >>> 0, (H[5] + f) >>> 0, (H[6] + g) >>> 0, (H[7] + h) >>> 0];
+  }
+  return H.map((value) => value.toString(16).padStart(8, "0")).join("");
+}
+
+function sha256Hex(text) {
+  const bytes = new TextEncoder().encode(text);
+  if (window.crypto && window.crypto.subtle) {
+    return window.crypto.subtle.digest("SHA-256", bytes).then((buffer) =>
+      Array.from(new Uint8Array(buffer))
+        .map((value) => value.toString(16).padStart(2, "0"))
+        .join(""));
+  }
+  return Promise.resolve(sha256Sync(bytes));
+}
+
+function setWorkbenchState(name) {
+  ["loading", "empty", "partial", "forbidden", "stale", "retryable"].forEach((item) => {
+    const element = document.querySelector(`[data-testid="state-${item}"]`);
+    if (element) element.hidden = item !== name;
+  });
+  const blocked = name === "stale" || name === "forbidden";
+  ["workbench-send", "workbench-new-conversation"].forEach((id) => {
+    const element = $(id);
+    if (element) element.disabled = blocked;
+  });
+}
+
+function workbenchErrorState(error) {
+  if (!error) return "retryable";
+  if (error.status === 401 || error.status === 403
+      || error.code === "restricted_scope_forbidden") {
+    return "forbidden";
+  }
+  if (error.status === 409) return "stale";
+  return "retryable";
+}
+
+function setWorkbenchSummary(text) {
+  const summary = $("workbench-result-summary");
+  if (summary) summary.textContent = text;
+}
+
+function renderWorkbenchSidebar() {
+  const sidebar = $("workbench-session-sidebar");
+  if (!sidebar) return;
+  Array.from(sidebar.querySelectorAll(".workbench-session-item:not([hidden])"))
+    .forEach((item) => item.remove());
+  const rows = state.conversations || [];
+  rows.forEach((conversation) => {
+    const item = node("li", "workbench-session-item", conversation.title);
+    item.dataset.testid = "workbench-session-item";
+    item.dataset.conversationId = conversation.conversation_id;
+    item.tabIndex = 0;
+    item.setAttribute("role", "button");
+    const open = () => openWorkbenchConversation(conversation).catch(showError);
+    item.addEventListener("click", open);
+    item.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        open();
+      }
+    });
+    sidebar.appendChild(item);
+  });
+  setWorkbenchSummary(`会话 ${rows.length} 个`);
+}
+
+async function loadWorkbenchConversations() {
+  if (!state.projectId) return;
+  setWorkbenchState("loading");
+  try {
+    const data = await api(`/api/v1/projects/${state.projectId}/workbench/conversations`);
+    state.conversations = data.conversations || [];
+    renderWorkbenchSidebar();
+    setWorkbenchState(state.conversations.length ? null : "empty");
+  } catch (error) {
+    setWorkbenchState(workbenchErrorState(error));
+    throw error;
+  }
+}
+
+async function createWorkbenchConversation() {
+  if (!state.projectId) return;
+  const title = "会话 " + ((state.conversations || []).length + 1);
+  const slot = workbenchRequestId("pending-create-" + state.projectId);
+  try {
+    await api(`/api/v1/projects/${state.projectId}/workbench/conversations`, {
+      method: "POST",
+      headers: { "Idempotency-Key": slot.requestId },
+      body: JSON.stringify({ title: title, visibility_scope: "personal_private" }),
+    });
+    sessionStorage.removeItem(slot.cacheKey);
+  } catch (error) {
+    setWorkbenchState(workbenchErrorState(error));
+    throw error;
+  }
+  await loadWorkbenchConversations();
+}
+
+function renderWorkbenchThread(messages, replace) {
+  const thread = $("workbench-thread");
+  if (!thread) return;
+  if (replace) {
+    Array.from(thread.querySelectorAll(".workbench-message:not([hidden])"))
+      .forEach((item) => item.remove());
+  }
+  messages.forEach((message) => {
+    const item = node("li", "workbench-message", `#${message.seq_id} ${message.payload_ref || ""}`);
+    item.dataset.testid = "workbench-message";
+    thread.appendChild(item);
+  });
+}
+
+async function loadWorkbenchMessages(after) {
+  if (!state.activeConversation) return;
+  const conversationId = state.activeConversation.conversation_id;
+  setWorkbenchState("loading");
+  try {
+    const data = await api(`/api/v1/workbench/conversations/${conversationId}/messages?after_seq=${after}`);
+    const messages = data.messages || [];
+    renderWorkbenchThread(messages, after === 0);
+    if (messages.length) {
+      state.workbenchAfterSeq = messages[messages.length - 1].seq_id;
+    }
+    setWorkbenchState(messages.length ? null : "empty");
+    setWorkbenchSummary(`消息 ${messages.length} 条`);
+  } catch (error) {
+    setWorkbenchState(workbenchErrorState(error));
+    throw error;
+  }
+}
+
+async function openWorkbenchConversation(conversation) {
+  state.activeConversation = conversation;
+  state.workbenchAfterSeq = 0;
+  await loadWorkbenchMessages(0);
+}
+
+async function sendWorkbenchMessage(event) {
+  event.preventDefault();
+  if (!state.activeConversation || !state.projectId) return;
+  const input = $("workbench-input");
+  const text = input.value;
+  if (!text) return;
+  const conversation = state.activeConversation;
+  const slot = workbenchRequestId("pending-send-" + conversation.conversation_id);
+  const payloadSha256 = await sha256Hex(text);
+  try {
+    await api(`/api/v1/projects/${state.projectId}/router/messages`, {
+      method: "POST",
+      headers: { "Idempotency-Key": slot.requestId },
+      body: JSON.stringify({
+        conversation_ref: `conversation:${conversation.conversation_id}`,
+        visibility_scope: conversation.visibility_scope,
+        event_type: "message",
+        payload_ref: `inline:${text}`,
+        payload_sha256: payloadSha256,
+      }),
+    });
+    sessionStorage.removeItem(slot.cacheKey);
+  } catch (error) {
+    setWorkbenchState(workbenchErrorState(error));
+    throw error;
+  }
+  input.value = "";
+  await loadWorkbenchMessages(state.workbenchAfterSeq || 0);
+}
+
 function bind() {
   $("login-form").addEventListener("submit", (event) => { event.preventDefault(); login(); });
   $("logout-button").addEventListener("click", logout);
@@ -1365,12 +1600,30 @@ function bind() {
       renderTabs();
     });
   });
+  $("workbench-new-conversation").addEventListener("click", () => createWorkbenchConversation().catch(showError));
+  $("workbench-composer").addEventListener("submit", (event) => sendWorkbenchMessage(event).catch(showError));
   document.addEventListener("keydown", handleShortcut);
+}
+
+function closeContextInspector() {
+  const root = $("detail-root");
+  if (!root || root.classList.contains("hidden")) return false;
+  root.classList.add("hidden");
+  $("detail-empty").classList.remove("hidden");
+  const target = state.lastFocusBeforeInspector;
+  state.lastFocusBeforeInspector = null;
+  if (target && typeof target.focus === "function") target.focus();
+  return true;
 }
 
 function handleShortcut(event) {
   const tag = (event.target && event.target.tagName) || "";
   const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(tag);
+  if (event.key === "Escape" && closeContextInspector()) {
+    event.preventDefault();
+    clearError();
+    return;
+  }
   if (event.altKey && ["1", "2", "3"].includes(event.key)) {
     event.preventDefault();
     switchView(VIEWS[Number(event.key) - 1]);

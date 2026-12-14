@@ -804,6 +804,22 @@ class SkillReview(BaseModel):
     expected_version: int = Field(ge=1)
 
 
+class WorkbenchConversationCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(min_length=1, max_length=200)
+    visibility_scope: str = Field(pattern="^(project_internal|personal_private)$")
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class WorkbenchConversationUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    pinned: bool | None = Field(default=None, strict=True)
+    archived: bool | None = Field(default=None, strict=True)
+    expected_version: int = Field(ge=1, strict=True)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
 class RouterMessageCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     conversation_ref: str = Field()

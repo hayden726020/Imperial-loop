@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.datastructures import State
 
 from .db import Database, MigrationFailureError
+from . import gui_views, team_chat
 from .router_runtime import RouterRuntimeService
 from .schemas import (
     AcceptanceReviewCreate,
@@ -85,6 +86,8 @@ from .schemas import (
     SessionHandoffRecover,
     SessionRotate,
     SubPrdCreate,
+    WorkbenchConversationCreate,
+    WorkbenchConversationUpdate,
 )
 from .schemas import (
     AccountPoolCreate,
@@ -2483,6 +2486,70 @@ def router_message_create(
         reference_refs=body.references,
         thread_id=body.thread_id,
     )
+
+
+@router.post("/projects/{project_id}/workbench/conversations")
+def create_workbench_conversation_route(
+    project_id: str,
+    body: WorkbenchConversationCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    key = idempotency_key or body.idempotency_key
+    return team_chat.create_workbench_conversation(
+        service, actor, project_id,
+        payload=body.model_dump(), idempotency_key=key)
+
+
+@router.get("/projects/{project_id}/workbench/conversations")
+def list_workbench_conversations_route(
+    project_id: str,
+    archived: bool | None = Query(default=None),
+    pinned: bool | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return team_chat.list_workbench_conversations(
+        service, actor, project_id,
+        archived=archived, pinned=pinned, limit=limit, offset=offset)
+
+
+@router.patch("/workbench/conversations/{conversation_id}")
+def update_workbench_conversation_route(
+    conversation_id: str,
+    body: WorkbenchConversationUpdate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    key = idempotency_key or body.idempotency_key
+    return team_chat.update_workbench_conversation(
+        service, actor, conversation_id,
+        payload=body.model_dump(), idempotency_key=key)
+
+
+@router.get("/workbench/conversations/{conversation_id}/messages")
+def list_conversation_messages_route(
+    conversation_id: str,
+    after_seq: int = Query(default=0, ge=0),
+    limit: int = Query(default=200, ge=1, le=500),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return team_chat.list_conversation_messages(
+        service, actor, conversation_id, after_seq=after_seq, limit=limit)
+
+
+@router.get("/projects/{project_id}/workbench-dashboard")
+def workbench_dashboard_route(
+    project_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return gui_views.get_workbench_dashboard(service, actor, project_id)
 
 
 @router.get("/router/inbox/{event_id}")
