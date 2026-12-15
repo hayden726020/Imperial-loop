@@ -325,3 +325,38 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .team-notification-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .notification-badge { display: inline-flex; min-width: 18px; height: 18px; align-items: center; justify-content: center; padding: 0 5px; border-radius: 9px; background: var(--danger); color: var(--white); font-size: 11px; font-weight: 650; }
 @media (max-width: 900px) { .team-grid { grid-template-columns: 1fr; } }
+
+/* P7-S4 任务中台与任务图 */
+.task-board-panel { display: grid; gap: 10px; }
+.task-board-panel .filter-row input { min-width: 90px; }
+.task-board-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 48vh; overflow: auto; }
+.task-board-list .task-card { display: grid; gap: 6px; }
+.task-card-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.task-card-meta { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11px; color: var(--muted); }
+.task-card-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.task-card.badge-delivered { border-color: color-mix(in srgb, var(--success) 45%, var(--line)); }
+.task-card.badge-unaccepted { border-color: color-mix(in srgb, var(--warning) 55%, var(--line)); border-left-width: 4px; }
+.status-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.status-tag { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); display: inline-flex; gap: 4px; align-items: center; }
+.status-tag::before { content: "\25CF"; font-size: 8px; }
+.status-tag.state-running { border-style: solid; color: var(--info); }
+.status-tag.state-running::before { content: "\25B6"; }
+.status-tag.state-done { border-style: double; color: var(--success); }
+.status-tag.state-done::before { content: "\2714"; }
+.status-tag.state-pending { border-style: dashed; color: var(--muted); }
+.status-tag.state-pending::before { content: "\25CB"; }
+.status-tag.state-failed { border-style: dashed; color: var(--danger); }
+.status-tag.state-failed::before { content: "\2716"; }
+.task-graph { border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.task-graph-nodes, .task-graph-edges { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.task-graph-node { border: 1px solid var(--line); border-left: 4px solid var(--gold); border-radius: 8px; padding: 6px 8px; font-size: 12px; }
+.task-graph-node.mine { background: color-mix(in srgb, var(--gold) 8%, var(--white)); }
+.task-graph-edge { font-size: 12px; color: var(--muted); padding: 3px 8px; border-left: 2px dashed var(--muted); }
+.task-intervention-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.task-pending-confirm { font-size: 12px; color: var(--warning); border: 1px dashed var(--warning); border-radius: 8px; padding: 4px 10px; }
+.task-board-summary.state-stale-note { color: var(--warning); }
+@media (max-width: 900px) { .task-graph { grid-template-columns: 1fr; } }
+@media (max-width: 560px) { .task-board-panel .filter-row { flex-direction: column; align-items: stretch; } }
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) { --graphite: #ECEDEA; --porcelain: #17191B; --white: #212427; --line: #34383C; --muted: #9CA39D; }
+}

@@ -81,6 +81,14 @@
     </aside>
 
     <section class="views">
+      <div class="state-skeleton">
+        <span class="state-loading" data-testid="state-loading" hidden role="status">加载中</span>
+        <span class="state-empty" data-testid="state-empty" hidden role="status">暂无数据</span>
+        <span class="state-partial" data-testid="state-partial" hidden role="status">部分可用</span>
+        <span class="state-forbidden" data-testid="state-forbidden" hidden role="alert">无权限</span>
+        <span class="state-stale" data-testid="state-stale" hidden role="alert">待同步</span>
+        <span class="state-retryable" data-testid="state-retryable" hidden role="alert">可重试</span>
+      </div>
       <div id="view-workbench" class="view">
         <section class="panel workbench-session-panel">
           <div class="section-heading">
@@ -101,14 +109,6 @@
                 <button type="submit" id="workbench-send" data-testid="workbench-send" class="primary">发送</button>
               </form>
             </div>
-          </div>
-          <div class="state-skeleton">
-            <span class="state-loading" data-testid="state-loading" hidden role="status">加载中</span>
-            <span class="state-empty" data-testid="state-empty" hidden role="status">暂无数据</span>
-            <span class="state-partial" data-testid="state-partial" hidden role="status">部分可用</span>
-            <span class="state-forbidden" data-testid="state-forbidden" hidden role="alert">无权限</span>
-            <span class="state-stale" data-testid="state-stale" hidden role="alert">待同步</span>
-            <span class="state-retryable" data-testid="state-retryable" hidden role="alert">可重试</span>
           </div>
         </section>
         <section class="panel chat-panel">
@@ -160,6 +160,59 @@
 
       <div id="view-console" class="view hidden">
         <div class="console-grid">
+          <section class="panel task-board-panel" data-testid="task-board" aria-label="任务中台看板">
+            <div class="section-heading">
+              <h2>我的任务与全局任务</h2>
+              <span class="hint">本人优先 · 六维状态独立 · 未验收不显示已交付</span>
+            </div>
+            <form id="task-filter-form" class="filter-row wrap" data-testid="task-filter" aria-label="任务筛选">
+              <input id="task-filter-member" type="text" placeholder="成员 ID" aria-label="按成员筛选">
+              <input id="task-filter-profile" type="text" placeholder="Profile ID" aria-label="按 Profile 筛选">
+              <select id="task-filter-priority" aria-label="按优先级筛选">
+                <option value="">全部优先级</option>
+                <option value="urgent">加急</option>
+                <option value="normal">普通</option>
+                <option value="background">后台</option>
+              </select>
+              <input id="task-filter-status" type="text" placeholder="生命周期状态" aria-label="按状态筛选">
+              <input id="task-filter-from" type="text" placeholder="起始时间（ISO）" aria-label="起始时间">
+              <input id="task-filter-to" type="text" placeholder="结束时间（ISO）" aria-label="结束时间">
+              <button type="submit" class="secondary compact">筛选</button>
+            </form>
+            <ul id="task-board-list" class="task-board-list" role="list" aria-label="任务卡列表">
+              <li class="task-card" data-testid="task-card" hidden></li>
+            </ul>
+            <div id="task-graph-panel" class="task-graph" data-testid="task-graph" aria-label="任务图">
+              <ul id="task-graph-nodes" class="task-graph-nodes" role="list" aria-label="任务图节点">
+                <li class="task-graph-node" data-testid="task-graph-node" hidden></li>
+              </ul>
+              <ul id="task-graph-edges" class="task-graph-edges" role="list" aria-label="任务图边">
+                <li class="task-graph-edge" data-testid="task-graph-edge" hidden></li>
+              </ul>
+            </div>
+            <form id="task-link-form" class="filter-row wrap" aria-label="任务建链">
+              <input id="task-link-child" type="text" placeholder="子任务 ID" aria-label="子任务 ID" autocomplete="off">
+              <select id="task-link-kind" aria-label="任务边类型">
+                <option value="subtask">子任务</option>
+                <option value="dependency">依赖</option>
+                <option value="follow_up">后续</option>
+                <option value="rework">返工</option>
+              </select>
+              <button type="submit" class="secondary compact">建立任务边</button>
+            </form>
+            <div class="task-intervention-row">
+              <select id="task-intervention-action" aria-label="选择干预动作">
+                <option value="pause">暂停</option>
+                <option value="resume">恢复</option>
+                <option value="cancel">取消</option>
+                <option value="takeover">接手</option>
+                <option value="transfer">转派</option>
+              </select>
+              <button type="button" id="task-intervention" class="ghost compact" data-testid="task-intervention">干预（暂停 / 恢复 / 取消）</button>
+              <span id="task-pending-confirm" class="task-pending-confirm hidden" data-testid="task-pending-confirm" role="status">操作已提交，等待服务端确认…</span>
+            </div>
+            <p id="task-board-summary" class="result-summary" role="status" aria-live="polite">任务中台就绪。</p>
+          </section>
           <div class="panel list-panel">
             <div class="section-heading">
               <h2>任务中台</h2>

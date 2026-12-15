@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.datastructures import State
 
 from .db import Database, MigrationFailureError
-from . import gui_views, team_chat
+from . import gui_views, task_graph, team_chat
 from .router_runtime import RouterRuntimeService
 from .schemas import (
     AcceptanceReviewCreate,
@@ -47,7 +47,10 @@ from .schemas import (
     RevisionCreate,
     TaskCancelRequest,
     TaskCancelTerminatedRequest,
+    TaskBoardQuery,
     TaskCreate,
+    TaskGraphQuery,
+    TaskLinkCreate,
     TaskOwnershipRequest,
     TaskPatch,
     TaskPauseRequest,
@@ -2558,6 +2561,59 @@ def workbench_dashboard_route(
     service: LedgerService = Depends(get_service),
 ):
     return gui_views.get_workbench_dashboard(service, actor, project_id)
+
+
+@router.get("/projects/{project_id}/task-board")
+def task_board_route(
+    project_id: str,
+    member_id: str | None = Query(default=None),
+    profile_id: str | None = Query(default=None),
+    priority: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    time_from: str | None = Query(default=None),
+    time_to: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    query = TaskBoardQuery(
+        member_id=member_id, profile_id=profile_id, priority=priority,
+        status=status, time_from=time_from, time_to=time_to,
+        limit=limit, offset=offset)
+    return gui_views.get_task_board(
+        service, actor, project_id,
+        member_id=query.member_id, profile_id=query.profile_id,
+        priority=query.priority, status=query.status,
+        time_from=query.time_from, time_to=query.time_to,
+        limit=query.limit, offset=query.offset)
+
+
+@router.get("/tasks/{task_id}/graph")
+def task_graph_route(
+    task_id: str,
+    max_depth: int = Query(default=4, ge=1, le=8),
+    include_references: bool = Query(default=True),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    query = TaskGraphQuery(max_depth=max_depth, include_references=include_references)
+    return task_graph.get_task_graph(
+        service, actor, task_id,
+        max_depth=query.max_depth, include_references=query.include_references)
+
+
+@router.post("/tasks/{task_id}/links")
+def create_task_link_route(
+    task_id: str,
+    body: TaskLinkCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    key = _coalesce_idempotency_key(idempotency_key, body.idempotency_key)
+    return task_graph.create_task_link(
+        service, actor, task_id, payload=body.model_dump(), idempotency_key=key)
 
 
 @router.post("/projects/{project_id}/team-channels")

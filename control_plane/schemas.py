@@ -1,6 +1,14 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
 
 EventIdRef = Annotated[str, Field(min_length=5, max_length=200, pattern=r"^EVT-")]
 ActorIdRef = Annotated[str, Field(min_length=1, max_length=200)]
@@ -1192,3 +1200,50 @@ class InstanceRelayRequest(BaseModel):
     target_daemon_instance_id: str = Field(min_length=1, max_length=200)
     handoff_packet: dict
     idempotency_key: str = Field(min_length=1, max_length=200)
+
+
+class TaskLinkCreate(BaseModel):
+    """P7-S4 任务边创建（冻结契约 §3.4）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    child_task_id: str = Field(min_length=1, max_length=128)
+    link_kind: Literal["subtask", "dependency", "follow_up", "rework"]
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @field_validator("child_task_id")
+    @classmethod
+    def _child_not_blank(cls, value: str) -> str:
+        if not value or not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def _idempotency_not_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+
+class TaskGraphQuery(BaseModel):
+    """P7-S4 任务图查询参数（冻结契约 §3.4）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    max_depth: StrictInt = Field(default=4, ge=1, le=8)
+    include_references: StrictBool = True
+
+
+class TaskBoardQuery(BaseModel):
+    """P7-S4 任务中台查询参数（冻结契约 §3.4）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    member_id: str | None = Field(default=None, max_length=128)
+    profile_id: str | None = Field(default=None, max_length=128)
+    priority: str | None = Field(default=None, max_length=32)
+    status: str | None = Field(default=None, max_length=64)
+    time_from: str | None = None
+    time_to: str | None = None
+    limit: StrictInt = Field(default=50, ge=1, le=200)
+    offset: StrictInt = Field(default=0, ge=0)
