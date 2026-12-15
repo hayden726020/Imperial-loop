@@ -428,7 +428,75 @@
         </section>
       </div>
       <div id="view-bugs" class="view hidden">
-        <section class="panel"><div class="section-heading"><h2>问题反馈</h2></div><p class="hint">Bug 中心将于后续切片提供（P7-S5）。</p></section>
+        <div class="bug-grid">
+          <section class="panel bug-center-panel" aria-label="Bug 中心">
+            <div class="section-heading">
+              <h2>问题反馈</h2>
+              <span class="hint">报告聚合 · 修复 / 目标版本 / 复测 · 结案 / 重开</span>
+            </div>
+            <form id="bug-filter-form" class="filter-row wrap" aria-label="Bug 筛选">
+              <select id="bug-filter-status" aria-label="按状态筛选">
+                <option value="">全部状态</option>
+                <option value="open">待处理</option>
+                <option value="fixing">修复中</option>
+                <option value="retesting">复测中</option>
+                <option value="reopened">已重开</option>
+                <option value="closed">已关闭</option>
+              </select>
+              <input id="bug-filter-module" type="text" placeholder="模块" aria-label="按模块筛选">
+              <input id="bug-filter-env" type="text" placeholder="目标环境" aria-label="按目标环境筛选">
+              <button type="submit" class="secondary compact">筛选</button>
+            </form>
+            <ul id="bug-center-list" class="bug-center-list" data-testid="bug-center-list" role="list" aria-label="Bug 列表">
+              <li class="bug-card" data-testid="bug-card" hidden></li>
+            </ul>
+            <p id="bug-center-summary" class="result-summary" role="status" aria-live="polite">Bug 中心就绪。</p>
+          </section>
+          <section class="panel bug-detail-panel" id="bug-detail-panel" data-testid="bug-detail" aria-label="Bug 详情">
+            <div class="section-heading">
+              <h2>Bug 详情</h2>
+              <span id="bug-status" data-testid="bug-status" class="bug-status neutral" role="status">未选择</span>
+            </div>
+            <div id="bug-detail-body" class="bug-detail-body">
+              <div class="empty">选择左侧 Bug 查看详情。</div>
+            </div>
+          </section>
+        </div>
+        <div class="bug-forms">
+          <form id="bug-report-form" class="panel stack" data-testid="bug-report-form" aria-label="提交问题反馈">
+            <h3>提交问题反馈</h3>
+            <label for="bug-report-module">模块</label>
+            <input id="bug-report-module" type="text" placeholder="module_key" required>
+            <label for="bug-report-symptom">症状</label>
+            <textarea id="bug-report-symptom" rows="2" placeholder="一句话反馈" required></textarea>
+            <label for="bug-report-env">目标环境</label>
+            <input id="bug-report-env" type="text" placeholder="staging" required>
+            <button type="submit" class="primary">提交反馈</button>
+          </form>
+          <form id="bug-retest-form" class="panel stack" data-testid="bug-retest-form" aria-label="目标版本复测">
+            <h3>目标版本复测</h3>
+            <label for="bug-retest-fix-task">修复任务 ID</label>
+            <input id="bug-retest-fix-task" type="text" placeholder="FIX-..." autocomplete="off">
+            <label for="bug-retest-sha">验证 Head SHA</label>
+            <input id="bug-retest-sha" type="text" class="mono" placeholder="40 位 SHA" autocomplete="off">
+            <label for="bug-retest-env">目标环境</label>
+            <input id="bug-retest-env" type="text" placeholder="staging">
+            <label for="bug-retest-verdict">结论</label>
+            <select id="bug-retest-verdict">
+              <option value="passed">通过</option>
+              <option value="failed">失败</option>
+            </select>
+            <label for="bug-retest-evidence">证据引用</label>
+            <input id="bug-retest-evidence" type="text" placeholder="evidence://..." autocomplete="off">
+            <label for="bug-retest-evidence-sha">证据哈希 SHA-256</label>
+            <input id="bug-retest-evidence-sha" type="text" class="mono" placeholder="64 位小写 hex" autocomplete="off">
+            <div class="row">
+              <button type="submit" class="secondary">提交复测</button>
+              <button type="button" id="bug-close-button" class="ghost">结案</button>
+              <button type="button" id="bug-reopen-button" class="ghost">重开</button>
+            </div>
+          </form>
+        </div>
       </div>
       <div id="view-outcomes" class="view hidden">
         <section class="panel"><div class="section-heading"><h2>成果</h2></div><p class="hint">成果与交付摘要将于后续切片提供（P7-S6）。</p></section>

@@ -1247,3 +1247,15 @@ class TaskBoardQuery(BaseModel):
     time_to: str | None = None
     limit: StrictInt = Field(default=50, ge=1, le=200)
     offset: StrictInt = Field(default=0, ge=0)
+
+
+class BugCenterQuery(BaseModel):
+    """P7-S5 Bug 中心查询参数（冻结契约 §3.4，extra=forbid）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    status: str | None = Field(default=None, max_length=64)
+    module_key: str | None = Field(default=None, max_length=64)
+    target_env: str | None = Field(default=None, max_length=200)
+    reporter_actor_id: str | None = Field(default=None, max_length=128)
+    limit: StrictInt = Field(default=50, ge=1, le=200)
+    offset: StrictInt = Field(default=0, ge=0)

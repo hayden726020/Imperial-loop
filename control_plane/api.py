@@ -22,6 +22,7 @@ from .schemas import (
     AttemptCreate,
     AttemptTransition,
     BootstrapRequest,
+    BugCenterQuery,
     BugCloseCreate,
     BugFixTaskCreate,
     BugReopenCreate,
@@ -2587,6 +2588,37 @@ def task_board_route(
         priority=query.priority, status=query.status,
         time_from=query.time_from, time_to=query.time_to,
         limit=query.limit, offset=query.offset)
+
+
+@router.get("/projects/{project_id}/bug-center")
+def bug_center_route(
+    project_id: str,
+    status: str | None = Query(default=None),
+    module_key: str | None = Query(default=None),
+    target_env: str | None = Query(default=None),
+    reporter_actor_id: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    query = BugCenterQuery(
+        status=status, module_key=module_key, target_env=target_env,
+        reporter_actor_id=reporter_actor_id, limit=limit, offset=offset)
+    return gui_views.get_bug_center(
+        service, actor, project_id,
+        status=query.status, module_key=query.module_key,
+        target_env=query.target_env, reporter_actor_id=query.reporter_actor_id,
+        limit=query.limit, offset=query.offset)
+
+
+@router.get("/bug-cases/{case_id}/detail")
+def bug_case_detail_route(
+    case_id: str,
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return gui_views.get_bug_case_detail(service, actor, case_id)
 
 
 @router.get("/tasks/{task_id}/graph")

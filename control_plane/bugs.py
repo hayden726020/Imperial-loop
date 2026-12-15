@@ -33,6 +33,7 @@ from .service import (
     ACTION_ROLES,
     PROJECT_ROLE_CAP,
     SUPREME,
+    TESTER,
     ActorContext,
     DomainError,
     _task,
@@ -309,6 +310,23 @@ def _member_or_404(service, session, actor: ActorContext, project_id: str) -> No
         raise DomainError("not_found", "object not found", 404)
 
 
+def _is_project_member(session, actor: ActorContext, project_id: str) -> bool:
+    """只读判断 actor 是否为项目成员（SUPREME 视作成员），不抛异常。
+
+    R5 防探测：缺失对象与非成员一律归入 ``missing`` 分支，与“存在但未授权”
+    共用同一 404 错误码与文案，避免通过错误差异探测对象存在性。
+    """
+    if actor.actor_type == SUPREME:
+        return True
+    membership = session.execute(
+        select(ProjectMembership).where(
+            ProjectMembership.project_id == project_id,
+            ProjectMembership.actor_id == actor.actor_id,
+        )
+    ).scalar_one_or_none()
+    return membership is not None
+
+
 def _authorize_readonly(
     service, session, actor: ActorContext, action: str, project_id: str | None
 ) -> None:
@@ -563,10 +581,16 @@ def list_reports(
     with service.database.session() as session:
         service._require(session, Project, project_id, "project")
         service._authorize(session, actor, "bug.report.read", project_id)
+        from . import gui_views
+
+        query = select(BugReport).where(BugReport.project_id == project_id)
+        if gui_views._is_restricted_tester(session, actor, project_id):
+            authorized = gui_views._bug_authorized_case_ids(session, actor, project_id)
+            if not authorized:
+                return {"items": [], "limit": limit, "offset": offset}
+            query = query.where(BugReport.case_id.in_(authorized))
         rows = session.execute(
-            select(BugReport)
-            .where(BugReport.project_id == project_id)
-            .order_by(BugReport.created_at.asc(), BugReport.id.asc())
+            query.order_by(BugReport.created_at.asc(), BugReport.id.asc())
             .offset(offset)
             .limit(limit)
         ).scalars().all()
@@ -574,13 +598,31 @@ def list_reports(
 
 
 def get_report(service, actor: ActorContext, report_id: str) -> dict:
+    missing = False
+    denied = False
+    payload = None
     with service.database.session() as session:
         report = session.get(BugReport, report_id)
-        if report is None:
-            raise DomainError("not_found", "bug report not found", 404)
-        _member_or_404(service, session, actor, report.project_id)
-        service._authorize(session, actor, "bug.report.read", report.project_id)
-        return {"report": _report_view(report)}
+        if report is None or not _is_project_member(session, actor, report.project_id):
+            missing = True
+        else:
+            from . import gui_views
+
+            if gui_views._is_restricted_tester(session, actor, report.project_id):
+                if report.case_id not in gui_views._bug_authorized_case_ids(
+                        session, actor, report.project_id):
+                    denied = True
+            if not denied:
+                service._authorize(session, actor, "bug.report.read", report.project_id)
+                payload = {"report": _report_view(report)}
+    if missing:
+        raise DomainError("not_found", "bug report not found", 404)
+    if denied:
+        from . import gui_views
+
+        gui_views.audit_restricted_forbidden(service, actor, "bug.report.read")
+        raise DomainError("not_found", "bug report not found", 404)
+    return payload
 
 
 def list_cases(
@@ -596,7 +638,14 @@ def list_cases(
     with service.database.session() as session:
         service._require(session, Project, project_id, "project")
         service._authorize(session, actor, "bug.report.read", project_id)
+        from . import gui_views
+
         query = select(BugCase).where(BugCase.project_id == project_id)
+        if gui_views._is_restricted_tester(session, actor, project_id):
+            authorized = gui_views._bug_authorized_case_ids(session, actor, project_id)
+            if not authorized:
+                return {"items": [], "limit": limit, "offset": offset}
+            query = query.where(BugCase.id.in_(authorized))
         if status is not None:
             query = query.where(BugCase.status == status)
         if module_key is not None:
@@ -610,38 +659,97 @@ def list_cases(
 
 
 def _require_case(service, session, actor: ActorContext, case_id: str) -> BugCase:
+    # P1-1：非成员即便拥有全局角色，缺失与「存在但非成员」一律统一
+    # ``not_found / bug case not found``，不再返回可区分的 ``object not found``，
+    # 避免非受限调用者借错误文案差异探测 case 存在性。
     case = session.get(BugCase, case_id)
-    if case is None:
+    if case is None or not _is_project_member(session, actor, case.project_id):
         raise DomainError("not_found", "bug case not found", 404)
-    _member_or_404(service, session, actor, case.project_id)
     return case
 
 
-def get_case(service, actor: ActorContext, case_id: str) -> dict:
+def _precheck_restricted_case_write(
+    service, actor: ActorContext, case_id: str, action: str
+) -> None:
+    """写入口防探测前置校验（只读会话内判定，退出后再抛 404 / 落锁外审计）。
+
+    受限测试员调用写入口时：缺失 / 非成员 / 存在但不在 ``_bug_authorized_case_ids``
+    一律统一 ``DomainError("not_found", "bug case not found", 404)``，响应不含 case_id
+    或标题，杜绝通过状态码/错误码/文案差异探测已结案/未授权 case 的存在性；仅
+    「对象存在、是项目成员且不在授权集合」时锁外落一条 ``auth.forbidden`` 审计
+    （``project_id=None``、``object_id=actor.actor_id``、``attempted_action=action``）。
+    非受限 actor 不受影响：缺失交由后续写事务 ``_require_case`` 处理，保持既有语义。
+    """
+    from . import gui_views
+
+    missing = False
+    denied = False
     with service.database.session() as session:
-        case = _require_case(service, session, actor, case_id)
-        service._authorize(session, actor, "bug.report.read", case.project_id)
-        reports = session.execute(
-            select(BugReport)
-            .where(BugReport.case_id == case.id)
-            .order_by(BugReport.created_at.asc(), BugReport.id.asc())
-        ).scalars().all()
-        links = session.execute(
-            select(BugCaseFixTask)
-            .where(BugCaseFixTask.bug_case_id == case.id)
-            .order_by(BugCaseFixTask.fix_round.asc())
-        ).scalars().all()
-        retests = session.execute(
-            select(BugRetestRecord)
-            .where(BugRetestRecord.bug_case_id == case.id)
-            .order_by(BugRetestRecord.retest_round.asc(), BugRetestRecord.created_at.asc())
-        ).scalars().all()
-        return {
-            "case": _case_view(case),
-            "reports": [_report_view(row) for row in reports],
-            "fix_tasks": [_link_view(row) for row in links],
-            "retests": [_retest_view(row) for row in retests],
-        }
+        case = session.get(BugCase, case_id)
+        if case is None:
+            # 全局受限测试员（actor_type==TESTER）对缺失 id 也须与未授权统一 404，
+            # 不得落入写事务从而返回可区分的错误；其余角色交由写事务处理。
+            if actor.actor_type == TESTER:
+                missing = True
+        elif gui_views._is_restricted_tester(session, actor, case.project_id):
+            if not _is_project_member(session, actor, case.project_id):
+                missing = True
+            elif case.id not in gui_views._bug_authorized_case_ids(
+                    session, actor, case.project_id):
+                denied = True
+    if missing:
+        raise DomainError("not_found", "bug case not found", 404)
+    if denied:
+        gui_views.audit_restricted_forbidden(service, actor, action)
+        raise DomainError("not_found", "bug case not found", 404)
+
+
+def get_case(service, actor: ActorContext, case_id: str) -> dict:
+    missing = False
+    denied = False
+    payload = None
+    with service.database.session() as session:
+        case = session.get(BugCase, case_id)
+        if case is None or not _is_project_member(session, actor, case.project_id):
+            missing = True
+        else:
+            from . import gui_views
+
+            if gui_views._is_restricted_tester(session, actor, case.project_id):
+                if case.id not in gui_views._bug_authorized_case_ids(
+                        session, actor, case.project_id):
+                    denied = True
+            if not denied:
+                service._authorize(session, actor, "bug.report.read", case.project_id)
+                reports = session.execute(
+                    select(BugReport)
+                    .where(BugReport.case_id == case.id)
+                    .order_by(BugReport.created_at.asc(), BugReport.id.asc())
+                ).scalars().all()
+                links = session.execute(
+                    select(BugCaseFixTask)
+                    .where(BugCaseFixTask.bug_case_id == case.id)
+                    .order_by(BugCaseFixTask.fix_round.asc())
+                ).scalars().all()
+                retests = session.execute(
+                    select(BugRetestRecord)
+                    .where(BugRetestRecord.bug_case_id == case.id)
+                    .order_by(BugRetestRecord.retest_round.asc(), BugRetestRecord.created_at.asc())
+                ).scalars().all()
+                payload = {
+                    "case": _case_view(case),
+                    "reports": [_report_view(row) for row in reports],
+                    "fix_tasks": [_link_view(row) for row in links],
+                    "retests": [_retest_view(row) for row in retests],
+                }
+    if missing:
+        raise DomainError("not_found", "bug case not found", 404)
+    if denied:
+        from . import gui_views
+
+        gui_views.audit_restricted_forbidden(service, actor, "bug.report.read")
+        raise DomainError("not_found", "bug case not found", 404)
+    return payload
 
 
 def _target_env_of_case(session, case_id: str) -> str:
@@ -752,6 +860,12 @@ def _create_fix_task_locked(
 def dispatch_fix_task(
     service, actor: ActorContext, case_id: str, *, payload: dict, idempotency_key: str | None
 ) -> dict:
+    # 任何 DB / case 读取前先做全局角色预检：TESTER 等无权角色对缺失与存在 case
+    # 均直接 403（锁外 auth.forbidden），杜绝通过 404/403 差异探测存在性。
+    service._precheck_actor_type(actor, "bug.fix.dispatch")
+    # 进写事务前走只读受限范围预检，覆盖 actor_type==AGENT 且 project_role=="tester"
+    # 的项目级受限测试员，避免其在 CASE-NOPE 404 vs CASE-OTHER 403 间探测。
+    _precheck_restricted_case_write(service, actor, case_id, "bug.fix.dispatch")
     with service.database.session() as session, session.begin():
         case = _require_case(service, session, actor, case_id)
         service._authorize(session, actor, "bug.fix.dispatch", case.project_id)
@@ -834,15 +948,36 @@ def dispatch_fix_task(
 
 
 def list_fix_tasks(service, actor: ActorContext, case_id: str) -> dict:
+    missing = False
+    denied = False
+    payload = None
     with service.database.session() as session:
-        case = _require_case(service, session, actor, case_id)
-        service._authorize(session, actor, "bug.report.read", case.project_id)
-        rows = session.execute(
-            select(BugCaseFixTask)
-            .where(BugCaseFixTask.bug_case_id == case.id)
-            .order_by(BugCaseFixTask.fix_round.asc())
-        ).scalars().all()
-        return {"items": [_link_view(row) for row in rows]}
+        case = session.get(BugCase, case_id)
+        if case is None or not _is_project_member(session, actor, case.project_id):
+            missing = True
+        else:
+            from . import gui_views
+
+            if gui_views._is_restricted_tester(session, actor, case.project_id):
+                if case.id not in gui_views._bug_authorized_case_ids(
+                        session, actor, case.project_id):
+                    denied = True
+            if not denied:
+                service._authorize(session, actor, "bug.report.read", case.project_id)
+                rows = session.execute(
+                    select(BugCaseFixTask)
+                    .where(BugCaseFixTask.bug_case_id == case.id)
+                    .order_by(BugCaseFixTask.fix_round.asc())
+                ).scalars().all()
+                payload = {"items": [_link_view(row) for row in rows]}
+    if missing:
+        raise DomainError("not_found", "bug case not found", 404)
+    if denied:
+        from . import gui_views
+
+        gui_views.audit_restricted_forbidden(service, actor, "bug.report.read")
+        raise DomainError("not_found", "bug case not found", 404)
+    return payload
 
 
 def bind_bug_target_release(
@@ -853,10 +988,32 @@ def bind_bug_target_release(
         raise DomainError("idempotency_key_required", "Idempotency-Key is required", 422)
     payload = _normalize_target_release_payload(payload)
     verified_input = payload["verified_head_sha"]
+    project_id = None
+    missing = False
+    denied = False
     with service.database.session() as session:
-        case = _require_case(service, session, actor, case_id)
-        project_id = case.project_id
-        _authorize_readonly(service, session, actor, "bug.target.bind", project_id)
+        from . import gui_views
+
+        case = session.get(BugCase, case_id)
+        if case is None:
+            if actor.actor_type == TESTER:
+                missing = True
+        elif gui_views._is_restricted_tester(session, actor, case.project_id):
+            if not _is_project_member(session, actor, case.project_id):
+                missing = True
+            elif case.id not in gui_views._bug_authorized_case_ids(
+                    session, actor, case.project_id):
+                denied = True
+        if case is not None and not missing and not denied:
+            project_id = case.project_id
+            _authorize_readonly(service, session, actor, "bug.target.bind", project_id)
+    if missing:
+        raise DomainError("not_found", "bug case not found", 404)
+    if denied:
+        from . import gui_views
+
+        gui_views.audit_restricted_forbidden(service, actor, "bug.target.bind")
+        raise DomainError("not_found", "bug case not found", 404)
     request_payload = {
         "case_id": case_id,
         "actor_id": actor.actor_id,
@@ -1030,30 +1187,58 @@ def list_bug_target_releases(
         raise DomainError("validation_error", "limit is invalid", 422)
     if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
         raise DomainError("validation_error", "offset is invalid", 422)
+    missing = False
+    denied = False
+    payload = None
     with service.database.session() as session:
-        case = _require_case(service, session, actor, case_id)
-        _authorize_readonly(service, session, actor, "bug.target.read", case.project_id)
-        rows = session.execute(
-            select(BugTargetRelease)
-            .where(BugTargetRelease.bug_case_id == case.id)
-            .order_by(
-                BugTargetRelease.fix_round.asc(),
-                BugTargetRelease.bound_at.asc(),
-                BugTargetRelease.id.asc(),
-            )
-            .offset(offset)
-            .limit(limit)
-        ).scalars().all()
-        return {
-            "items": [_target_release_view(row) for row in rows],
-            "limit": limit,
-            "offset": offset,
-        }
+        case = session.get(BugCase, case_id)
+        if case is None or not _is_project_member(session, actor, case.project_id):
+            missing = True
+        else:
+            from . import gui_views
+
+            if gui_views._is_restricted_tester(session, actor, case.project_id):
+                if case.id not in gui_views._bug_authorized_case_ids(
+                        session, actor, case.project_id):
+                    denied = True
+            if not denied:
+                _authorize_readonly(
+                    service, session, actor, "bug.target.read", case.project_id
+                )
+                rows = session.execute(
+                    select(BugTargetRelease)
+                    .where(BugTargetRelease.bug_case_id == case.id)
+                    .order_by(
+                        BugTargetRelease.fix_round.asc(),
+                        BugTargetRelease.bound_at.asc(),
+                        BugTargetRelease.id.asc(),
+                    )
+                    .offset(offset)
+                    .limit(limit)
+                ).scalars().all()
+                payload = {
+                    "items": [_target_release_view(row) for row in rows],
+                    "limit": limit,
+                    "offset": offset,
+                }
+    if missing:
+        raise DomainError("not_found", "bug case not found", 404)
+    if denied:
+        from . import gui_views
+
+        gui_views.audit_restricted_forbidden(service, actor, "bug.target.read")
+        raise DomainError("not_found", "bug case not found", 404)
+    return payload
 
 
 def submit_retest(
     service, actor: ActorContext, case_id: str, *, payload: dict, idempotency_key: str | None
 ) -> dict:
+    # P1-1：非受限调用者写入口防探测——任何 DB/case 读取前先做全局角色预检，
+    # 无权角色（DEVELOPER/AGENT/WORKER 等）对缺失与存在 case 一律直接 403，
+    # 杜绝以 404/403 差异探测存在性。
+    service._precheck_actor_type(actor, "bug.retest.create")
+    _precheck_restricted_case_write(service, actor, case_id, "bug.retest.create")
     project_id = ""
     try:
         with service.database.session() as session, session.begin():
@@ -1251,18 +1436,39 @@ def submit_retest(
 def list_retests(
     service, actor: ActorContext, case_id: str, *, retest_round: int | None
 ) -> dict:
+    missing = False
+    denied = False
+    payload = None
     with service.database.session() as session:
-        case = _require_case(service, session, actor, case_id)
-        service._authorize(session, actor, "bug.report.read", case.project_id)
-        query = select(BugRetestRecord).where(BugRetestRecord.bug_case_id == case.id)
-        if retest_round is not None:
-            query = query.where(BugRetestRecord.retest_round == retest_round)
-        rows = session.execute(
-            query.order_by(
-                BugRetestRecord.retest_round.asc(), BugRetestRecord.created_at.asc()
-            )
-        ).scalars().all()
-        return {"items": [_retest_view(row) for row in rows]}
+        case = session.get(BugCase, case_id)
+        if case is None or not _is_project_member(session, actor, case.project_id):
+            missing = True
+        else:
+            from . import gui_views
+
+            if gui_views._is_restricted_tester(session, actor, case.project_id):
+                if case.id not in gui_views._bug_authorized_case_ids(
+                        session, actor, case.project_id):
+                    denied = True
+            if not denied:
+                service._authorize(session, actor, "bug.report.read", case.project_id)
+                query = select(BugRetestRecord).where(BugRetestRecord.bug_case_id == case.id)
+                if retest_round is not None:
+                    query = query.where(BugRetestRecord.retest_round == retest_round)
+                rows = session.execute(
+                    query.order_by(
+                        BugRetestRecord.retest_round.asc(), BugRetestRecord.created_at.asc()
+                    )
+                ).scalars().all()
+                payload = {"items": [_retest_view(row) for row in rows]}
+    if missing:
+        raise DomainError("not_found", "bug case not found", 404)
+    if denied:
+        from . import gui_views
+
+        gui_views.audit_restricted_forbidden(service, actor, "bug.report.read")
+        raise DomainError("not_found", "bug case not found", 404)
+    return payload
 
 
 def _require_merged_fix_task(service, session, case: BugCase, fix_task_id: str):
@@ -1284,6 +1490,10 @@ def _require_merged_fix_task(service, session, case: BugCase, fix_task_id: str):
 def close_case(
     service, actor: ActorContext, case_id: str, *, payload: dict, idempotency_key: str | None
 ) -> dict:
+    # P1-1：非受限调用者写入口防探测——任何 DB/case 读取前先做全局角色预检，
+    # 无权角色对缺失与存在 case 一律直接 403，杜绝以 404/403 差异探测存在性。
+    service._precheck_actor_type(actor, "bug.close")
+    _precheck_restricted_case_write(service, actor, case_id, "bug.close")
     project_id = ""
     try:
         with service.database.session() as session, session.begin():
@@ -1426,6 +1636,12 @@ def close_case(
 def reopen_case(
     service, actor: ActorContext, case_id: str, *, payload: dict, idempotency_key: str | None
 ) -> dict:
+    # P1-1：非受限调用者写入口防探测——任何 DB/case 读取前先做全局角色预检，
+    # 无权角色对缺失与存在 case 一律直接 403，杜绝以 404/403 差异探测存在性。
+    service._precheck_actor_type(actor, "bug.reopen")
+    # P0-1：受限测试员重开前先在只读会话内校验存在性/成员/授权集合；缺失、非成员、
+    # 存在但未授权统一 404（不含 case_id/标题），仅未授权侧锁外落 auth.forbidden。
+    _precheck_restricted_case_write(service, actor, case_id, "bug.reopen")
     with service.database.session() as session, session.begin():
         case = _require_case(service, session, actor, case_id)
         service._authorize(session, actor, "bug.reopen", case.project_id)

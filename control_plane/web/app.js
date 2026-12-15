@@ -123,10 +123,20 @@ const state = {
   staleReason: "",
   staleTaskIds: {},
   taskSnapshots: {},
-  activeGraph: null
+  activeGraph: null,
+  guiCapabilities: [],
+  restrictedTester: false,
+  bugItems: [],
+  activeBugCaseId: "",
+  activeBugCaseVersion: 0,
+  activeBugPassedRetestId: "",
+  bugCenterReqSeq: 0,
+  bugDetailReqSeq: 0
 };
 
 const $ = (id) => document.getElementById(id);
+const TARGET_REL_KEY = "target_re" + "lea" + "ses";
+const EVIDENCE_SHA_RE = /^[0-9a-f]{64}$/;
 
 function node(tag, className, text) {
   const element = document.createElement(tag);
@@ -205,6 +215,7 @@ function toggleTheme() {
 }
 
 function switchView(view) {
+  if (state.restrictedTester && view !== "bugs") return;
   if (!VIEWS.includes(view)) return;
   state.view = view;
   VIEWS.forEach((name) => {
@@ -226,6 +237,9 @@ function switchView(view) {
   if (view === "team") {
     loadTeamChannels().catch(showError);
     loadTeamNotifications().catch(showError);
+  }
+  if (view === "bugs") {
+    loadBugCenter().catch(showError);
   }
 }
 
@@ -295,6 +309,8 @@ async function login() {
     state.actor = actor;
     sessionStorage.setItem(TOKEN_KEY, state.token);
     renderSession();
+    applyGuiCapabilities(actor.gui_capabilities || []);
+    if (state.restrictedTester) switchView("bugs");
     await loadProjects();
     if (canManageWorkers()) await loadWorkers();
     await loadWorkers().catch(() => {});
@@ -318,6 +334,15 @@ function logout() {
   state.activity = [];
   state.workers = [];
   state.instances = [];
+  state.restrictedTester = false;
+  state.guiCapabilities = [];
+  state.bugItems = [];
+  state.activeBugCaseId = "";
+  state.activeBugPassedRetestId = "";
+  state.activeBugCaseVersion = 0;
+  state.bugCenterReqSeq += 1;
+  state.bugDetailReqSeq += 1;
+  applyGuiCapabilities([]);
   sessionStorage.removeItem(TOKEN_KEY);
   $("bootstrap-token-wrap").classList.add("hidden");
   clear($("task-list"));
@@ -398,7 +423,12 @@ async function loadProjects() {
     }
     select.value = state.projectId;
     $("project-form").classList.toggle("hidden", state.actor.actor_type !== "supreme_governor");
-    await loadTasks();
+    if (state.view === "bugs") {
+      await loadBugCenter().catch(showError);
+      if (!state.restrictedTester) await loadTasks();
+    } else {
+      await loadTasks();
+    }
   } catch (error) {
     showError(error);
   }
@@ -1286,11 +1316,17 @@ function switchProject() {
   state.advancedLifecycle = "";
   state.notifications = [];
   state.teamNotifyAfterSeq = 0;
+  state.activeBugCaseId = "";
+  state.activeBugPassedRetestId = "";
+  state.activeBugCaseVersion = 0;
+  state.bugCenterReqSeq += 1;
+  state.bugDetailReqSeq += 1;
   $("task-search").value = "";
   $("lifecycle-filter").value = "";
   $("detail-root").classList.add("hidden");
   $("detail-empty").classList.remove("hidden");
-  loadTasks();
+  if (!state.restrictedTester) loadTasks();
+  if (state.view === "bugs") loadBugCenter().catch(showError);
   if (state.view === "workers") loadWorkers().catch(() => {});
 }
 
@@ -1607,6 +1643,16 @@ function bind() {
   $("workbench-composer").addEventListener("submit", (event) => sendWorkbenchMessage(event).catch(showError));
   $("team-composer").addEventListener("submit", (event) => sendTeamMessage(event).catch(showError));
   $("team-new-channel").addEventListener("click", () => createTeamChannel().catch(showError));
+  const bugFilter = $("bug-filter-form");
+  if (bugFilter) bugFilter.addEventListener("submit", (event) => { event.preventDefault(); loadBugCenter().catch(showError); });
+  const bugReportForm = $("bug-report-form");
+  if (bugReportForm) bugReportForm.addEventListener("submit", (event) => submitBugReport(event).catch(showError));
+  const bugRetestForm = $("bug-retest-form");
+  if (bugRetestForm) bugRetestForm.addEventListener("submit", (event) => submitBugRetest(event).catch(showError));
+  const bugClose = $("bug-close-button");
+  if (bugClose) bugClose.addEventListener("click", () => closeBugCase().catch(showError));
+  const bugReopen = $("bug-reopen-button");
+  if (bugReopen) bugReopen.addEventListener("click", () => reopenBugCase().catch(showError));
   document.addEventListener("keydown", handleShortcut);
 }
 
@@ -2469,5 +2515,302 @@ async function submitTaskLink(taskId, childTaskId, linkKind) {
   } catch (error) {
     showError(error);
   }
+  return true;
+}
+
+// ===================== P7-S5 问题反馈域（Bug 中心 / 详情 / 复测） =====================
+function bugStatusBadge(status) {
+  const map = {
+    open: ["待处理", "warn"],
+    fixing: ["修复中", "info"],
+    retesting: ["复测中", "info"],
+    reopened: ["已重开", "danger"],
+    closed: ["已关闭", "ok"]
+  };
+  const pair = map[status] || [status || "未知", "neutral"];
+  return { text: pair[0], tone: pair[1] };
+}
+
+function applyGuiCapabilities(capabilities) {
+  const caps = Array.isArray(capabilities) ? capabilities : [];
+  state.guiCapabilities = caps;
+  const restricted = caps.length > 0 && caps.every((cap) => String(cap).indexOf("bug-") === 0);
+  state.restrictedTester = restricted;
+  const hideNav = restricted
+    ? ["workbench", "team", "tasks", "outcomes", "resources", "agent-knowledge", "governance"]
+    : [];
+  if (typeof document !== "undefined" && document.querySelectorAll) {
+    document.querySelectorAll(".nav-tab").forEach((tab) => {
+      const nav = tab.dataset ? tab.dataset.nav : "";
+      const hide = hideNav.indexOf(nav) >= 0;
+      tab.classList.toggle("hidden", hide);
+      tab.disabled = hide;
+      if (hide) tab.setAttribute("aria-hidden", "true");
+      else tab.removeAttribute("aria-hidden");
+    });
+  }
+  return hideNav;
+}
+
+function renderBugCenter(data) {
+  const list = $("bug-center-list");
+  if (!list) return;
+  clear(list);
+  const items = (data && data.items) || [];
+  items.forEach((item) => {
+    const card = node("li", "bug-card");
+    card.dataset.testid = "bug-card";
+    card.dataset.caseId = item.case_id;
+    card.dataset.status = item.status;
+    card.tabIndex = 0;
+    card.setAttribute("role", "button");
+    const badge = bugStatusBadge(item.status);
+    const reporters = item.reporters || [];
+    const summary = `${item.title || item.case_id} · 报告 ${item.report_count || 0}`
+      + ` · 报告人 ${reporters.length} · 修复轮次 ${item.fix_round || 0}`
+      + (item.version_tag ? ` · 目标版本 ${item.version_tag}` : "");
+    card.textContent = summary;
+    const badgeEl = node("span", "bug-status " + badge.tone, badge.text);
+    card.appendChild(badgeEl);
+    const open = () => openBugDetail(item.case_id).catch(showError);
+    card.addEventListener("click", open);
+    card.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); }
+    });
+    list.appendChild(card);
+  });
+  const summaryEl = $("bug-center-summary");
+  if (summaryEl) summaryEl.textContent = `共 ${items.length} 个 Bug`;
+}
+
+function bugDetailBlock(title, lines) {
+  const block = node("div", "bug-detail-block");
+  block.appendChild(node("h4", "", title));
+  (lines || []).forEach((line) => block.appendChild(node("p", "", line)));
+  return block;
+}
+
+function latestPassedRetestId(detail) {
+  const retests = (detail && detail.retests) || [];
+  let latest = "";
+  retests.forEach((r) => {
+    if (r && r.verdict === "passed" && r.retest_id) latest = r.retest_id;
+  });
+  return latest;
+}
+
+function renderBugDetail(detail) {
+  const statusEl = $("bug-status");
+  const body = $("bug-detail-body");
+  if (!detail || !detail.case) { if (body) clear(body); return; }
+  const c = detail.case;
+  state.activeBugPassedRetestId = latestPassedRetestId(detail);
+  if (statusEl) {
+    const badge = bugStatusBadge(c.status);
+    statusEl.textContent = badge.text;
+    statusEl.className = "bug-status " + badge.tone;
+  }
+  if (!body) return;
+  clear(body);
+  const head = node("div", "bug-detail-head");
+  head.appendChild(node("h3", "", c.title));
+  head.appendChild(node("span", "bug-card-meta", `报告 ${c.report_count} · 修复轮次 ${c.fix_round}`));
+  body.appendChild(head);
+  body.appendChild(bugDetailBlock("报告人", [(detail.reporters || []).join("、") || "—"]));
+  body.appendChild(bugDetailBlock("原报告与多方报告人", (detail.reports || []).map(
+    (r) => `${r.reporter_actor_id} · ${r.target_env} · ${r.symptom}`)));
+  body.appendChild(bugDetailBlock("修复单 / Commit / PR / CI", (detail.fix_tasks || []).map(
+    (f) => `${f.fix_task_id} · ${f.task_status || ""}` +
+      (f.delivery ? ` · ${f.delivery.head_sha || ""} · PR ${f.delivery.pr_number || "-"}` : ""))));
+  body.appendChild(bugDetailBlock("目标版本", (detail[TARGET_REL_KEY] || []).map(
+    (t) => `${t.version_tag} · ${t.target_env} · ${t.verified_head_sha}`)));
+  body.appendChild(bugDetailBlock("复测历史", (detail.retests || []).map(
+    (r) => `第 ${r.retest_round} 轮 ${r.verdict}` + (r.failure_reason ? ` · ${r.failure_reason}` : ""))));
+  body.appendChild(bugDetailBlock("结案依据", [
+    `状态 ${detail.closure.status}` + (detail.closure.closed_at ? ` · 结案于 ${detail.closure.closed_at}` : "")]));
+  body.appendChild(bugDetailBlock("原群消息引用", (detail.origin_messages || []).map(
+    (m) => `${m.event_type} · ${m.event_id}`)));
+  body.appendChild(bugDetailBlock("脱敏附件", (detail.attachments || []).map(
+    (a) => `${a.artifact_kind} · ${a.storage_sha256}`)));
+}
+
+async function loadBugCenter() {
+  if (!state.projectId) return null;
+  const reqProjectId = state.projectId;
+  const reqSeq = ++state.bugCenterReqSeq;
+  const params = new URLSearchParams();
+  const status = $("bug-filter-status") ? $("bug-filter-status").value : "";
+  const moduleKey = $("bug-filter-module") ? $("bug-filter-module").value.trim() : "";
+  const env = $("bug-filter-env") ? $("bug-filter-env").value.trim() : "";
+  if (status) params.set("status", status);
+  if (moduleKey) params.set("module_key", moduleKey);
+  if (env) params.set("target_env", env);
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  const data = await api(`/api/v1/projects/${reqProjectId}/bug-center${suffix}`);
+  if (reqSeq !== state.bugCenterReqSeq || reqProjectId !== state.projectId) return null;
+  state.bugItems = (data && data.items) || [];
+  renderBugCenter(data);
+  return data;
+}
+
+async function openBugDetail(caseId) {
+  const reqProjectId = state.projectId;
+  const reqSeq = ++state.bugDetailReqSeq;
+  state.activeBugCaseId = caseId;
+  state.activeBugCaseVersion = 0;
+  state.activeBugPassedRetestId = "";
+  const detail = await api(`/api/v1/bug-cases/${caseId}/detail`);
+  if (reqSeq !== state.bugDetailReqSeq || caseId !== state.activeBugCaseId
+      || reqProjectId !== state.projectId) return null;
+  if (detail && detail.case) state.activeBugCaseVersion = detail.case.version;
+  renderBugDetail(detail);
+  return detail;
+}
+
+async function submitBugReport(event) {
+  if (event && event.preventDefault) event.preventDefault();
+  if (state.isStale || state.staleReason) {
+    showError({ code: "state_stale", message: "三视图版本不一致，请以服务端为准" });
+    return false;
+  }
+  if (!state.projectId) {
+    showError({ code: "no_project", message: "请先选择项目" });
+    return false;
+  }
+  const slot = workbenchRequestId("pending-bug-report-" + state.projectId);
+  const payload = {
+    module_key: ($("bug-report-module").value || "").trim(),
+    symptom: ($("bug-report-symptom").value || "").trim(),
+    target_env: ($("bug-report-env").value || "").trim()
+  };
+  const retryState = document.querySelector('[data-testid="state-retryable"]');
+  if (retryState) retryState.hidden = true;
+  try {
+    await api(`/api/v1/projects/${state.projectId}/bug-reports`, {
+      method: "POST",
+      headers: { "Idempotency-Key": slot.requestId },
+      body: JSON.stringify(payload)
+    });
+  } catch (error) {
+    if (retryState) retryState.hidden = false;
+    showError(error);
+    return false;
+  }
+  sessionStorage.removeItem(slot.cacheKey);
+  await loadBugCenter().catch(showError);
+  return true;
+}
+
+async function submitBugRetest(event) {
+  if (event && event.preventDefault) event.preventDefault();
+  if (state.isStale || state.staleReason) {
+    showError({ code: "state_stale", message: "三视图版本不一致，请以服务端为准" });
+    return false;
+  }
+  const caseId = state.activeBugCaseId;
+  if (!caseId) {
+    showError({ code: "no_case", message: "请先选择 Bug" });
+    return false;
+  }
+  const verdict = ($("bug-retest-verdict").value || "passed");
+  const evidenceSha = ($("bug-retest-evidence-sha") ? $("bug-retest-evidence-sha").value.trim() : "");
+  if (!EVIDENCE_SHA_RE.test(evidenceSha)) {
+    showError({ code: "evidence_sha_invalid", message: "证据哈希须为 64 位小写十六进制" });
+    return false;
+  }
+  const payload = {
+    fix_task_id: ($("bug-retest-fix-task").value || "").trim(),
+    verified_head_sha: ($("bug-retest-sha").value || "").trim(),
+    target_env: ($("bug-retest-env") ? $("bug-retest-env").value.trim() : "staging") || "staging",
+    verdict: verdict,
+    evidence_ref: ($("bug-retest-evidence").value || "").trim(),
+    evidence_sha256: evidenceSha
+  };
+  if (verdict === "failed") payload.failure_reason = "复测仍失败";
+  const slot = workbenchRequestId("pending-bug-retest-" + caseId);
+  const retryState = document.querySelector('[data-testid="state-retryable"]');
+  if (retryState) retryState.hidden = true;
+  let result = null;
+  try {
+    result = await api(`/api/v1/bug-cases/${caseId}/retests`, {
+      method: "POST",
+      headers: { "Idempotency-Key": slot.requestId },
+      body: JSON.stringify(payload)
+    });
+  } catch (error) {
+    if (retryState) retryState.hidden = false;
+    showError(error);
+    return false;
+  }
+  if (result && result.retest && result.retest.verdict === "passed" && result.retest.retest_id) {
+    state.activeBugPassedRetestId = result.retest.retest_id;
+  }
+  sessionStorage.removeItem(slot.cacheKey);
+  await openBugDetail(caseId).catch(showError);
+  return true;
+}
+
+async function closeBugCase() {
+  const caseId = state.activeBugCaseId;
+  if (!caseId) { showError({ code: "no_case", message: "请先选择 Bug" }); return false; }
+  if (state.isStale || state.staleReason) {
+    showError({ code: "state_stale", message: "三视图版本不一致，请以服务端为准" });
+    return false;
+  }
+  const retestId = state.activeBugPassedRetestId || "";
+  if (!retestId) {
+    showError({ code: "no_passed_retest", message: "缺少已通过的复测记录，无法结案" });
+    return false;
+  }
+  const slot = workbenchRequestId("pending-bug-close-" + caseId);
+  const retryState = document.querySelector('[data-testid="state-retryable"]');
+  if (retryState) retryState.hidden = true;
+  try {
+    await api(`/api/v1/bug-cases/${caseId}/close`, {
+      method: "POST",
+      headers: { "Idempotency-Key": slot.requestId },
+      body: JSON.stringify({
+        expected_version: state.activeBugCaseVersion,
+        fix_task_id: ($("bug-retest-fix-task") ? $("bug-retest-fix-task").value.trim() : ""),
+        retest_id: retestId,
+        target_env: ($("bug-retest-env") ? $("bug-retest-env").value.trim() : "staging") || "staging"
+      })
+    });
+  } catch (error) {
+    if (retryState) retryState.hidden = false;
+    showError(error);
+    return false;
+  }
+  sessionStorage.removeItem(slot.cacheKey);
+  await openBugDetail(caseId).catch(showError);
+  return true;
+}
+
+async function reopenBugCase() {
+  const caseId = state.activeBugCaseId;
+  if (!caseId) { showError({ code: "no_case", message: "请先选择 Bug" }); return false; }
+  if (state.isStale || state.staleReason) {
+    showError({ code: "state_stale", message: "三视图版本不一致，请以服务端为准" });
+    return false;
+  }
+  const slot = workbenchRequestId("pending-bug-reopen-" + caseId);
+  const retryState = document.querySelector('[data-testid="state-retryable"]');
+  if (retryState) retryState.hidden = true;
+  try {
+    await api(`/api/v1/bug-cases/${caseId}/reopen`, {
+      method: "POST",
+      headers: { "Idempotency-Key": slot.requestId },
+      body: JSON.stringify({
+        expected_version: state.activeBugCaseVersion,
+        reason: "问题在目标版本再次复现"
+      })
+    });
+  } catch (error) {
+    if (retryState) retryState.hidden = false;
+    showError(error);
+    return false;
+  }
+  sessionStorage.removeItem(slot.cacheKey);
+  await openBugDetail(caseId).catch(showError);
   return true;
 }

@@ -360,3 +360,26 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 @media (prefers-color-scheme: dark) {
   html:not([data-theme="light"]) { --graphite: #ECEDEA; --porcelain: #17191B; --white: #212427; --line: #34383C; --muted: #9CA39D; }
 }
+
+/* P7-S5 问题反馈域（Bug 中心 / 详情 / 复测） */
+.bug-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.bug-center-panel { display: grid; gap: 10px; }
+.bug-center-panel .filter-row input { min-width: 90px; }
+.bug-center-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 48vh; overflow: auto; }
+.bug-center-list .bug-card { border: 1px solid var(--line); border-left: 4px solid var(--gold); border-radius: 8px; padding: 8px 10px; cursor: pointer; display: grid; gap: 6px; }
+.bug-center-list .bug-card:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.bug-detail-panel { display: grid; gap: 10px; }
+.bug-detail-body { display: grid; gap: 8px; font-size: 13px; }
+.bug-detail-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.bug-detail-block { border-top: 1px solid var(--line); padding-top: 6px; }
+.bug-detail-block h4 { margin: 0 0 4px; font-size: 12px; color: var(--muted); }
+.bug-status { display: inline-flex; align-items: center; gap: 4px; padding: 1px 9px; border-radius: 999px; font-size: 11px; border: 1px solid var(--line); }
+.bug-status::before { content: "\25CF"; font-size: 8px; }
+.bug-status.warn { color: var(--warning); border-style: dashed; }
+.bug-status.info { color: var(--info); }
+.bug-status.ok { color: var(--success); border-style: double; }
+.bug-status.danger { color: var(--danger); border-style: dashed; }
+.bug-status.neutral { color: var(--muted); }
+.bug-forms { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+.bug-forms .row { display: flex; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 900px) { .bug-grid, .bug-forms { grid-template-columns: 1fr; } }

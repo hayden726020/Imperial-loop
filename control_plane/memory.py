@@ -47,6 +47,7 @@ from .models import (
 from .service import (
     PROJECT_ROLE_CAP,
     SUPREME,
+    TESTER,
     WORKER,
     ACTION_ROLES,
     ActorContext,
@@ -1180,10 +1181,51 @@ def spill_memory_artifact(
 
 def get_memory_artifact(service, actor: ActorContext, artifact_id: str) -> dict:
     service._precheck_actor_type(actor, "memory.artifact.read")
-    with service.database.session() as session, session.begin():
-        row = _load_artifact_for_actor(service, session, actor, artifact_id)
-        service._authorize(session, actor, "memory.artifact.read", row.project_id)
-        return _artifact_view(row)
+    missing = False
+    denied = False
+    view = None
+    with service.database.session() as session:
+        try:
+            row = _load_artifact_for_actor(service, session, actor, artifact_id)
+        except DomainError as exc:
+            if exc.code == "memory_artifact_not_found":
+                missing = True
+                row = None
+            else:
+                raise
+        if not missing:
+            role = None
+            if actor.actor_type != SUPREME:
+                membership = session.execute(
+                    select(ProjectMembership).where(
+                        ProjectMembership.project_id == row.project_id,
+                        ProjectMembership.actor_id == actor.actor_id,
+                    )
+                ).scalar_one_or_none()
+                role = membership.project_role if membership is not None else None
+            restricted = actor.actor_type == TESTER or role == "tester"
+            if restricted:
+                from . import gui_views
+
+                if not gui_views.bug_artifact_authorized(session, actor, row):
+                    denied = True
+                else:
+                    service._authorize(
+                        session, actor, "memory.artifact.read", row.project_id)
+                    view = _artifact_view(row)
+            else:
+                service._authorize(session, actor, "memory.artifact.read", row.project_id)
+                view = _artifact_view(row)
+    if missing:
+        raise DomainError(
+            "memory_artifact_not_found", "memory artifact not found", 404)
+    if denied:
+        from . import gui_views
+
+        gui_views.audit_restricted_forbidden(service, actor, "memory.artifact.read")
+        raise DomainError(
+            "memory_artifact_not_found", "memory artifact not found", 404)
+    return view
 
 
 def create_memory_reference(

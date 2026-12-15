@@ -257,6 +257,8 @@ ACTION_ROLES = {
     "task.link.write": {SUPREME, DEVELOPER, AGENT},
     "task.graph.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "gui.task_board.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "gui.bug_center.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "gui.bug_detail.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "chat.channel.create": {SUPREME, DEVELOPER},
     "chat.channel.update": {SUPREME, DEVELOPER},
     "chat.channel.read": {SUPREME, DEVELOPER, AGENT, WORKER},
@@ -9439,8 +9441,37 @@ class LedgerService:
         return cabinet.list_deliveries(self, actor, task_id, limit=limit, offset=offset)
 
     def get_delivery(self, actor: ActorContext, delivery_id: str) -> dict:
-        from . import cabinet
+        from . import cabinet, gui_views
+        from .team_chat import _restricted_tester
 
+        missing = False
+        denied = False
+        with self.database.session() as session:
+            row = session.get(GitDelivery, delivery_id)
+            if row is None:
+                missing = True
+            else:
+                task = session.get(Task, row.task_id)
+                project_id = task.project_id if task is not None else row.project_id
+                role = None
+                member_ok = actor.actor_type == SUPREME
+                if actor.actor_type != SUPREME:
+                    membership = session.execute(
+                        select(ProjectMembership).where(
+                            ProjectMembership.project_id == project_id,
+                            ProjectMembership.actor_id == actor.actor_id,
+                        )
+                    ).scalar_one_or_none()
+                    role = membership.project_role if membership is not None else None
+                    member_ok = membership is not None
+                if (member_ok and _restricted_tester(actor, role)
+                        and not gui_views.bug_delivery_authorized(session, actor, row)):
+                    denied = True
+        if missing:
+            raise DomainError("not_found", "delivery not found", 404)
+        if denied:
+            gui_views.audit_restricted_forbidden(self, actor, "git.delivery.read")
+            raise DomainError("not_found", "delivery not found", 404)
         return cabinet.get_delivery(self, actor, delivery_id)
 
     def create_merge(
@@ -10346,6 +10377,31 @@ class LedgerService:
         return bugs.list_bug_target_releases(
             self, actor, case_id, limit=limit, offset=offset
         )
+
+    def get_bug_center(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        status: str | None = None,
+        module_key: str | None = None,
+        target_env: str | None = None,
+        reporter_actor_id: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict:
+        from . import gui_views
+
+        return gui_views.get_bug_center(
+            self, actor, project_id,
+            status=status, module_key=module_key, target_env=target_env,
+            reporter_actor_id=reporter_actor_id, limit=limit, offset=offset,
+        )
+
+    def get_bug_case_detail(self, actor: ActorContext, case_id: str) -> dict:
+        from . import gui_views
+
+        return gui_views.get_bug_case_detail(self, actor, case_id)
 
     def submit_skill_security_review(
         self,
