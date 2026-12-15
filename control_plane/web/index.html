@@ -395,6 +395,22 @@
             </form>
           </details>
         </section>
+        <section class="panel resources-panel" aria-label="资源中心">
+          <div class="section-heading">
+            <h2>资源中心</h2>
+            <span class="hint">节点状态 · 排队队列 · 账号池（零凭据回显）· Token 三态（未知不当零）</span>
+          </div>
+          <p id="resources-summary" class="result-summary" role="status" aria-live="polite">资源概览加载中…</p>
+          <div id="resources-error" class="error-banner hidden" role="alert"></div>
+          <h3>节点状态</h3>
+          <div id="resources-nodes" data-testid="resources-nodes" class="resources-nodes" aria-label="节点状态"></div>
+          <h3>排队队列</h3>
+          <div id="resources-queue" data-testid="resources-queue" class="resources-queue" aria-label="排队队列"></div>
+          <h3>账号池</h3>
+          <div id="resources-accounts" data-testid="resources-accounts" class="resources-accounts" aria-label="账号池"></div>
+          <h3>Token 三态看板</h3>
+          <div id="resources-token-board" data-testid="resources-token-board" class="token-board" aria-label="Token 三态看板"></div>
+        </section>
       </div>
 
       <div id="view-team" class="view hidden">
@@ -499,10 +515,56 @@
         </div>
       </div>
       <div id="view-outcomes" class="view hidden">
-        <section class="panel"><div class="section-heading"><h2>成果</h2></div><p class="hint">成果与交付摘要将于后续切片提供（P7-S6）。</p></section>
+        <section class="panel outcomes-panel" aria-label="成果中心">
+          <div class="section-heading">
+            <h2>成果中心</h2>
+            <button type="button" id="outcomes-refresh" class="ghost compact">刷新</button>
+            <span class="hint">交付摘要 · diff 统计 · 证据 · 构建/发布/回滚/交接链</span>
+          </div>
+          <p id="outcomes-summary" class="result-summary" role="status" aria-live="polite">成果加载中…</p>
+          <div id="outcome-error" class="error-banner hidden" role="alert"></div>
+          <div id="outcome-risk-banner" class="outcome-risk-banner hidden" role="alert"></div>
+          <ul id="outcome-list" class="outcome-list" aria-label="成果列表">
+            <li id="outcome-template" data-testid="outcome-card" class="outcome-card" hidden>
+              <div class="outcome-head">
+                <span class="mono">成果</span>
+                <span data-testid="machine-status-badge" class="machine-badge">机器状态</span>
+              </div>
+              <div data-testid="delivery-summary" class="delivery-summary"></div>
+              <div data-testid="release-history" class="release-history"></div>
+              <div data-testid="recovery-chain" class="recovery-chain"></div>
+            </li>
+          </ul>
+        </section>
       </div>
       <div id="view-agent-knowledge" class="view hidden">
-        <section class="panel"><div class="section-heading"><h2>Agent 与知识</h2></div><p class="hint">Agent Registry 与知识 Skill 同屏将于后续切片提供（P7-S6）。</p></section>
+        <section class="panel agent-knowledge-panel" aria-label="Agent 与知识">
+          <div class="section-heading">
+            <h2>Agent 与知识</h2>
+            <button type="button" id="agent-knowledge-refresh" class="ghost compact">刷新</button>
+            <span class="hint">Agent Registry · 知识版本与失效 · Skill 生命周期与来源</span>
+          </div>
+          <p id="agent-knowledge-summary" class="result-summary" role="status" aria-live="polite">加载中…</p>
+          <div id="agent-knowledge-error" class="error-banner hidden" role="alert"></div>
+          <div class="agent-knowledge-grid">
+            <section class="agent-list-panel" aria-label="Agent 列表">
+              <h3>Agent Registry</h3>
+              <div id="agent-registry-list" data-testid="agent-registry-list" class="agent-registry-list"></div>
+            </section>
+            <section class="agent-detail-panel" aria-label="Agent 详情">
+              <h3>Agent 详情（四层架构）</h3>
+              <div id="agent-detail" data-testid="agent-detail" class="agent-detail"></div>
+            </section>
+            <section class="knowledge-panel" aria-label="知识">
+              <h3>知识</h3>
+              <div id="knowledge-list" data-testid="knowledge-list" class="knowledge-list"></div>
+            </section>
+            <section class="skill-panel" aria-label="Skill">
+              <h3>Skill <span id="skill-status" data-testid="skill-status" class="pill neutral">正式 0 · 未发布 0</span></h3>
+              <div id="skill-board" data-testid="skill-board" class="skill-board"></div>
+            </section>
+          </div>
+        </section>
       </div>
       <div id="view-governance" class="view hidden">
         <section class="panel"><div class="section-heading"><h2>治理与健康</h2></div><p class="hint">待办、健康、搜索与诊断导出将于后续切片提供（P7-S7）。</p></section>

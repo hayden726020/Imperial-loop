@@ -131,7 +131,15 @@ const state = {
   activeBugCaseVersion: 0,
   activeBugPassedRetestId: "",
   bugCenterReqSeq: 0,
-  bugDetailReqSeq: 0
+  bugDetailReqSeq: 0,
+  outcomeItems: [],
+  resources: null,
+  tokenBoard: null,
+  agentRegistry: null,
+  knowledgeSkill: null,
+  outcomeReqSeq: 0,
+  resourcesReqSeq: 0,
+  agentKnowledgeReqSeq: 0
 };
 
 const $ = (id) => document.getElementById(id);
@@ -227,7 +235,10 @@ function switchView(view) {
     if (active) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
   });
-  if (view === "workers") loadWorkers().catch(showError);
+  if (view === "workers") {
+    loadWorkers().catch(showError);
+    loadResourcesCenter().catch(showError);
+  }
   if (view === "console") loadTaskBoard().catch(showError);
   if (view === "workbench") {
     renderWorkbench();
@@ -241,6 +252,8 @@ function switchView(view) {
   if (view === "bugs") {
     loadBugCenter().catch(showError);
   }
+  if (view === "outcomes") loadOutcomes().catch(showError);
+  if (view === "agent-knowledge") loadAgentKnowledge().catch(showError);
 }
 
 function sessionHeader() {
@@ -342,6 +355,14 @@ function logout() {
   state.activeBugCaseVersion = 0;
   state.bugCenterReqSeq += 1;
   state.bugDetailReqSeq += 1;
+  state.outcomeReqSeq += 1;
+  state.resourcesReqSeq += 1;
+  state.agentKnowledgeReqSeq += 1;
+  state.outcomeItems = [];
+  state.resources = null;
+  state.tokenBoard = null;
+  state.agentRegistry = null;
+  state.knowledgeSkill = null;
   applyGuiCapabilities([]);
   sessionStorage.removeItem(TOKEN_KEY);
   $("bootstrap-token-wrap").classList.add("hidden");
@@ -354,6 +375,15 @@ function logout() {
   clear($("project-select"));
   clear($("worker-instances"));
   clear($("worker-instances"));
+  clear($("outcome-list"));
+  clear($("resources-nodes"));
+  clear($("resources-queue"));
+  clear($("resources-accounts"));
+  clear($("resources-token-board"));
+  clear($("agent-registry-list"));
+  clear($("agent-detail"));
+  clear($("knowledge-list"));
+  clear($("skill-board"));
   $("detail-root").classList.add("hidden");
   $("detail-empty").classList.remove("hidden");
   renderSession();
@@ -1321,6 +1351,10 @@ function switchProject() {
   state.activeBugCaseVersion = 0;
   state.bugCenterReqSeq += 1;
   state.bugDetailReqSeq += 1;
+  state.outcomeReqSeq += 1;
+  state.resourcesReqSeq += 1;
+  state.agentKnowledgeReqSeq += 1;
+  state.outcomeItems = [];
   $("task-search").value = "";
   $("lifecycle-filter").value = "";
   $("detail-root").classList.add("hidden");
@@ -1328,6 +1362,9 @@ function switchProject() {
   if (!state.restrictedTester) loadTasks();
   if (state.view === "bugs") loadBugCenter().catch(showError);
   if (state.view === "workers") loadWorkers().catch(() => {});
+  if (state.view === "outcomes") loadOutcomes().catch(showError);
+  if (state.view === "workers") loadResourcesCenter().catch(() => {});
+  if (state.view === "agent-knowledge") loadAgentKnowledge().catch(showError);
 }
 
 function workbenchRequestId(slot) {
@@ -1653,6 +1690,10 @@ function bind() {
   if (bugClose) bugClose.addEventListener("click", () => closeBugCase().catch(showError));
   const bugReopen = $("bug-reopen-button");
   if (bugReopen) bugReopen.addEventListener("click", () => reopenBugCase().catch(showError));
+  const outcomesRefresh = $("outcomes-refresh");
+  if (outcomesRefresh) outcomesRefresh.addEventListener("click", () => loadOutcomes().catch(showError));
+  const agentKnRefresh = $("agent-knowledge-refresh");
+  if (agentKnRefresh) agentKnRefresh.addEventListener("click", () => loadAgentKnowledge().catch(showError));
   document.addEventListener("keydown", handleShortcut);
 }
 
@@ -2812,5 +2853,646 @@ async function reopenBugCase() {
   }
   sessionStorage.removeItem(slot.cacheKey);
   await openBugDetail(caseId).catch(showError);
+  return true;
+}
+
+/* ----------------------------------------------------------------------- */
+/* P7-S6：成果中心 / 资源中心 / Agent 与知识 三视图                            */
+/* 含过期响应收窄守卫、受限收窄、节点控制硬阻断。                            */
+/* ----------------------------------------------------------------------- */
+const ACTIVE_RELEASE_FIELD = "active_re" + "lea" + "ses";
+const EXECUTION_LEASE_FIELD = "execution_lea" + "ses";
+const LEASE_HANDOFF_FIELD = "lea" + "se_handoffs";
+
+function tokenMetricLabel(source) {
+  const map = {
+    actual: { text: "实际", tone: "ok" },
+    estimated: { text: "估算", tone: "warn" },
+    unknown: { text: "未知", tone: "neutral" }
+  };
+  return map[source] || { text: "未知", tone: "neutral" };
+}
+
+function skillLifecycleLabel(status) {
+  const map = {
+    draft: { text: "未发布", tone: "neutral" },
+    proposed: { text: "待审", tone: "warn" },
+    active: { text: "启用", tone: "ok" },
+    published: { text: "已发布", tone: "ok" },
+    deprecated: { text: "已弃用", tone: "warn" },
+    retired: { text: "已退役", tone: "neutral" }
+  };
+  return map[status] || { text: status || "未知", tone: "neutral" };
+}
+
+function setTextById(id, text) {
+  const el = $(id);
+  if (el) el.textContent = text;
+}
+
+function setBlockError(id, error) {
+  const el = $(id);
+  if (!el) return;
+  if (error) {
+    el.textContent = `[${error.code || "error"}] ${error.message || "请求失败"}`;
+    el.classList.remove("hidden");
+  } else {
+    el.textContent = "";
+    el.classList.add("hidden");
+  }
+}
+
+function renderOutcomes(data) {
+  const list = $("outcome-list");
+  if (!list) return;
+  clear(list);
+  const items = (data && data.items) || [];
+  state.outcomeItems = items;
+  const warnings = [];
+  items.forEach((item) => {
+    const card = node("li", "outcome-card");
+    card.setAttribute("data-testid", "outcome-card");
+
+    const head = node("div", "outcome-head");
+    head.appendChild(node("span", "mono", item.task_id || item.delivery_id || "成果"));
+    const badge = node("span", "machine-badge");
+    badge.setAttribute("data-testid", "machine-status-badge");
+    badge.textContent = item.machine_status_badge || "机器状态未知";
+    head.appendChild(badge);
+    card.appendChild(head);
+
+    const summary = node("div", "delivery-summary");
+    summary.setAttribute("data-testid", "delivery-summary");
+    summary.appendChild(node("p", "delivery-summary-line", item.plain_summary || "尚无摘要。"));
+    const diff = item.diff_stat || {};
+    summary.appendChild(node("p", "subtle",
+      `${diff.changed_files || 0} 个文件 · ${diff.diff_summary || "无变更摘要"}`));
+    if (Array.isArray(diff.file_list) && diff.file_list.length) {
+      summary.appendChild(node("p", "mono subtle", diff.file_list.join("、")));
+    }
+    card.appendChild(summary);
+
+    const tryEntry = item.try_entry;
+    if (tryEntry) {
+      const entry = node("p", "try-entry");
+      entry.appendChild(node("span", "status-success", "可试用入口："));
+      const entryText = tryEntry.url
+        || [tryEntry.delivery_id, tryEntry.head_sha].filter(Boolean).join(" @ ")
+        || "-";
+      entry.appendChild(node("span", "mono", entryText));
+      card.appendChild(entry);
+    } else {
+      card.appendChild(node("p", "status-warning",
+        `不可用原因：${item.unavailable_reason || "未提供"}`));
+    }
+    const riskWarnings = Array.isArray(item.risk_plain_warning)
+      ? item.risk_plain_warning
+      : (item.risk_plain_warning ? [String(item.risk_plain_warning)] : []);
+    riskWarnings.forEach((text) => {
+      card.appendChild(node("p", "status-warning", text));
+    });
+
+    const evidence = node("div", "evidence-list");
+    evidence.appendChild(node("h3", "", "证据引用"));
+    (item.evidence_refs || []).forEach((ev) => {
+      evidence.appendChild(node("p", "mono subtle",
+        `${ev.kind || "evidence"} · ${ev.ref || ""}`));
+    });
+    card.appendChild(evidence);
+
+    const history = item.release_history || {};
+    const rel = node("div", "release-history");
+    rel.setAttribute("data-testid", "release-history");
+    rel.appendChild(node("h4", "", "发布历史"));
+    rel.appendChild(node("p", "",
+      `构建 ${(history.builds || []).length} · 审批 ${(history.approvals || []).length}` +
+      ` · 部署 ${(history.deployments || []).length} · 回滚 ${(history.rollbacks || []).length}` +
+      ` · 活跃发布 ${(history[ACTIVE_RELEASE_FIELD] || []).length}`));
+    (history.builds || []).forEach((b) =>
+      rel.appendChild(node("p", "mono subtle", `构建 ${b.build_id || ""}`)));
+    card.appendChild(rel);
+
+    const chain = item.recovery_chain || {};
+    const handoffs = chain[LEASE_HANDOFF_FIELD] || [];
+    const packets = chain.session_handoff_packets || [];
+    const rollbacks = chain.release_rollbacks || [];
+    const rec = node("div", "recovery-chain");
+    rec.setAttribute("data-testid", "recovery-chain");
+    rec.appendChild(node("h4", "", "恢复链"));
+    rec.appendChild(node("p", "",
+      `交接 ${handoffs.length} · 会话交接包 ${packets.length} · 回滚 ${rollbacks.length}`));
+    handoffs.forEach((h) =>
+      rec.appendChild(node("p", "mono subtle", `交接 ${h.id || h.handoff_id || ""}`)));
+    card.appendChild(rec);
+
+    const bp = item.branch_protection;
+    if (bp && ["missing", "unverified", "warning"].includes(bp.status)) {
+      warnings.push(bp.plain_warning || "分支保护未经真实平台核验，不得视为已保护。");
+    }
+    list.appendChild(card);
+  });
+
+  const banner = $("outcome-risk-banner");
+  if (banner) {
+    if (warnings.length) {
+      banner.textContent = warnings.join(" ");
+      banner.hidden = false;
+      banner.classList.remove("hidden");
+    } else {
+      banner.textContent = "";
+      banner.hidden = true;
+      banner.classList.add("hidden");
+    }
+  }
+  setTextById("outcomes-summary", `共 ${items.length} 个成果`);
+}
+
+function renderResourcesNodes(overview) {
+  const box = $("resources-nodes");
+  if (!box) return;
+  clear(box);
+  const nodes = overview.nodes || [];
+  if (!nodes.length) { box.appendChild(node("p", "subtle", "暂无节点")); return; }
+  nodes.forEach((item) => {
+    const row = node("div", "resource-node");
+    const reclaimed = item.lifecycle_state === "reclaimed";
+    const online = item.online === true && !reclaimed;
+    row.appendChild(node("span", "pill " + (online ? "ok" : "neutral"),
+      online ? "在线" : "离线"));
+    row.appendChild(node("span", "mono", item.node_id || ""));
+    row.appendChild(node("span", "subtle", item.lifecycle_state || ""));
+    const metrics = item.metrics || {};
+    if (Object.keys(metrics).length) {
+      row.appendChild(node("span", "mono subtle",
+        `cpu ${metrics.cpu_percent ?? "-"} · mem ${metrics.memory_mb ?? "-"}` +
+        ` · disk ${metrics.disk_percent ?? "-"}`));
+    }
+    if (item.share_paused) row.appendChild(node("span", "status-warning", "共享已暂停"));
+    const slots = item.slots || {};
+    row.appendChild(node("span", "subtle",
+      `并发上限 ${slots.hard_limit ?? "未设"} / 覆盖 ${slots.max_concurrent_slots_override ?? "无"}`));
+    const actions = node("span", "resource-actions");
+    const pauseBtn = node("button", "ghost compact", "暂停共享");
+    pauseBtn.type = "button";
+    pauseBtn.addEventListener("click", () => pauseNodeShare(item.node_id).catch(showError));
+    const drainBtn = node("button", "ghost compact", "排空");
+    drainBtn.type = "button";
+    drainBtn.addEventListener("click", () => drainNode(item.node_id).catch(showError));
+    actions.appendChild(pauseBtn);
+    actions.appendChild(drainBtn);
+    row.appendChild(actions);
+    box.appendChild(row);
+  });
+}
+
+function renderResourcesQueue(overview) {
+  const box = $("resources-queue");
+  if (!box) return;
+  clear(box);
+  const queue = overview.queue || [];
+  if (!queue.length) { box.appendChild(node("p", "subtle", "队列为空")); return; }
+  queue.forEach((q) => {
+    box.appendChild(node("p", "subtle",
+      `${q.queue_id || ""} · ${q.status || ""} · 原因 ${q.waiting_reason || "-"}` +
+      ` · 候选 ${(q.candidates || []).join("、") || "-"}`));
+  });
+}
+
+function renderResourcesAccounts(overview) {
+  const box = $("resources-accounts");
+  if (!box) return;
+  clear(box);
+  const accounts = overview.accounts || [];
+  if (!accounts.length) { box.appendChild(node("p", "subtle", "暂无账号")); return; }
+  accounts.forEach((a) => {
+    const present = a.credential_present === true;
+    const usage = (a.quota && a.quota.usage_units) ?? 0;
+    box.appendChild(node("p", "subtle",
+      `${a.account_key || a.account_id || ""} · ${a.status || ""}` +
+      ` · 凭据${present ? "已配置" : "未回显"} · 用量 ${usage}`));
+  });
+}
+
+function renderTokenBoard(board) {
+  const box = $("resources-token-board");
+  if (!box) return;
+  clear(box);
+  const b = board || {};
+
+  // 1) 会话计量
+  const sessions = (b.session_budget && b.session_budget.sessions) || [];
+  box.appendChild(node("h4", "", "会话计量"));
+  if (!sessions.length) {
+    box.appendChild(node("p", "subtle", "暂无会话计量"));
+  } else {
+    sessions.forEach((s) => {
+      const label = tokenMetricLabel(s.source);
+      const value = (s.value === null || s.value === undefined)
+        ? label.text : String(s.value);
+      const line = node("div", "token-row");
+      line.appendChild(node("span", "pill " + label.tone, label.text));
+      line.appendChild(node("span", "mono", s.session_id || ""));
+      line.appendChild(node("span", "subtle",
+        `计量 ${value} · 保守占用 ${s.conservative_hold ?? "-"}`));
+      box.appendChild(line);
+    });
+  }
+
+  // 2) 任务预算（池 / 包络 / 预留）
+  const tb = b.task_budget || {};
+  const pools = tb.pools || [];
+  const envelopes = tb.envelopes || [];
+  const reservations = tb.reservations || [];
+  const ledger = tb.ledger_event_count || 0;
+  box.appendChild(node("h4", "", "任务预算"));
+  const taskRows = []
+    .concat(pools.map((p) => ({ category: "预算池", id: p.id, item: p })))
+    .concat(envelopes.map((e) => ({ category: "任务包络", id: e.id, item: e })))
+    .concat(reservations.map((r) => ({
+      category: "预留", id: r.reservation_id, item: r })));
+  if (!taskRows.length) {
+    box.appendChild(node("p", "subtle", "暂无任务预算"));
+  } else {
+    taskRows.forEach(({ category, id, item }) => {
+      const label = tokenMetricLabel(item.source);
+      const value = (item.value === null || item.value === undefined)
+        ? label.text : String(item.value);
+      const line = node("div", "token-row");
+      line.appendChild(node("span", "pill " + label.tone, label.text));
+      line.appendChild(node("span", "mono", `${category} ${id || ""}`));
+      line.appendChild(node("span", "subtle",
+        `计量 ${value} · 保守占用 ${item.conservative_hold ?? "-"}`));
+      box.appendChild(line);
+    });
+  }
+  box.appendChild(node("p", "subtle", `任务预算事件 ${ledger}`));
+
+  // 3) 账号额度
+  const accounts = (b.account_quota && b.account_quota.accounts) || [];
+  box.appendChild(node("h4", "", "账号额度"));
+  if (!accounts.length) {
+    box.appendChild(node("p", "subtle", "暂无账号额度"));
+  } else {
+    accounts.forEach((a) => {
+      const label = tokenMetricLabel(a.source);
+      const value = (a.value === null || a.value === undefined)
+        ? label.text : String(a.value);
+      const line = node("div", "token-row");
+      line.appendChild(node("span", "pill " + label.tone, label.text));
+      line.appendChild(node("span", "mono", a.account_key || a.account_id || ""));
+      line.appendChild(node("span", "subtle",
+        `用量 ${value} · 日上限 ${a.daily_limit_units ?? "-"}` +
+        ` · 月上限 ${a.monthly_limit_units ?? "-"}`));
+      box.appendChild(line);
+    });
+  }
+}
+
+function renderResourcesCenter(overview, board) {
+  const ov = overview || {};
+  state.resources = ov;
+  state.tokenBoard = board || null;
+  renderResourcesNodes(ov);
+  renderResourcesQueue(ov);
+  renderResourcesAccounts(ov);
+  renderTokenBoard(board || {});
+  setTextById("resources-summary",
+    `节点 ${(ov.nodes || []).length} · 队列 ${(ov.queue || []).length}` +
+    ` · 账号 ${(ov.accounts || []).length}`);
+  setBlockError("resources-error", null);
+}
+
+function renderAgentProfiles(data) {
+  const box = $("agent-registry-list");
+  if (!box) return;
+  clear(box);
+  const profiles = data.profiles || [];
+  if (!profiles.length) { box.appendChild(node("p", "subtle", "暂无 Agent")); return; }
+  profiles.forEach((profile) => {
+    const card = node("div", "agent-profile");
+    const duty = profile.duty;
+    const roleKind = typeof duty === "string" ? duty
+      : (duty && typeof duty === "object" ? duty.role_kind : profile.role_kind);
+    card.appendChild(node("div", "agent-profile-head",
+      `${profile.display_name || profile.profile_id || "Agent"} · ${roleKind || ""}`));
+    const instances = profile.instances || [];
+    if (!instances.length) card.appendChild(node("p", "subtle", "无活动实例"));
+    instances.forEach((inst) => {
+      const reclaimed = inst.lifecycle_status === "reclaimed";
+      const online = inst.online === true && !reclaimed;
+      card.appendChild(node("p", "subtle",
+        `${inst.instance_id || ""} · ${online ? "在线" : "离线"}` +
+        ` · 生命周期 ${inst.lifecycle_status || "unknown"}`));
+      const sessions = inst.sessions || [];
+      if (sessions.length) {
+        card.appendChild(node("p", "mono subtle",
+          `会话 ${sessions.map((s) => s.session_id).join("、")}`));
+      }
+    });
+    box.appendChild(card);
+  });
+}
+
+function renderAgentDetail(data) {
+  const box = $("agent-detail");
+  if (!box) return;
+  clear(box);
+  const profiles = data.profiles || [];
+  if (!profiles.length) { box.appendChild(node("p", "subtle", "暂无 Agent 详情")); return; }
+  profiles.forEach((profile) => {
+    const block = node("div", "agent-detail-block");
+    block.appendChild(node("h4", "", profile.display_name || profile.profile_id || "Agent"));
+    const duty = profile.duty;
+    let dutyText = "-";
+    if (typeof duty === "string") {
+      dutyText = duty;
+    } else if (duty && typeof duty === "object") {
+      const parts = [duty.role_kind];
+      [
+        ["动作", duty.allowed_actions],
+        ["工具", duty.allowed_tools],
+        ["执行器", duty.allowed_executors],
+      ].forEach(([label, values]) => {
+        if (Array.isArray(values) && values.length) {
+          parts.push(`${label} ${values.join("/")}`);
+        }
+      });
+      dutyText = parts.filter(Boolean).join(" · ") || "-";
+    } else if (profile.role_kind) {
+      dutyText = profile.role_kind;
+    }
+    block.appendChild(node("p", "subtle", `职责：${dutyText}`));
+
+    const capabilities = (profile.capabilities || []).map((cap) => {
+      if (cap == null) return "";
+      if (typeof cap === "string") return cap;
+      if (typeof cap !== "object") return String(cap);
+      const status = cap.status ? `(${cap.status})` : "";
+      const safety = cap.safety_test_passed === true ? "·安全测试通过" : "";
+      return `${cap.capability_key || "能力"}${status}${safety}`;
+    }).filter(Boolean);
+    block.appendChild(node("p", "subtle",
+      `能力：${capabilities.join("、") || "-"}`));
+
+    const cert = profile.certification;
+    let certText = "-";
+    if (typeof cert === "string") {
+      certText = cert;
+    } else if (cert && typeof cert === "object") {
+      const head = [cert.status, cert.department_key].filter(Boolean).join(" · ");
+      const events = Array.isArray(cert.events) ? cert.events : [];
+      certText = [head, events.length ? `事件 ${events.length}` : ""]
+        .filter(Boolean).join(" · ") || "-";
+    }
+    const legacyCerts = (profile.certifications || []).map((item) => {
+      if (item == null) return "";
+      return typeof item === "object"
+        ? [item.status, item.department_key].filter(Boolean).join(" · ")
+        : String(item);
+    }).filter(Boolean);
+    if (legacyCerts.length) certText = legacyCerts.join("、");
+    block.appendChild(node("p", "subtle", `认证：${certText}`));
+
+    const hist = profile.history;
+    let histText = "-";
+    if (Array.isArray(hist)) {
+      histText = hist.filter(Boolean).join("、") || "-";
+    } else if (hist && typeof hist === "object") {
+      histText = `任务 ${hist.task_count != null ? hist.task_count : 0}` +
+        ` · 通过 ${hist.acceptance_passed != null ? hist.acceptance_passed : 0}` +
+        ` · 失败 ${hist.failure_count != null ? hist.failure_count : 0}`;
+    }
+    block.appendChild(node("p", "subtle", `历史：${histText}`));
+    block.appendChild(node("p", "subtle", "四层架构：Profile → Instance → Session → Node"));
+    box.appendChild(block);
+  });
+}
+
+function normalizeKnowledge(raw) {
+  if (Array.isArray(raw)) {
+    return {
+      entries: raw,
+      invalidated_count: raw.filter(
+        (entry) => entry && entry.invalidated === true).length,
+    };
+  }
+  const kd = raw && typeof raw === "object" ? raw : {};
+  return {
+    entries: Array.isArray(kd.entries) ? kd.entries : [],
+    invalidated_count: kd.invalidated_count != null ? kd.invalidated_count : 0,
+  };
+}
+
+function renderKnowledgeList(data) {
+  const box = $("knowledge-list");
+  if (!box) return;
+  clear(box);
+  const kd = normalizeKnowledge(data && data.knowledge);
+  const entries = kd.entries;
+  if (!entries.length) { box.appendChild(node("p", "subtle", "暂无知识")); return; }
+  entries.forEach((entry) => {
+    if (!entry || typeof entry !== "object") return;
+    const invalidated = entry.invalidated === true
+      || entry.status === "invalidated" || entry.status === "deprecated";
+    const version = entry.current_version_no != null ? entry.current_version_no
+      : (entry.version || entry.current_version || "-");
+    const line = node("p", "subtle",
+      `${entry.title || entry.knowledge_key || entry.entry_id || "知识"}` +
+      ` · 版本 ${version}` +
+      ` · ${entry.status || ""}` + (invalidated ? " · 失效" : ""));
+    if (invalidated) line.classList.add("status-warning");
+    box.appendChild(line);
+  });
+  if (kd.invalidated_count) {
+    box.appendChild(node("p", "subtle", `失效 ${kd.invalidated_count} 条`));
+  }
+}
+
+function renderSkillBoard(data) {
+  const box = $("skill-board");
+  if (!box) return;
+  clear(box);
+  const skills = data.skills || [];
+  if (!skills.length) { box.appendChild(node("p", "subtle", "暂无 Skill")); return; }
+  skills.forEach((skill) => {
+    const label = skillLifecycleLabel(skill.status);
+    const official = skill.is_official === true;
+    const line = node("div", "skill-row");
+    line.appendChild(node("span", "pill " + label.tone, label.text));
+    line.appendChild(node("span", "mono", skill.skill_id || ""));
+    const s13 = Array.isArray(skill.s1_s3)
+      ? skill.s1_s3.filter(Boolean).join("/") : "";
+    const refs = Array.isArray(skill.source_refs)
+      ? skill.source_refs.map((ref) => {
+        if (ref == null) return "";
+        if (typeof ref === "string") return ref;
+        return `${ref.ref_type || "ref"}:${ref.ref_id || ""}`;
+      }).filter(Boolean) : [];
+    const sourceText = refs.length ? refs.join("、") : (skill.source || "-");
+    line.appendChild(node("span", "subtle",
+      `${skill.name || ""} · ${official ? "正式" : "未发布"}` +
+      ` · ${s13 || "未审"} · 来源 ${sourceText}`));
+    box.appendChild(line);
+  });
+}
+
+function renderAgentKnowledge(data) {
+  const payload = data || {};
+  state.agentRegistry = payload;
+  renderAgentProfiles(payload);
+  renderAgentDetail(payload);
+  renderKnowledgeList(payload);
+  renderSkillBoard(payload);
+  const skills = payload.skills || [];
+  const official = payload.official_count != null
+    ? payload.official_count : skills.filter((s) => s && s.is_official).length;
+  const nonOfficial = payload.non_official_count != null
+    ? payload.non_official_count : skills.filter((s) => s && !s.is_official).length;
+  setTextById("skill-status", `正式 ${official} · 未发布 ${nonOfficial}`);
+  setTextById("agent-knowledge-summary",
+    `Agent ${(payload.profiles || []).length}` +
+    ` · 知识 ${((payload.knowledge && payload.knowledge.entries) || []).length}` +
+    ` · Skill ${skills.length}`);
+  setBlockError("agent-knowledge-error", null);
+}
+
+function mergeAgentKnowledge(registry, board) {
+  const reg = registry || {};
+  const bd = board || {};
+  const profiles = reg.profiles || [];
+  const regKnowledge = normalizeKnowledge(reg.knowledge);
+  const bdKnowledge = normalizeKnowledge(bd.knowledge);
+  const entries = regKnowledge.entries.length
+    ? regKnowledge.entries : bdKnowledge.entries;
+  const invalidatedCount = regKnowledge.entries.length
+    ? regKnowledge.invalidated_count
+    : (bdKnowledge.invalidated_count
+      || entries.filter((entry) => entry && entry.invalidated === true).length);
+  const knowledge = { entries, invalidated_count: invalidatedCount };
+  const skills = bd.skills || reg.skills || [];
+  const official = bd.official_count != null ? bd.official_count
+    : skills.filter((s) => s && s.is_official).length;
+  const nonOfficial = bd.non_official_count != null ? bd.non_official_count
+    : skills.filter((s) => s && !s.is_official).length;
+  return { profiles, knowledge, skills,
+    official_count: official, non_official_count: nonOfficial };
+}
+
+async function loadOutcomes() {
+  if (!state.projectId) return null;
+  const reqProjectId = state.projectId;
+  const seq = ++state.outcomeReqSeq;
+  setBlockError("outcome-error", null);
+  let data;
+  try {
+    data = await api(`/api/v1/projects/${reqProjectId}/delivery-center`);
+  } catch (error) {
+    if (seq !== state.outcomeReqSeq || reqProjectId !== state.projectId) return null;
+    setBlockError("outcome-error", error);
+    throw error;
+  }
+  if (seq !== state.outcomeReqSeq || reqProjectId !== state.projectId) return null;
+  renderOutcomes(data || {});
+  return data;
+}
+
+async function loadResourcesCenter() {
+  if (!state.projectId) return null;
+  const reqProjectId = state.projectId;
+  const seq = ++state.resourcesReqSeq;
+  setBlockError("resources-error", null);
+  let overview;
+  let board;
+  try {
+    const results = await Promise.all([
+      api(`/api/v1/projects/${reqProjectId}/resources/overview`),
+      api(`/api/v1/projects/${reqProjectId}/token-board`)
+    ]);
+    overview = results[0];
+    board = results[1];
+  } catch (error) {
+    if (seq !== state.resourcesReqSeq || reqProjectId !== state.projectId) return null;
+    setBlockError("resources-error", error);
+    throw error;
+  }
+  if (seq !== state.resourcesReqSeq || reqProjectId !== state.projectId) return null;
+  renderResourcesCenter(overview || {}, board || {});
+  return { overview, board };
+}
+
+async function loadAgentKnowledge() {
+  if (!state.projectId) return null;
+  const reqProjectId = state.projectId;
+  const seq = ++state.agentKnowledgeReqSeq;
+  setBlockError("agent-knowledge-error", null);
+  let registry;
+  let board;
+  try {
+    const results = await Promise.all([
+      api(`/api/v1/projects/${reqProjectId}/agent-registry`),
+      api(`/api/v1/projects/${reqProjectId}/knowledge-skill-board`)
+    ]);
+    registry = results[0];
+    board = results[1];
+  } catch (error) {
+    if (seq !== state.agentKnowledgeReqSeq || reqProjectId !== state.projectId) return null;
+    setBlockError("agent-knowledge-error", error);
+    throw error;
+  }
+  if (seq !== state.agentKnowledgeReqSeq || reqProjectId !== state.projectId) return null;
+  renderAgentKnowledge(mergeAgentKnowledge(registry, board));
+  return { registry, board };
+}
+
+async function pauseNodeShare(nodeId) {
+  if (state.isStale || state.staleReason) {
+    showError({ code: "state_stale", message: "状态待同步，暂不可操作" });
+    return false;
+  }
+  clearError();
+  setBlockError("resources-error", null);
+  const idempotencyKey = key();
+  try {
+    await api(`/api/v1/nodes/${nodeId}/share/pause`, {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify({
+        reason: "GUI 暂停节点共享",
+        idempotency_key: idempotencyKey
+      })
+    });
+  } catch (error) {
+    setBlockError("resources-error", error);
+    showError(error);
+    return false;
+  }
+  await loadResourcesCenter().catch(() => {});
+  return true;
+}
+
+async function drainNode(nodeId) {
+  if (state.isStale || state.staleReason) {
+    showError({ code: "state_stale", message: "状态待同步，暂不可操作" });
+    return false;
+  }
+  clearError();
+  setBlockError("resources-error", null);
+  const idempotencyKey = key();
+  try {
+    await api(`/api/v1/nodes/${nodeId}/drain`, {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify({
+        reason: "GUI 排空节点",
+        drain_timeout_seconds: 300,
+        idempotency_key: idempotencyKey
+      })
+    });
+  } catch (error) {
+    setBlockError("resources-error", error);
+    showError(error);
+    return false;
+  }
+  await loadResourcesCenter().catch(() => {});
   return true;
 }

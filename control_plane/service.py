@@ -259,6 +259,11 @@ ACTION_ROLES = {
     "gui.task_board.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "gui.bug_center.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "gui.bug_detail.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "gui.delivery.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "gui.resources.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "gui.token_board.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "gui.registry.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "gui.knowledge_skill.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "chat.channel.create": {SUPREME, DEVELOPER},
     "chat.channel.update": {SUPREME, DEVELOPER},
     "chat.channel.read": {SUPREME, DEVELOPER, AGENT, WORKER},
@@ -10402,6 +10407,76 @@ class LedgerService:
         from . import gui_views
 
         return gui_views.get_bug_case_detail(self, actor, case_id)
+
+    def get_delivery_center(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict:
+        from . import gui_views
+
+        return gui_views.get_delivery_center(
+            self, actor, project_id, limit=limit, offset=offset,
+        )
+
+    def get_resources_overview(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict:
+        from . import gui_views
+
+        return gui_views.get_resources_overview(
+            self, actor, project_id, limit=limit, offset=offset,
+        )
+
+    def get_token_board(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict:
+        from . import gui_views
+
+        return gui_views.get_token_board(
+            self, actor, project_id, limit=limit, offset=offset,
+        )
+
+    def get_agent_registry(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict:
+        from . import gui_views
+
+        return gui_views.get_agent_registry(
+            self, actor, project_id, limit=limit, offset=offset,
+        )
+
+    def get_knowledge_skill_board(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict:
+        from . import gui_views
+
+        return gui_views.get_knowledge_skill_board(
+            self, actor, project_id, limit=limit, offset=offset,
+        )
 
     def submit_skill_security_review(
         self,

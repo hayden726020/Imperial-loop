@@ -2621,6 +2621,66 @@ def bug_case_detail_route(
     return gui_views.get_bug_case_detail(service, actor, case_id)
 
 
+@router.get("/projects/{project_id}/delivery-center")
+def delivery_center_route(
+    project_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return gui_views.get_delivery_center(
+        service, actor, project_id, limit=limit, offset=offset)
+
+
+@router.get("/projects/{project_id}/resources/overview")
+def resources_overview_route(
+    project_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return gui_views.get_resources_overview(
+        service, actor, project_id, limit=limit, offset=offset)
+
+
+@router.get("/projects/{project_id}/token-board")
+def token_board_route(
+    project_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return gui_views.get_token_board(
+        service, actor, project_id, limit=limit, offset=offset)
+
+
+@router.get("/projects/{project_id}/agent-registry")
+def agent_registry_route(
+    project_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return gui_views.get_agent_registry(
+        service, actor, project_id, limit=limit, offset=offset)
+
+
+@router.get("/projects/{project_id}/knowledge-skill-board")
+def knowledge_skill_board_route(
+    project_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return gui_views.get_knowledge_skill_board(
+        service, actor, project_id, limit=limit, offset=offset)
+
+
 @router.get("/tasks/{task_id}/graph")
 def task_graph_route(
     task_id: str,

@@ -383,3 +383,20 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .bug-forms { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
 .bug-forms .row { display: flex; gap: 8px; flex-wrap: wrap; }
 @media (max-width: 900px) { .bug-grid, .bug-forms { grid-template-columns: 1fr; } }
+
+/* P7-S6 成果中心 / 资源中心 / Agent 与知识 */
+.outcome-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 12px; }
+.outcome-card { border: 1px solid var(--line); border-radius: 8px; padding: 12px; display: grid; gap: 8px; }
+.outcome-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.machine-badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--porcelain); border: 1px solid var(--line); }
+.outcome-risk-banner { margin: 8px 0; padding: 8px 12px; border-radius: 6px; background: #fff4e5; color: #8a5a00; border: 1px solid #f0c98b; }
+.release-history, .recovery-chain, .evidence-list { background: var(--porcelain); border-radius: 6px; padding: 8px 10px; }
+.resources-nodes, .resources-queue, .resources-accounts, .token-board { display: grid; gap: 8px; margin-bottom: 12px; }
+.resource-node { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; }
+.resource-actions { display: inline-flex; gap: 6px; margin-left: auto; }
+.token-row { display: flex; align-items: center; gap: 8px; }
+.agent-knowledge-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
+.agent-registry-list, .agent-detail, .knowledge-list, .skill-board { display: grid; gap: 8px; }
+.agent-profile, .agent-detail-block { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+.skill-row { display: flex; align-items: center; gap: 8px; }
+@media (max-width: 900px) { .agent-knowledge-grid { grid-template-columns: 1fr; } }

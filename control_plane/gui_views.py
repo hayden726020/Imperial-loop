@@ -14,25 +14,66 @@ from sqlalchemy import select
 
 from .models import (
     AcceptanceReview,
+    AccountPoolEntry,
     AgentInstance,
     AgentProfile,
+    AgentSession,
+    BranchProtectionEvidence,
+    BudgetLedgerEvent,
+    BudgetPool,
+    BudgetReservation,
     BugCase,
     BugCaseFixTask,
     BugReport,
     BugRetestRecord,
     BugTargetRelease,
+    CapabilityEvidenceRecord,
+    CiCheckResult,
     DelegationRecord,
+    DeliveryModuleSnapshot,
+    EnvironmentActiveRelease,
     EventReference,
     ExecutionAttempt,
+    ExecutionLease,
     GitDelivery,
+    KnowledgeEntry,
+    KnowledgeEntryVersion,
+    KnowledgeSkillEvent,
+    KnowledgeSkillRef,
+    LeaseHandoff,
     MemoryArtifact,
+    MergeApproval,
     MergeRecord,
+    NodeLifecycleState,
+    OrgAgentRoster,
+    OrgCertificationEvent,
+    OrgDepartment,
     Project,
     ProjectMembership,
+    ProjectModuleRule,
+    QuotaPolicy,
+    QuotaUsageLedger,
+    ReleaseApproval,
+    ReleaseBuild,
+    ReleaseDeployment,
+    ReleaseRollback,
+    RemoteCiEvidence,
+    ReviewLayerResult,
     RouterInbox,
+    SessionContextState,
+    SessionHandoffPacket,
+    Skill,
+    SkillReviewEvent,
+    SkillSecurityReview,
     Task,
+    TaskBudgetEnvelope,
     TaskEvent,
     TaskRevision,
+    ToolAuthorizationGrant,
+    ToolRegistryEntry,
+    Worker,
+    WorkerInstance,
+    WorkerPoolQueue,
     WorkbenchConversation,
 )
 from .service import SUPREME, WORKER, ActorContext, DomainError
@@ -761,4 +802,959 @@ def _assemble_bug_detail(session, case, actor: ActorContext,
         "closure": {"status": case.status, "closed_at": case.closed_at},
         "origin_messages": _build_origin_messages(session, case, fix_task_ids),
         "attachments": _build_attachments(session, links, actor, restricted=restricted),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# P7-S6 成果 / 资源 / Agent Registry / 知识与 Skill 只读聚合
+# §1.1 / §1.5 / §3.1–3.6 / §4.1–4.7 / §5.1–5.2；只读、零审计、零写事务。
+# --------------------------------------------------------------------------- #
+_OFFICIAL_SKILL_STATUSES = ("active",)
+_DEPRECATED_STATUSES = ("deprecated", "archived", "retired", "invalid", "revoked")
+_SKILL_LIFECYCLE_LABELS = {
+    "draft": "草稿(未发布)",
+    "pending": "待审核",
+    "approved": "已批准(未发布)",
+    "active": "正式发布",
+    "rejected": "已驳回",
+    "deprecated": "已退役",
+    "revoked": "已吊销",
+    "archived": "已归档",
+}
+
+
+def _p7s6_validate_pagination(limit, offset) -> tuple[int, int]:
+    if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= 200):
+        raise DomainError("validation_error", "limit is invalid", 422)
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        raise DomainError("validation_error", "offset is invalid", 422)
+    return limit, offset
+
+
+def _p7s6_restricted(service, actor: ActorContext, project_id: str) -> bool:
+    """项目存在性 + 成员校验（非成员/不存在统一 404），并返回是否受限测试员。"""
+    with service.database.session() as session:
+        role = _membership_role(session, actor, project_id)
+        project = session.get(Project, project_id)
+        member_ok = actor.actor_type == SUPREME or role is not None
+    if project is None or not member_ok:
+        raise DomainError("project_not_found", "project not found", 404)
+    return _restricted_tester(actor, role)
+
+
+def _p7s6_window(items: list, limit: int, offset: int):
+    total = len(items)
+    return items[offset:offset + limit], total
+
+
+def _p7s6_member_ids(session, project_id: str) -> set[str]:
+    return {
+        actor_id
+        for (actor_id,) in session.execute(
+            select(ProjectMembership.actor_id).where(
+                ProjectMembership.project_id == project_id)
+        ).all()
+    }
+
+
+# --------------------------- 1. 交付中心 --------------------------- #
+def _p7s6_branch_protection(session, project_id: str) -> dict:
+    row = session.execute(
+        select(BranchProtectionEvidence)
+        .where(BranchProtectionEvidence.project_id == project_id)
+        .order_by(BranchProtectionEvidence.verified_at.desc(),
+                  BranchProtectionEvidence.id.desc())
+    ).scalars().first()
+    if row is None:
+        return {
+            "status": "missing",
+            "tone": "danger",
+            "plain_warning": "分支保护证据缺失，无法确认目标分支受保护",
+        }
+    if not row.protected or row.verdict != "protected" or row.http_status != 200:
+        return {
+            "status": "unverified",
+            "tone": "warning",
+            "plain_warning": "分支保护状态未核验（外部平台未返回可判定结论）",
+        }
+    return {
+        "status": "warning",
+        "tone": "warning",
+        "plain_warning": "账本标记 protected，但未经真实平台核验，不得视为绿",
+    }
+
+
+def _p7s6_delivery_item(session, delivery: GitDelivery) -> dict:
+    changed = list(delivery.changed_files or [])
+    task = session.get(Task, delivery.task_id)
+    ci_rows = session.execute(
+        select(CiCheckResult).where(CiCheckResult.delivery_id == delivery.id)
+        .order_by(CiCheckResult.id.asc())).scalars().all()
+    remote_rows = session.execute(
+        select(RemoteCiEvidence).where(RemoteCiEvidence.delivery_id == delivery.id)
+        .order_by(RemoteCiEvidence.id.asc())).scalars().all()
+    merge_rows = session.execute(
+        select(MergeRecord).where(MergeRecord.delivery_id == delivery.id)
+        .order_by(MergeRecord.id.asc())).scalars().all()
+    acc_rows = session.execute(
+        select(AcceptanceReview).where(AcceptanceReview.task_id == delivery.task_id)
+        .order_by(AcceptanceReview.id.asc())).scalars().all()
+    layer_rows = session.execute(
+        select(ReviewLayerResult).where(ReviewLayerResult.task_id == delivery.task_id)
+        .order_by(ReviewLayerResult.id.asc())).scalars().all()
+    approval_rows = session.execute(
+        select(MergeApproval).where(MergeApproval.delivery_id == delivery.id)
+        .order_by(MergeApproval.id.asc())).scalars().all()
+
+    builds = session.execute(
+        select(ReleaseBuild).where(ReleaseBuild.project_id == delivery.project_id)
+        .order_by(ReleaseBuild.created_at.desc(), ReleaseBuild.id.asc())
+    ).scalars().all()
+    approvals = session.execute(
+        select(ReleaseApproval).where(ReleaseApproval.project_id == delivery.project_id)
+        .order_by(ReleaseApproval.id.asc())).scalars().all()
+    deployments = session.execute(
+        select(ReleaseDeployment).where(ReleaseDeployment.project_id == delivery.project_id)
+        .order_by(ReleaseDeployment.id.asc())).scalars().all()
+    rollbacks = session.execute(
+        select(ReleaseRollback).where(ReleaseRollback.project_id == delivery.project_id)
+        .order_by(ReleaseRollback.id.asc())).scalars().all()
+    active_releases = session.execute(
+        select(EnvironmentActiveRelease).where(
+            EnvironmentActiveRelease.project_id == delivery.project_id)
+        .order_by(EnvironmentActiveRelease.id.asc())).scalars().all()
+    module_rules = session.execute(
+        select(ProjectModuleRule).where(ProjectModuleRule.project_id == delivery.project_id)
+        .order_by(ProjectModuleRule.id.asc())).scalars().all()
+    snapshots = session.execute(
+        select(DeliveryModuleSnapshot).where(
+            DeliveryModuleSnapshot.delivery_id == delivery.id)
+        .order_by(DeliveryModuleSnapshot.id.asc())).scalars().all()
+    handoffs = session.execute(
+        select(LeaseHandoff).where(LeaseHandoff.task_id == delivery.task_id)
+        .order_by(LeaseHandoff.id.asc())).scalars().all()
+    packets = session.execute(
+        select(SessionHandoffPacket).where(
+            SessionHandoffPacket.task_id == delivery.task_id)
+        .order_by(SessionHandoffPacket.handoff_id.asc())).scalars().all()
+
+    evidence_refs = [{"kind": "delivery", "ref": delivery.pr_url or delivery.delivery_sha256}]
+    for row in ci_rows:
+        evidence_refs.append({"kind": "ci_check", "ref": row.run_ref or row.evidence_sha256})
+    for row in remote_rows:
+        evidence_refs.append({"kind": "remote_ci", "ref": row.evidence_url})
+    for row in merge_rows:
+        evidence_refs.append(
+            {"kind": "merge_record", "ref": row.xingbu_review_ref or row.merge_sha256})
+    for row in acc_rows:
+        evidence_refs.append({"kind": "acceptance", "ref": row.evidence_sha256})
+
+    passed_ci = sum(1 for row in ci_rows if row.status == "passed")
+    total_ci = len(ci_rows)
+    badge = (
+        f"{len(changed)} 个文件变更 · 自动检查 {passed_ci}/{total_ci} 通过 · "
+        f"合并门禁 {'已记录' if merge_rows else '待评估'}"
+    )
+    plain_summary = (
+        f"{delivery.diff_summary}；变更 {len(changed)} 个文件；"
+        f"证据 {len(evidence_refs)} 条"
+    )
+    build_ref = builds[0].id if builds else None
+
+    return {
+        "delivery_id": delivery.id,
+        "project_id": delivery.project_id,
+        "task_id": delivery.task_id,
+        "artifact_ref": f"{delivery.branch_name}@{delivery.head_sha}",
+        "build_ref": build_ref,
+        "source_revision": {
+            "base_sha": delivery.base_sha,
+            "head_sha": delivery.head_sha,
+            "revision_id": delivery.revision_id,
+            "revision_no": delivery.revision_no,
+        },
+        "plain_summary": plain_summary,
+        "try_entry": {"delivery_id": delivery.id, "head_sha": delivery.head_sha},
+        "unavailable_reason": None,
+        "risk_plain_warning": (
+            f"目标发布风险 {task.target_release_risk}" if task is not None else ""),
+        "evidence_refs": evidence_refs,
+        "diff_stat": {"changed_files": len(changed), "file_list": changed},
+        "machine_status_badge": badge,
+        "delivery_detail": {
+            "branch_name": delivery.branch_name,
+            "worktree_ref": delivery.worktree_ref,
+            "base_sha": delivery.base_sha,
+            "head_sha": delivery.head_sha,
+            "pr_number": delivery.pr_number,
+            "pr_url": delivery.pr_url,
+            "delivery_id": delivery.id,
+        },
+        "review": {
+            "review_layer_results": [
+                {"layer": row.layer, "verdict": row.verdict, "head_sha": row.head_sha}
+                for row in layer_rows
+            ],
+            "acceptance_reviews": [
+                {"verdict": row.verdict, "reviewer_actor_id": row.reviewer_actor_id}
+                for row in acc_rows
+            ],
+        },
+        "ci": {
+            "checks": [
+                {"check_name": row.check_name, "status": row.status,
+                 "exit_code": row.exit_code}
+                for row in ci_rows
+            ],
+            "remote": [
+                {"provider": row.provider, "conclusion": row.conclusion,
+                 "pr_number": row.pr_number}
+                for row in remote_rows
+            ],
+        },
+        "merge_gate": {
+            "approvals": [
+                {"approval_ref": row.approval_ref, "approved_by": row.approved_by}
+                for row in approval_rows
+            ],
+            "records": [
+                {"merge_level": row.merge_level, "target_branch": row.target_branch}
+                for row in merge_rows
+            ],
+        },
+        "release_history": {
+            "builds": [
+                {"build_id": row.id, "version_tag": row.version_tag,
+                 "git_commit_sha": row.git_commit_sha, "status": row.status}
+                for row in builds
+            ],
+            "approvals": [
+                {"id": row.id, "release_level": row.release_level,
+                 "target_env": row.target_env}
+                for row in approvals
+            ],
+            "deployments": [
+                {"id": row.id, "target_env": row.target_env,
+                 "release_level": row.release_level}
+                for row in deployments
+            ],
+            "rollbacks": [
+                {"id": row.id, "rollback_reason": row.rollback_reason,
+                 "target_env": row.target_env}
+                for row in rollbacks
+            ],
+            "active_releases": [
+                {"id": row.id, "target_env": row.target_env,
+                 "active_build_id": row.active_build_id}
+                for row in active_releases
+            ],
+        },
+        "multimodule": {
+            "module_rules": [
+                {"module_key": row.module_key, "min_merge_tier": row.min_merge_tier}
+                for row in module_rules
+            ],
+            "delivery_snapshots": [
+                {"id": row.id, "matched_modules": list(row.matched_modules or []),
+                 "min_merge_tier": row.min_merge_tier}
+                for row in snapshots
+            ],
+        },
+        "recovery_chain": {
+            "lease_handoffs": [
+                {"handoff_id": row.id, "handoff_reason": row.handoff_reason}
+                for row in handoffs
+            ],
+            "session_handoff_packets": [
+                {"handoff_id": row.handoff_id, "recovery_status": row.recovery_status}
+                for row in packets
+            ],
+            "release_rollbacks": [
+                {"id": row.id, "rollback_ref": row.rollback_ref}
+                for row in rollbacks
+            ],
+        },
+        "branch_protection": _p7s6_branch_protection(session, delivery.project_id),
+    }
+
+
+def get_delivery_center(service, actor: ActorContext, project_id: str, *,
+                        limit: int = 50, offset: int = 0) -> dict:
+    limit, offset = _p7s6_validate_pagination(limit, offset)
+    restricted = _p7s6_restricted(service, actor, project_id)
+    if restricted:
+        return {
+            "project_id": project_id,
+            "restricted_scope": True,
+            "items": [],
+            "total": 0,
+            "limit": limit,
+            "offset": offset,
+        }
+    with service.database.session() as session:
+        service._authorize(session, actor, "gui.delivery.read", project_id)
+        rows = session.execute(
+            select(GitDelivery).where(GitDelivery.project_id == project_id)
+            .order_by(GitDelivery.created_at.desc(), GitDelivery.id.asc())
+        ).scalars().all()
+        items = [_p7s6_delivery_item(session, row) for row in rows]
+    window, total = _p7s6_window(items, limit, offset)
+    return {
+        "project_id": project_id,
+        "restricted_scope": False,
+        "items": window,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+# --------------------------- 2. 资源总览 --------------------------- #
+def _p7s6_node_view(session, worker: Worker) -> dict:
+    instances = session.execute(
+        select(WorkerInstance).where(WorkerInstance.worker_id == worker.id)
+        .order_by(WorkerInstance.instance_id.asc())).scalars().all()
+    state = session.get(NodeLifecycleState, worker.id)
+    online_instances = [inst for inst in instances if inst.status == "online"]
+    daemon = online_instances[0] if online_instances else (
+        instances[0] if instances else None)
+    metrics = dict(daemon.last_metrics or {}) if daemon is not None else {}
+    lifecycle_state = state.lifecycle_state if state is not None else worker.status
+    return {
+        "node_id": worker.id,
+        "name": worker.name,
+        "online": lifecycle_state == "online",
+        "lifecycle_state": lifecycle_state,
+        "share_paused": bool(state.share_paused) if state is not None else False,
+        "metrics": {
+            "cpu_percent": metrics.get("cpu_percent"),
+            "memory_mb": metrics.get("memory_mb"),
+            "disk_percent": metrics.get("disk_percent"),
+        },
+        "slots": {
+            "max_concurrent_slots_override": (
+                state.max_concurrent_slots_override if state is not None else None),
+            "hard_limit": state.hard_slot_limit if state is not None else None,
+        },
+        "compat": {"capabilities": list(worker.capabilities or [])},
+        "daemon": {"instance_id": daemon.instance_id if daemon is not None else None},
+        "instances": [
+            {"instance_id": inst.instance_id, "online": inst.status == "online"}
+            for inst in instances
+        ],
+    }
+
+
+def _p7s6_queue_view(session, row, online_node_ids: list[str]) -> dict:
+    lease = session.execute(
+        select(ExecutionLease).where(
+            ExecutionLease.task_id == row.task_id,
+            ExecutionLease.status == "active",
+        ).order_by(ExecutionLease.lease_id.asc())
+    ).scalars().first()
+    handoffs = session.execute(
+        select(LeaseHandoff).where(LeaseHandoff.task_id == row.task_id)
+        .order_by(LeaseHandoff.id.asc())).scalars().all()
+    return {
+        "queue_id": row.id,
+        "task_id": row.task_id,
+        "status": row.status,
+        "waiting_reason": row.last_requeue_reason,
+        "candidates": list(online_node_ids),
+        "current_lease": (
+            {"lease_id": lease.lease_id, "status": lease.status}
+            if lease is not None else None),
+        "handoff_chain": [
+            {"handoff_id": h.id, "handoff_reason": h.handoff_reason}
+            for h in handoffs
+        ],
+    }
+
+
+def _p7s6_account_view(session, account: AccountPoolEntry, policy) -> dict:
+    usage_rows = session.execute(
+        select(QuotaUsageLedger.units).where(
+            QuotaUsageLedger.project_id == account.project_id,
+            QuotaUsageLedger.account_entry_id == account.id,
+        )).all()
+    usage_units = sum(int(units or 0) for (units,) in usage_rows)
+    return {
+        "account_id": account.id,
+        "account_key": account.account_key,
+        "provider": account.provider,
+        "billing_mode": account.billing_mode,
+        "status": account.status,
+        # 前端不作为凭据载体：账号池不回显 credential_ref，也不暗示可用凭据。
+        "credential_present": False,
+        "quota": {
+            "daily_limit_units": policy.daily_limit_units if policy is not None else None,
+            "monthly_limit_units": (
+                policy.monthly_limit_units if policy is not None else None),
+            "warn_ratio_pct": policy.warn_ratio_pct if policy is not None else None,
+            "usage_units": usage_units,
+        },
+    }
+
+
+def get_resources_overview(service, actor: ActorContext, project_id: str, *,
+                           limit: int = 50, offset: int = 0) -> dict:
+    limit, offset = _p7s6_validate_pagination(limit, offset)
+    restricted = _p7s6_restricted(service, actor, project_id)
+    if restricted:
+        return {
+            "project_id": project_id,
+            "restricted_scope": True,
+            "nodes": [],
+            "queue": [],
+            "accounts": [],
+            "total": 0,
+            "limit": limit,
+            "offset": offset,
+        }
+    with service.database.session() as session:
+        service._authorize(session, actor, "gui.resources.read", project_id)
+        member_ids = _p7s6_member_ids(session, project_id)
+        workers = session.execute(
+            select(Worker).order_by(Worker.id.asc())).scalars().all()
+        node_views = [
+            _p7s6_node_view(session, worker)
+            for worker in workers
+            if worker.owner_actor_id in member_ids
+        ]
+        online_node_ids = [node["node_id"] for node in node_views if node["online"]]
+        queue_rows = session.execute(
+            select(WorkerPoolQueue).where(WorkerPoolQueue.project_id == project_id)
+            .order_by(WorkerPoolQueue.id.asc())).scalars().all()
+        queue_views = [
+            _p7s6_queue_view(session, row, online_node_ids) for row in queue_rows]
+        policies = session.execute(
+            select(QuotaPolicy).where(QuotaPolicy.project_id == project_id)
+            .order_by(QuotaPolicy.id.asc())).scalars().all()
+        policy = policies[0] if policies else None
+        accounts = session.execute(
+            select(AccountPoolEntry)
+            .where(AccountPoolEntry.project_id == project_id)
+            .order_by(AccountPoolEntry.id.asc())).scalars().all()
+        account_views = [
+            _p7s6_account_view(session, account, policy) for account in accounts]
+    node_window, _ = _p7s6_window(node_views, limit, offset)
+    queue_window, _ = _p7s6_window(queue_views, limit, offset)
+    account_window, _ = _p7s6_window(account_views, limit, offset)
+    return {
+        "project_id": project_id,
+        "restricted_scope": False,
+        "nodes": node_window,
+        "queue": queue_window,
+        "accounts": account_window,
+        "total": len(node_views),
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+# --------------------------- 3. Token 看板 --------------------------- #
+def _p7s6_budget_entry(key_id: str, settled: int, held: int, reserved: int) -> dict:
+    conservative_hold = held + reserved
+    if settled > 0:
+        return {"id": key_id, "source": "actual", "value": settled,
+                "conservative_hold": conservative_hold}
+    if held > 0 or reserved > 0:
+        return {"id": key_id, "source": "unknown", "value": None,
+                "conservative_hold": conservative_hold}
+    return {"id": key_id, "source": "actual", "value": 0, "conservative_hold": 0}
+
+
+def get_token_board(service, actor: ActorContext, project_id: str, *,
+                    limit: int = 50, offset: int = 0) -> dict:
+    limit, offset = _p7s6_validate_pagination(limit, offset)
+    restricted = _p7s6_restricted(service, actor, project_id)
+    if restricted:
+        return {
+            "project_id": project_id,
+            "restricted_scope": True,
+            "session_budget": {"sessions": []},
+            "task_budget": {"pools": [], "envelopes": [], "reservations": [],
+                            "ledger_event_count": 0},
+            "account_quota": {"accounts": []},
+            "summary": {"unknown_count": 0},
+            "total": 0,
+            "limit": limit,
+            "offset": offset,
+        }
+    with service.database.session() as session:
+        service._authorize(session, actor, "gui.token_board.read", project_id)
+        states = session.execute(
+            select(SessionContextState)
+            .where(SessionContextState.project_id == project_id)
+            .order_by(SessionContextState.session_id.asc())).scalars().all()
+        sessions = []
+        for state in states:
+            kind = state.measurement_kind
+            if kind == "actual":
+                source, value = "actual", int(state.used_tokens or 0)
+            elif kind == "estimated":
+                source, value = "estimated", None
+            else:
+                source, value = "unknown", None
+            sessions.append({
+                "session_id": state.session_id,
+                "source": source,
+                "value": value,
+                "conservative_hold": state.conservative_upper_bound_tokens,
+            })
+
+        pools = session.execute(
+            select(BudgetPool).where(BudgetPool.project_id == project_id)
+            .order_by(BudgetPool.id.asc())).scalars().all()
+        pool_views = [
+            _p7s6_budget_entry(
+                row.id, int(row.settled_tokens or 0),
+                int(row.conservative_held_tokens or 0),
+                int(row.reserved_tokens or 0))
+            for row in pools
+        ]
+        envelopes = session.execute(
+            select(TaskBudgetEnvelope)
+            .where(TaskBudgetEnvelope.project_id == project_id)
+            .order_by(TaskBudgetEnvelope.id.asc())).scalars().all()
+        envelope_views = [
+            _p7s6_budget_entry(
+                row.id, int(row.settled_tokens or 0),
+                int(row.conservative_held_tokens or 0),
+                int(row.reserved_tokens or 0))
+            for row in envelopes
+        ]
+        reservations = session.execute(
+            select(BudgetReservation)
+            .where(BudgetReservation.project_id == project_id)
+            .order_by(BudgetReservation.id.asc())).scalars().all()
+        reservation_views = []
+        for row in reservations:
+            actual = int(row.actual_tokens or 0)
+            held = int(row.held_tokens or 0)
+            reserved = int(row.reserved_tokens or 0)
+            if row.usage_kind == "actual":
+                source, value = "actual", actual
+            elif row.usage_kind == "estimated":
+                source, value = "estimated", None
+            else:
+                source, value = "unknown", None
+            # reserved_tokens 是初始预留历史列（迁出 reserved 后不清零），
+            # held_tokens 在 reconcile 核销后同样不清零；只有两个活跃状态
+            # 才构成当前保守占用，其余终态一律归零，避免重复 / 虚报占用。
+            if row.status == "reserved":
+                conservative_hold = reserved
+            elif row.status == "conservative_held":
+                conservative_hold = held
+            else:
+                conservative_hold = 0
+            reservation_views.append({
+                "reservation_id": row.id,
+                "source": source,
+                "value": value,
+                "conservative_hold": conservative_hold,
+            })
+
+        ledger_count = len(session.execute(
+            select(BudgetLedgerEvent.id)
+            .where(BudgetLedgerEvent.project_id == project_id)).all())
+
+        policies = session.execute(
+            select(QuotaPolicy).where(QuotaPolicy.project_id == project_id)
+            .order_by(QuotaPolicy.id.asc())).scalars().all()
+        policy = policies[0] if policies else None
+        account_rows = session.execute(
+            select(AccountPoolEntry)
+            .where(AccountPoolEntry.project_id == project_id)
+            .order_by(AccountPoolEntry.id.asc())).scalars().all()
+        account_quota = []
+        for account in account_rows:
+            usage_rows = session.execute(
+                select(QuotaUsageLedger.units).where(
+                    QuotaUsageLedger.project_id == project_id,
+                    QuotaUsageLedger.account_entry_id == account.id,
+                )).all()
+            usage_units = sum(int(units or 0) for (units,) in usage_rows)
+            account_quota.append({
+                "account_id": account.id,
+                "account_key": account.account_key,
+                "source": "actual",
+                "value": usage_units,
+                "daily_limit_units": (
+                    policy.daily_limit_units if policy is not None else None),
+                "monthly_limit_units": (
+                    policy.monthly_limit_units if policy is not None else None),
+            })
+
+    unknown_count = (
+        sum(1 for row in pool_views if row["source"] == "unknown")
+        + sum(1 for row in envelope_views if row["source"] == "unknown")
+        + sum(1 for row in reservation_views if row["source"] == "unknown")
+    )
+    session_window, _ = _p7s6_window(sessions, limit, offset)
+    pool_window, _ = _p7s6_window(pool_views, limit, offset)
+    envelope_window, _ = _p7s6_window(envelope_views, limit, offset)
+    reservation_window, _ = _p7s6_window(reservation_views, limit, offset)
+    account_window, _ = _p7s6_window(account_quota, limit, offset)
+    return {
+        "project_id": project_id,
+        "restricted_scope": False,
+        "session_budget": {"sessions": session_window},
+        "task_budget": {
+            "pools": pool_window,
+            "envelopes": envelope_window,
+            "reservations": reservation_window,
+            "ledger_event_count": ledger_count,
+        },
+        "account_quota": {"accounts": account_window},
+        "summary": {"unknown_count": unknown_count},
+        "total": len(sessions),
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+# --------------------------- 4. Agent Registry --------------------------- #
+def _p7s6_knowledge_entry(session, entry: KnowledgeEntry) -> dict:
+    versions = session.execute(
+        select(KnowledgeEntryVersion)
+        .where(KnowledgeEntryVersion.entry_id == entry.id)
+        .order_by(KnowledgeEntryVersion.version_no.asc())).scalars().all()
+    return {
+        "entry_id": entry.id,
+        "knowledge_key": entry.knowledge_key,
+        "title": entry.title,
+        "category": entry.category,
+        "status": entry.status,
+        "current_version_no": entry.current_version_no,
+        "versions": [
+            {"version_no": row.version_no, "title": row.title,
+             "content_sha256": row.content_sha256}
+            for row in versions
+        ],
+        "invalidated": entry.status in _DEPRECATED_STATUSES,
+    }
+
+
+def _p7s6_agent_sessions(session, instance: AgentInstance) -> list[dict]:
+    rows = session.execute(
+        select(AgentSession).where(AgentSession.agent_instance_id == instance.id)
+        .order_by(AgentSession.seq_no.asc())).scalars().all()
+    return [
+        {"session_id": row.id, "seq_no": row.seq_no, "status": row.status,
+         "previous_session_id": row.previous_session_id}
+        for row in rows
+    ]
+
+
+def _p7s6_agent_node(session, instance: AgentInstance) -> dict:
+    state = session.get(NodeLifecycleState, instance.node_id)
+    return {
+        "node_id": instance.node_id,
+        "lifecycle_state": (
+            state.lifecycle_state if state is not None else None),
+        "daemon_instance_id": instance.daemon_instance_id,
+    }
+
+
+def _p7s6_profile_view(session, profile: AgentProfile, *, project_id: str,
+                       rosters, dept_map, cert_events_by_roster) -> dict:
+    instances = session.execute(
+        select(AgentInstance).where(AgentInstance.profile_id == profile.id)
+        .order_by(AgentInstance.id.asc())).scalars().all()
+    instance_views = [
+        {
+            "instance_id": instance.id,
+            "lifecycle_status": instance.lifecycle_status,
+            "online": instance.lifecycle_status == "running",
+            "sessions": _p7s6_agent_sessions(session, instance),
+            "node": _p7s6_agent_node(session, instance),
+        }
+        for instance in instances
+    ]
+
+    roster = None
+    if profile.roster_id:
+        roster = next((row for row in rosters if row.id == profile.roster_id), None)
+    certification = {
+        "status": roster.certification_status if roster is not None else None,
+        "department_key": (
+            dept_map.get(roster.department_id) if roster is not None else None),
+        "events": [],
+    }
+    if roster is not None:
+        certification["events"] = [
+            {"from_status": event.from_status, "to_status": event.to_status,
+             "reason": event.reason}
+            for event in cert_events_by_roster.get(roster.id, [])
+        ]
+
+    capabilities = session.execute(
+        select(CapabilityEvidenceRecord)
+        .where(CapabilityEvidenceRecord.profile_id == profile.id)
+        .order_by(CapabilityEvidenceRecord.id.asc())).scalars().all()
+    cap_views = [
+        {"capability_key": row.capability_key, "status": row.status,
+         "safety_test_passed": bool(row.safety_test_passed),
+         "evidence_ref": row.evidence_ref}
+        for row in capabilities
+    ]
+
+    tools = session.execute(
+        select(ToolRegistryEntry)
+        .where(ToolRegistryEntry.project_id == project_id)
+        .order_by(ToolRegistryEntry.id.asc())).scalars().all()
+    tool_views = []
+    for tool in tools:
+        grants = session.execute(
+            select(ToolAuthorizationGrant)
+            .where(ToolAuthorizationGrant.tool_registry_id == tool.id)
+            .order_by(ToolAuthorizationGrant.id.asc())).scalars().all()
+        tool_views.append({
+            "tool_key": tool.tool_key,
+            "display_name": tool.display_name,
+            "status": tool.status,
+            "grants": [
+                {"action": grant.action, "status": grant.status}
+                for grant in grants
+            ],
+        })
+
+    task_ids = {instance.bound_task_id for instance in instances
+                if instance.bound_task_id}
+    if task_ids:
+        task_rows = session.execute(
+            select(Task.id).where(Task.id.in_(task_ids))).all()
+        task_ids = {task_id for (task_id,) in task_rows}
+        acc_rows = session.execute(
+            select(AcceptanceReview.verdict)
+            .where(AcceptanceReview.task_id.in_(task_ids))).all() if task_ids else []
+        acceptance_passed = sum(1 for (v,) in acc_rows if v == "passed")
+        failure_count = sum(1 for (v,) in acc_rows if v != "passed")
+    else:
+        acceptance_passed = 0
+        failure_count = 0
+
+    return {
+        "profile_id": profile.id,
+        "profile_key": profile.profile_key,
+        "display_name": profile.display_name,
+        "status": profile.status,
+        "duty": {
+            "role_kind": profile.role_kind,
+            "allowed_actions": list(profile.allowed_actions or []),
+            "allowed_tools": list(profile.allowed_tools or []),
+            "allowed_executors": list(profile.allowed_executors or []),
+        },
+        "instances": instance_views,
+        "certification": certification,
+        "capabilities": cap_views,
+        "tools": tool_views,
+        "history": {
+            "task_count": len(task_ids),
+            "acceptance_passed": acceptance_passed,
+            "failure_count": failure_count,
+        },
+    }
+
+
+def get_agent_registry(service, actor: ActorContext, project_id: str, *,
+                       limit: int = 50, offset: int = 0) -> dict:
+    limit, offset = _p7s6_validate_pagination(limit, offset)
+    restricted = _p7s6_restricted(service, actor, project_id)
+    if restricted:
+        return {
+            "project_id": project_id,
+            "restricted_scope": True,
+            "profiles": [],
+            "total": 0,
+            "limit": limit,
+            "offset": offset,
+        }
+    with service.database.session() as session:
+        service._authorize(session, actor, "gui.registry.read", project_id)
+        rosters = session.execute(
+            select(OrgAgentRoster)
+            .where(OrgAgentRoster.project_id == project_id)
+            .order_by(OrgAgentRoster.id.asc())).scalars().all()
+        departments = session.execute(
+            select(OrgDepartment)
+            .where(OrgDepartment.project_id == project_id)).scalars().all()
+        dept_map = {row.id: row.department_key for row in departments}
+        cert_events_by_roster: dict[str, list] = {}
+        for row in session.execute(
+            select(OrgCertificationEvent)
+            .where(OrgCertificationEvent.project_id == project_id)
+            .order_by(OrgCertificationEvent.created_at.asc(),
+                      OrgCertificationEvent.id.asc())
+        ).scalars().all():
+            cert_events_by_roster.setdefault(row.roster_id, []).append(row)
+
+        profiles = session.execute(
+            select(AgentProfile)
+            .where(AgentProfile.project_id == project_id)
+            .order_by(AgentProfile.id.asc())).scalars().all()
+        profile_views = [
+            _p7s6_profile_view(
+                session, profile, project_id=project_id, rosters=rosters,
+                dept_map=dept_map, cert_events_by_roster=cert_events_by_roster)
+            for profile in profiles
+        ]
+
+        entries = session.execute(
+            select(KnowledgeEntry)
+            .where(KnowledgeEntry.project_id == project_id)
+            .order_by(KnowledgeEntry.id.asc())).scalars().all()
+        knowledge_entries = [_p7s6_knowledge_entry(session, row) for row in entries]
+        invalidated_count = sum(
+            1 for row in knowledge_entries if row["invalidated"])
+
+    profile_window, _ = _p7s6_window(profile_views, limit, offset)
+    knowledge_window, _ = _p7s6_window(knowledge_entries, limit, offset)
+    return {
+        "project_id": project_id,
+        "restricted_scope": False,
+        "profiles": profile_window,
+        "knowledge": {
+            "entries": knowledge_window,
+            "invalidated_count": invalidated_count,
+        },
+        "total": len(profile_views),
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+# ------------------------- 5. 知识与 Skill 看板 ------------------------- #
+def _p7s6_skill_view(session, skill: Skill) -> dict:
+    reviews = session.execute(
+        select(SkillReviewEvent).where(SkillReviewEvent.skill_id == skill.id)
+        .order_by(SkillReviewEvent.created_at.asc(),
+                  SkillReviewEvent.id.asc())).scalars().all()
+    security = session.execute(
+        select(SkillSecurityReview)
+        .where(SkillSecurityReview.skill_id == skill.id)
+        .order_by(SkillSecurityReview.review_level.asc(),
+                  SkillSecurityReview.id.asc())).scalars().all()
+    refs = session.execute(
+        select(KnowledgeSkillRef).where(
+            KnowledgeSkillRef.project_id == skill.project_id,
+            KnowledgeSkillRef.source_type == "skill",
+            KnowledgeSkillRef.source_id == skill.id,
+        ).order_by(KnowledgeSkillRef.id.asc())).scalars().all()
+    events = session.execute(
+        select(KnowledgeSkillEvent).where(
+            KnowledgeSkillEvent.project_id == skill.project_id,
+            KnowledgeSkillEvent.entity_type == "skill",
+            KnowledgeSkillEvent.entity_id == skill.id,
+        ).order_by(KnowledgeSkillEvent.created_at.asc(),
+                  KnowledgeSkillEvent.id.asc())).scalars().all()
+
+    is_official = skill.status in _OFFICIAL_SKILL_STATUSES
+    retired_reason = None
+    if skill.status == "revoked":
+        reason = events[-1].reason if events else ""
+        retired_reason = f"已吊销：{reason}" if reason else "已吊销"
+    elif skill.status in _DEPRECATED_STATUSES:
+        reason = events[-1].reason if events else ""
+        retired_reason = f"已退役：{reason}" if reason else "已退役"
+
+    return {
+        "skill_id": skill.id,
+        "skill_key": skill.skill_key,
+        "name": skill.name,
+        "status": skill.status,
+        "current_version_no": skill.current_version_no,
+        "is_official": is_official,
+        "lifecycle_label": _SKILL_LIFECYCLE_LABELS.get(skill.status, skill.status),
+        "s1_s3": sorted({row.review_level for row in security}),
+        "security_reviews": [
+            {"review_level": row.review_level, "verdict": row.verdict,
+             "skill_version_no": row.skill_version_no}
+            for row in security
+        ],
+        "reviews": [
+            {"from_status": row.from_status, "to_status": row.to_status,
+             "reason": row.reason}
+            for row in reviews
+        ],
+        "source_refs": [
+            {"ref_type": row.ref_type, "ref_id": row.ref_id,
+             "source_version_no": row.source_version_no}
+            for row in refs
+        ],
+        "inputs": "not_recorded",
+        "outputs": "not_recorded",
+        "dependent_tools": [],
+        "authorization_scope": list(skill.__dict__.get("allowed_actions", []) or []),
+        "validation_status": "official" if is_official else "pending",
+        "feedback": None,
+        "retired_reason": retired_reason,
+    }
+
+
+def get_knowledge_skill_board(service, actor: ActorContext, project_id: str, *,
+                              limit: int = 50, offset: int = 0) -> dict:
+    limit, offset = _p7s6_validate_pagination(limit, offset)
+    restricted = _p7s6_restricted(service, actor, project_id)
+    if restricted:
+        return {
+            "project_id": project_id,
+            "restricted_scope": True,
+            "skills": [],
+            "knowledge": [],
+            "official_count": 0,
+            "non_official_count": 0,
+            "knowledge_invalidated_count": 0,
+            "total": 0,
+            "limit": limit,
+            "offset": offset,
+        }
+    with service.database.session() as session:
+        service._authorize(session, actor, "gui.knowledge_skill.read", project_id)
+        skills = session.execute(
+            select(Skill).where(Skill.project_id == project_id)
+            .order_by(Skill.id.asc())).scalars().all()
+        skill_views = [_p7s6_skill_view(session, row) for row in skills]
+        official_count = sum(1 for row in skill_views if row["is_official"])
+        non_official_count = len(skill_views) - official_count
+
+        entries = session.execute(
+            select(KnowledgeEntry)
+            .where(KnowledgeEntry.project_id == project_id)
+            .order_by(KnowledgeEntry.id.asc())).scalars().all()
+        knowledge = []
+        for entry in entries:
+            versions = session.execute(
+                select(KnowledgeEntryVersion)
+                .where(KnowledgeEntryVersion.entry_id == entry.id)
+                .order_by(KnowledgeEntryVersion.version_no.asc())).scalars().all()
+            knowledge.append({
+                "entry_id": entry.id,
+                "knowledge_key": entry.knowledge_key,
+                "status": entry.status,
+                "current_version_no": entry.current_version_no,
+                "versions": [
+                    {"version_no": v.version_no, "title": v.title}
+                    for v in versions
+                ],
+                "invalidated": entry.status in _DEPRECATED_STATUSES,
+                "deprecated": entry.status == "deprecated",
+            })
+        knowledge_invalidated_count = sum(
+            1 for row in knowledge if row["invalidated"])
+
+    skill_window, _ = _p7s6_window(skill_views, limit, offset)
+    knowledge_window, _ = _p7s6_window(knowledge, limit, offset)
+    return {
+        "project_id": project_id,
+        "restricted_scope": False,
+        "skills": skill_window,
+        "knowledge": knowledge_window,
+        "official_count": official_count,
+        "non_official_count": non_official_count,
+        "knowledge_invalidated_count": knowledge_invalidated_count,
+        "total": len(skill_views),
+        "limit": limit,
+        "offset": offset,
     }
