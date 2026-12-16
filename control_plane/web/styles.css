@@ -4,6 +4,7 @@
   --graphite: #202428;
   --porcelain: #F7F7F5;
   --white: #FFFFFF;
+  --on-gold: #FFFFFF;
   --line: #E7E8E6;
   --muted: #767B77;
   --success: #2F7D5C;
@@ -15,12 +16,31 @@
   --focus: rgba(196, 160, 82, 0.28);
 }
 
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) {
+    --gold: #D6B36A;
+    --graphite: #ECEDEA;
+    --porcelain: #171A1D;
+    --white: #212427;
+    --line: #34383C;
+    --muted: #8D918F;
+    --success: #7FC3A1;
+    --info: #8FB4DD;
+    --warning: #DFB56A;
+    --danger: #E39A90;
+    --on-gold: #202428;
+    --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  }
+}
+
 html[data-theme="dark"] {
+  --gold: #D6B36A;
   --graphite: #ECEDEA;
-  --porcelain: #17191B;
+  --porcelain: #171A1D;
   --white: #212427;
+  --on-gold: #202428;
   --line: #34383C;
-  --muted: #9CA39D;
+  --muted: #8D918F;
   --success: #7FC3A1;
   --info: #8FB4DD;
   --warning: #DFB56A;
@@ -43,7 +63,7 @@ button { cursor: pointer; }
 
 .skip-link {
   position: absolute; left: -999px; top: 8px; z-index: 20;
-  background: var(--gold); color: #FFFFFF; padding: 8px 12px; border-radius: 8px;
+  background: var(--gold); color: var(--on-gold); padding: 8px 12px; border-radius: 8px;
 }
 .skip-link:focus { left: 8px; }
 
@@ -65,7 +85,7 @@ button { cursor: pointer; }
 .brand-mark {
   width: 32px; height: 32px; border-radius: 50%;
   display: grid; place-items: center;
-  background: var(--gold); color: #FFFFFF; font-weight: 700;
+  background: var(--gold); color: var(--on-gold); font-weight: 700;
 }
 .brand strong { display: block; letter-spacing: 0.02em; }
 .brand small { display: block; color: var(--muted); font-size: 11px; }
@@ -142,7 +162,7 @@ button {
   padding: 8px 12px; transition: 120ms ease;
 }
 button:hover { border-color: var(--gold); background: color-mix(in srgb, var(--gold) 7%, var(--white)); }
-button.primary { background: var(--gold); color: #FFFFFF; border-color: var(--gold); }
+button.primary { background: var(--gold); color: var(--on-gold); border-color: var(--gold); }
 button.primary:hover { background: var(--gold-deep); }
 button.secondary { border-color: var(--gold); color: var(--gold-deep); background: color-mix(in srgb, var(--gold) 10%, var(--white)); }
 button.ghost { border-color: transparent; background: transparent; color: var(--muted); }
@@ -357,9 +377,6 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .task-board-summary.state-stale-note { color: var(--warning); }
 @media (max-width: 900px) { .task-graph { grid-template-columns: 1fr; } }
 @media (max-width: 560px) { .task-board-panel .filter-row { flex-direction: column; align-items: stretch; } }
-@media (prefers-color-scheme: dark) {
-  html:not([data-theme="light"]) { --graphite: #ECEDEA; --porcelain: #17191B; --white: #212427; --line: #34383C; --muted: #9CA39D; }
-}
 
 /* P7-S5 问题反馈域（Bug 中心 / 详情 / 复测） */
 .bug-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }

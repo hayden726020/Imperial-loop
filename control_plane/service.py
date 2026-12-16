@@ -977,13 +977,19 @@ def _revision(row: TaskRevision) -> dict:
 
 
 def _event(row: TaskEvent) -> dict:
+    # §3.8 脱敏：事件读投影对 payload 复用单套脱敏原语（函数内延迟导入避免与
+    # diagnostics.py 循环导入），绝不改写数据库存储，不破坏 head_sha / task_id /
+    # event_type 等正常业务字段。
+    from .diagnostics import redact_value
+
+    payload = row.payload
     return {
         "id": row.id,
         "event_id": row.event_id,
         "task_id": row.task_id,
         "event_type": row.event_type,
         "actor_id": row.actor_id,
-        "payload": row.payload,
+        "payload": redact_value(payload) if payload is not None else payload,
         "created_at": row.created_at,
     }
 
