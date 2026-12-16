@@ -139,7 +139,13 @@ const state = {
   knowledgeSkill: null,
   outcomeReqSeq: 0,
   resourcesReqSeq: 0,
-  agentKnowledgeReqSeq: 0
+  agentKnowledgeReqSeq: 0,
+  governanceReqSeq: 0,
+  governanceTodoOffset: 0,
+  searchReqSeq: 0,
+  governanceState: "",
+  governanceConfirm: null,
+  governanceConfirmFocus: null
 };
 
 const $ = (id) => document.getElementById(id);
@@ -254,6 +260,10 @@ function switchView(view) {
   }
   if (view === "outcomes") loadOutcomes().catch(showError);
   if (view === "agent-knowledge") loadAgentKnowledge().catch(showError);
+  if (view === "governance") {
+    applyGovernanceRestrictions();
+    loadGovernanceView().catch(showError);
+  }
 }
 
 function sessionHeader() {
@@ -358,6 +368,12 @@ function logout() {
   state.outcomeReqSeq += 1;
   state.resourcesReqSeq += 1;
   state.agentKnowledgeReqSeq += 1;
+  state.governanceReqSeq += 1;
+  state.searchReqSeq += 1;
+  state.governanceTodoOffset = 0;
+  state.governanceState = "";
+  state.governanceConfirm = null;
+  state.governanceConfirmFocus = null;
   state.outcomeItems = [];
   state.resources = null;
   state.tokenBoard = null;
@@ -384,6 +400,16 @@ function logout() {
   clear($("agent-detail"));
   clear($("knowledge-list"));
   clear($("skill-board"));
+  clear($("todo-center"));
+  clear($("governance-health"));
+  clear($("governance-audit-log"));
+  clear($("global-search-results"));
+  clear($("governance-risk-banner"));
+  const governanceHealth = $("governance-health");
+  if (governanceHealth) governanceHealth.dataset.projectId = "";
+  setGovernanceHidden("governance-hard-block", true);
+  setGovernanceHidden("governance-confirm-dialog", true);
+  setGovernanceState("empty", "已登出，治理视图已清空。");
   $("detail-root").classList.add("hidden");
   $("detail-empty").classList.remove("hidden");
   renderSession();
@@ -1341,6 +1367,9 @@ async function createWorker(event) {
 
 function switchProject() {
   state.projectId = $("project-select").value;
+  clearGovernanceRiskBanner();
+  clear($("governance-audit-log"));
+  clear($("global-search-results"));
   state.current = null;
   state.search = "";
   state.advancedLifecycle = "";
@@ -1354,6 +1383,12 @@ function switchProject() {
   state.outcomeReqSeq += 1;
   state.resourcesReqSeq += 1;
   state.agentKnowledgeReqSeq += 1;
+  state.governanceReqSeq += 1;
+  state.searchReqSeq += 1;
+  state.governanceTodoOffset = 0;
+  state.governanceState = "";
+  state.governanceConfirm = null;
+  state.governanceConfirmFocus = null;
   state.outcomeItems = [];
   $("task-search").value = "";
   $("lifecycle-filter").value = "";
@@ -1365,6 +1400,15 @@ function switchProject() {
   if (state.view === "outcomes") loadOutcomes().catch(showError);
   if (state.view === "workers") loadResourcesCenter().catch(() => {});
   if (state.view === "agent-knowledge") loadAgentKnowledge().catch(showError);
+  if (state.view === "governance") {
+    clear($("todo-center"));
+    clear($("governance-health"));
+    clear($("governance-audit-log"));
+    clear($("global-search-results"));
+    setGovernanceHidden("governance-hard-block", true);
+    setGovernanceState("stale", "项目已切换，过期响应将被丢弃。");
+    loadGovernanceView().catch(showError);
+  }
 }
 
 function workbenchRequestId(slot) {
@@ -1694,6 +1738,22 @@ function bind() {
   if (outcomesRefresh) outcomesRefresh.addEventListener("click", () => loadOutcomes().catch(showError));
   const agentKnRefresh = $("agent-knowledge-refresh");
   if (agentKnRefresh) agentKnRefresh.addEventListener("click", () => loadAgentKnowledge().catch(showError));
+  const governanceRefresh = $("governance-refresh");
+  if (governanceRefresh) governanceRefresh.addEventListener("click", () => loadGovernanceView().catch(showError));
+  const globalSearchForm = $("global-search-form");
+  if (globalSearchForm) globalSearchForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    runGlobalSearch().catch(showError);
+  });
+  const diagnosticsForm = $("diagnostics-export-form");
+  if (diagnosticsForm) diagnosticsForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    requestDiagnosticsExport().catch(showError);
+  });
+  const confirmAccept = $("governance-confirm-accept");
+  if (confirmAccept) confirmAccept.addEventListener("click", () => acceptGovernanceConfirm().catch(showError));
+  const confirmCancel = $("governance-confirm-cancel");
+  if (confirmCancel) confirmCancel.addEventListener("click", () => closeGovernanceConfirm());
   document.addEventListener("keydown", handleShortcut);
 }
 
@@ -1711,6 +1771,11 @@ function closeContextInspector() {
 function handleShortcut(event) {
   const tag = (event.target && event.target.tagName) || "";
   const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(tag);
+  if (event.key === "Escape" && closeGovernanceConfirm()) {
+    event.preventDefault();
+    clearError();
+    return;
+  }
   if (event.key === "Escape" && closeContextInspector()) {
     event.preventDefault();
     clearError();
@@ -1750,6 +1815,8 @@ function handleShortcut(event) {
 document.addEventListener("DOMContentLoaded", async () => {
   applyTheme();
   bind();
+  renderGovernanceKindFilters();
+  renderGovernanceSectionFilters();
   renderSession();
   switchView(state.view);
   await refreshHealth();
@@ -3495,4 +3562,599 @@ async function drainNode(nodeId) {
   }
   await loadResourcesCenter().catch(() => {});
   return true;
+}
+
+// ===================== P7-S7 治理与健康视图 =====================
+const GOVERNANCE_KINDS = [
+  ["conversation", "会话"],
+  ["channel_message", "群消息"],
+  ["task", "任务"],
+  ["bug", "Bug"],
+  ["agent", "Agent"],
+  ["skill", "Skill"],
+  ["git_ci", "Git/CI"],
+  ["authorization", "授权"]
+];
+const GOVERNANCE_SECTIONS = [
+  ["health", "健康"],
+  ["tasks", "任务"],
+  ["events", "事件"],
+  ["audit", "审计"],
+  ["watchdog", "Watchdog"],
+  ["budgets", "预算"]
+];
+const GOVERNANCE_TODO_LABELS = {
+  acceptance: "验收",
+  merge_approval: "M3 合并审批",
+  release_approval: "R3 发布审批",
+  bug_retest: "Bug 复测",
+  anomaly: "异常处理"
+};
+
+function setGovernanceHidden(id, flag) {
+  const element = $(id);
+  if (!element) return;
+  element.hidden = Boolean(flag);
+  element.classList.toggle("hidden", Boolean(flag));
+}
+
+function setGovernanceState(name, detail) {
+  state.governanceState = name;
+  const summary = $("governance-summary");
+  if (!summary) return;
+  const map = {
+    loading: "治理与健康加载中…",
+    empty: "治理与健康暂无数据。",
+    partial: "部分可用：单个接口降级，其余数据仍可查看。",
+    forbidden: "无权限：当前角色不可读取该治理视图。",
+    stale: "待同步：已丢弃过期响应，请以当前项目为准。",
+    retryable: "可重试：请求失败，请稍后重试。",
+    ok: "已加载治理与健康数据。"
+  };
+  let text = map[name] || "治理与健康。";
+  if (detail) text += " " + detail;
+  summary.textContent = text;
+}
+
+function renderGovernanceKindFilters() {
+  const box = $("global-search-kind-list");
+  if (!box) return;
+  clear(box);
+  const allowed = state.restrictedTester ? [["bug", "Bug"]] : GOVERNANCE_KINDS;
+  allowed.forEach((pair) => {
+    const label = node("label", "governance-check");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.dataset.kind = pair[0];
+    input.value = pair[0];
+    input.checked = true;
+    label.appendChild(input);
+    label.appendChild(node("span", "", pair[1]));
+    box.appendChild(label);
+  });
+}
+
+function renderGovernanceSectionFilters() {
+  const box = $("diagnostics-export-section-list");
+  if (!box) return;
+  clear(box);
+  GOVERNANCE_SECTIONS.forEach((pair) => {
+    const label = node("label", "governance-check");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.dataset.section = pair[0];
+    input.value = pair[0];
+    input.checked = true;
+    label.appendChild(input);
+    label.appendChild(node("span", "", pair[1]));
+    box.appendChild(label);
+  });
+}
+
+function applyGovernanceRestrictions() {
+  renderGovernanceKindFilters();
+  const hint = $("global-search-summary");
+  if (hint) {
+    hint.textContent = state.restrictedTester
+      ? "受限测试员仅可搜索已授权的 Bug，其余域不展示。"
+      : "输入关键词开始搜索；受限测试员仅保留 Bug。";
+  }
+}
+
+function governanceError(settled, label) {
+  if (settled.status === "fulfilled") return null;
+  const reason = settled.reason || {};
+  return {
+    label: label,
+    code: reason.code || "error",
+    message: reason.message || label + " 不可用",
+    status: reason.status || 0
+  };
+}
+
+function governanceHardBlocked(failure) {
+  return Boolean(failure) && (
+    failure.status === 403 || failure.status === 401
+    || failure.code === "restricted_scope_forbidden"
+  );
+}
+
+function showGovernanceHardBlock(failure) {
+  const element = $("governance-hard-block");
+  if (!element) return;
+  const code = failure && failure.code ? failure.code : "forbidden";
+  const message = failure && failure.message ? failure.message : "无权限";
+  element.textContent = `[${code}] 该操作被硬阻断，不可确认绕过：${message}`;
+  setGovernanceHidden("governance-hard-block", false);
+}
+
+function hideGovernanceHardBlock() {
+  const element = $("governance-hard-block");
+  if (!element) return;
+  element.textContent = "";
+  setGovernanceHidden("governance-hard-block", true);
+}
+
+function renderGovernanceDegradation(elementId, failure) {
+  const root = $(elementId);
+  if (!root) return;
+  const code = failure && failure.code ? failure.code : "error";
+  const label = failure && failure.label ? failure.label : "治理数据";
+  clear(root);
+  root.appendChild(node("p", "status-warning",
+    `[${code}] ${label}降级：该接口暂不可用，其余治理数据仍可查看。`));
+}
+
+function clearGovernanceRiskBanner() {
+  const element = $("governance-risk-banner");
+  if (!element) return;
+  clear(element);
+}
+
+function renderGovernanceTodo(payload) {
+  const root = $("todo-center");
+  if (!root) return;
+  clear(root);
+  const items = (payload && payload.items) || [];
+  if (!items.length) {
+    root.appendChild(node("p", "subtle", "暂无待办。"));
+    if (payload && payload.restricted_scope) {
+      root.appendChild(node("p", "subtle", "受限测试员仅可见已授权复测项。"));
+    }
+    return;
+  }
+  const groups = {};
+  items.forEach((item) => {
+    const kind = item.kind || "anomaly";
+    if (!groups[kind]) groups[kind] = [];
+    groups[kind].push(item);
+  });
+  const counts = (payload && payload.counts) || {};
+  Object.keys(groups).forEach((kind) => {
+    const section = node("section", "todo-group");
+    const count = counts[kind] === undefined || counts[kind] === null
+      ? groups[kind].length
+      : counts[kind];
+    section.appendChild(node("h4", "", `${GOVERNANCE_TODO_LABELS[kind] || kind}（${count}）`));
+    const list = node("ul", "todo-list");
+    groups[kind].forEach((item) => {
+      const row = node("li", "todo-item");
+      row.appendChild(node("span", "todo-kind", GOVERNANCE_TODO_LABELS[item.kind] || item.kind || ""));
+      row.appendChild(node("span", "todo-title", item.title || item.object_id || ""));
+      row.appendChild(node("span", "todo-state", item.is_overdue
+        ? "等待中（超时不自动批准）· 已超期提示"
+        : "等待中（超时不自动批准）"));
+      if (item.deadline) {
+        row.appendChild(node("span", "subtle", `截止 ${item.deadline}`));
+      }
+      list.appendChild(row);
+    });
+    section.appendChild(list);
+    root.appendChild(section);
+  });
+  const total = Number(payload.total || 0);
+  const offset = Number(payload.offset || 0);
+  const limit = Number(payload.limit || 50);
+  if (total > offset + items.length || offset > 0) {
+    const pager = node("div", "governance-pager");
+    pager.appendChild(node("span", "subtle", `第 ${offset + 1}-${offset + items.length} 条 / 共 ${total} 条`));
+    const previous = node("button", "governance-page-btn", "上一页");
+    previous.type = "button";
+    previous.dataset.page = "prev";
+    previous.disabled = offset <= 0;
+    previous.addEventListener("click", () => {
+      if (previous.disabled) return;
+      state.governanceTodoOffset = Math.max(0, offset - limit);
+      loadGovernanceView().catch(showError);
+    });
+    const next = node("button", "governance-page-btn", "下一页");
+    next.type = "button";
+    next.dataset.page = "next";
+    next.disabled = offset + items.length >= total;
+    next.addEventListener("click", () => {
+      if (next.disabled) return;
+      state.governanceTodoOffset = offset + items.length;
+      loadGovernanceView().catch(showError);
+    });
+    pager.appendChild(previous);
+    pager.appendChild(next);
+    root.appendChild(pager);
+  }
+  if (payload.restricted_scope) {
+    root.appendChild(node("p", "subtle", "受限测试员仅可见已授权复测项。"));
+  }
+}
+
+function appendGovernanceAuthority(root, authority) {
+  const current = (authority && authority.current_actor) || {};
+  const block = node("div", "health-block");
+  block.appendChild(node("h4", "", "唯一控制与操作者"));
+  block.appendChild(node("p", "", `真实操作者：${current.actor_id || "—"}（${current.actor_type || "—"} / ${current.project_role || "—"}）`));
+  block.appendChild(node("p", "", `最高管理员唯一控制标识：${authority && authority.supreme_only ? "是（仅最高管理员可裁决）" : "否"}`));
+  block.appendChild(node("p", "subtle", `摄政模式：${authority && authority.regent_mode_supported ? "支持" : "不支持"}`));
+  root.appendChild(block);
+}
+
+function renderGovernanceHealth(payload) {
+  const root = $("governance-health");
+  if (!root) return;
+  clear(root);
+  root.dataset.projectId = payload.project_id || "";
+  appendGovernanceAuthority(root, payload.authority || {});
+  if (payload.restricted_scope) {
+    root.appendChild(node("p", "governance-restricted", "受限测试员视图：仅显示真实操作者与最高管理员唯一控制标识，其余治理数据不可见。"));
+    return;
+  }
+  const policy = payload.policy || {};
+  const health = payload.service_health || {};
+  const queue = payload.queue_health || {};
+  const nodes = payload.node_health || {};
+  const backup = payload.backup_status || {};
+  const watchdog = payload.watchdog || {};
+  const blocks = payload.authorization_blocks || {};
+  const workerQueue = queue.worker_pool_queue || {};
+  const workerNodes = nodes.workers || {};
+  const policyBlock = node("div", "health-block");
+  policyBlock.appendChild(node("h4", "", "策略与服务"));
+  policyBlock.appendChild(node("p", "", `策略版本：${policy.configured ? String(policy.version) : "未配置（不伪造）"}`));
+  policyBlock.appendChild(node("p", "subtle", `策略上限：合并 ${policy.max_merge_risk || "—"} · 发布 ${policy.max_release_risk || "—"} · 升级等待 ${policy.escalation_timeout_seconds == null ? "—" : policy.escalation_timeout_seconds + "s"}`));
+  policyBlock.appendChild(node("p", "", `服务：${health.status || "unknown"} · 数据库：${health.database || "unknown"} · schema ${health.schema_version || "?"}`));
+  root.appendChild(policyBlock);
+
+  const queueBlock = node("div", "health-block");
+  queueBlock.appendChild(node("h4", "", "队列与节点健康"));
+  queueBlock.appendChild(node("p", "", `队列：Worker ${workerQueue.total || 0} · 未认领 ${(queue.unowned_claim_queue || {}).total || 0} · 事件投递 ${(queue.event_deliveries || {}).total || 0}`));
+  queueBlock.appendChild(node("p", "", `节点健康：在线 ${nodes.online || 0} · draining ${nodes.draining || 0} · 离线 ${nodes.offline || 0} · 异常 ${nodes.abnormal || 0} · Worker ${workerNodes.total || 0}`));
+  root.appendChild(queueBlock);
+
+  const riskBlock = node("div", "health-block");
+  riskBlock.appendChild(node("h4", "", "备份 · Watchdog · 越权阻断"));
+  riskBlock.appendChild(node("p", "status-warning", `备份状态：${backup.status || "unverified"} ${backup.evidence_tag || "[待验证]"} — ${backup.plain_warning || "未验证"}`));
+  riskBlock.appendChild(node("p", "", `Watchdog：${watchdog.open_count || 0} 项未关闭（共 ${watchdog.total || 0}）`));
+  riskBlock.appendChild(node("p", "", `越权阻断：${blocks.count || 0} 条`));
+  root.appendChild(riskBlock);
+}
+
+function renderGovernanceRisk(payload) {
+  const element = $("governance-risk-banner");
+  if (!element) return;
+  clear(element);
+  const banners = (payload && payload.risk_banners) || [];
+  if (!banners.length) {
+    element.appendChild(node("p", "subtle", "当前没有风险提示。"));
+    return;
+  }
+  banners.forEach((banner) => {
+    element.appendChild(node("p", banner.tone === "danger" ? "status-danger" : "status-warning",
+      `${banner.code || "risk"}：${banner.plain_warning || ""}`));
+  });
+}
+
+function renderGovernanceAudit(payload) {
+  const list = $("governance-audit-log");
+  if (!list) return;
+  clear(list);
+  const rows = (payload && payload.recent_audit) || [];
+  if (!rows.length) {
+    list.appendChild(node("li", "subtle", "暂无脱敏审计记录。"));
+    return;
+  }
+  rows.forEach((row) => {
+    const item = node("li", "audit-row");
+    item.appendChild(node("span", "mono", row.action || "audit"));
+    item.appendChild(node("span", "", `${row.object_type || "object"}:${row.object_id || ""}`));
+    item.appendChild(node("span", "subtle", row.created_at || ""));
+    list.appendChild(item);
+  });
+}
+
+async function loadGovernanceView() {
+  if (!state.projectId) {
+    setGovernanceState("empty", "尚未选择项目。");
+    return { status: "empty" };
+  }
+  const reqProjectId = state.projectId;
+  const seq = ++state.governanceReqSeq;
+  setGovernanceState("loading");
+  const settled = await Promise.allSettled([
+    api(`/api/v1/projects/${reqProjectId}/todo-center?limit=50&offset=${state.governanceTodoOffset || 0}`),
+    api(`/api/v1/projects/${reqProjectId}/governance/health`)
+  ]);
+  if (seq !== state.governanceReqSeq || reqProjectId !== state.projectId) {
+    return { status: "stale" };
+  }
+  const todo = settled[0].status === "fulfilled" ? settled[0].value : null;
+  const health = settled[1].status === "fulfilled" ? settled[1].value : null;
+  const failures = [];
+  const todoError = governanceError(settled[0], "待办中心");
+  const healthError = governanceError(settled[1], "治理健康");
+  if (todoError) failures.push(todoError);
+  if (healthError) failures.push(healthError);
+  if (todo) renderGovernanceTodo(todo);
+  else if (todoError) renderGovernanceDegradation("todo-center", todoError);
+  if (health) {
+    renderGovernanceHealth(health);
+    renderGovernanceRisk(health);
+    renderGovernanceAudit(health);
+  } else if (healthError) {
+    clearGovernanceRiskBanner();
+    renderGovernanceDegradation("governance-risk-banner", healthError);
+    renderGovernanceDegradation("governance-health", healthError);
+  }
+  const hardBlock = failures.find((item) => governanceHardBlocked(item));
+  if (hardBlock) showGovernanceHardBlock(hardBlock);
+  else hideGovernanceHardBlock();
+  if (!failures.length) {
+    setGovernanceState("ok");
+    return { status: "ok" };
+  }
+  if (failures.length === 2) {
+    const forbidden = Boolean(hardBlock);
+    setGovernanceState(forbidden ? "forbidden" : "retryable",
+      `[${failures[0].code}] ${failures[0].label}不可用`);
+    return { status: forbidden ? "forbidden" : "retryable" };
+  }
+  setGovernanceState("partial", `[${failures[0].code}] ${failures[0].label}降级`);
+  return { status: "partial" };
+}
+
+function collectGovernanceKinds() {
+  if (state.restrictedTester) return ["bug"];
+  const inputs = Array.from(document.querySelectorAll("input[data-kind]"));
+  const kinds = [];
+  inputs.forEach((input) => {
+    if (!input.checked) return;
+    const value = input.dataset.kind || input.value;
+    if (value && kinds.indexOf(value) < 0) kinds.push(value);
+  });
+  return kinds;
+}
+
+function collectGovernanceSections() {
+  const inputs = Array.from(document.querySelectorAll("input[data-section]"));
+  const sections = [];
+  inputs.forEach((input) => {
+    if (!input.checked) return;
+    const value = input.dataset.section || input.value;
+    if (value && sections.indexOf(value) < 0) sections.push(value);
+  });
+  return sections;
+}
+
+function renderGlobalSearch(payload) {
+  const list = $("global-search-results");
+  if (!list) return;
+  clear(list);
+  const items = (payload && payload.items) || [];
+  if (!items.length) {
+    list.appendChild(node("li", "subtle", "没有匹配结果。"));
+    return;
+  }
+  items.forEach((item) => {
+    const row = node("li", "search-result");
+    row.appendChild(node("span", "search-kind", item.kind || ""));
+    row.appendChild(node("span", "search-title", item.title || item.object_id || ""));
+    if (item.snippet) row.appendChild(node("span", "subtle", item.snippet));
+    list.appendChild(row);
+  });
+}
+
+async function runGlobalSearch() {
+  if (!state.projectId) {
+    setGovernanceState("empty", "尚未选择项目。");
+    return { status: "empty", total: 0, effective_kinds: [] };
+  }
+  const input = $("global-search-query");
+  const query = input ? String(input.value || "").trim() : "";
+  const kinds = collectGovernanceKinds();
+  if (!query) {
+    setGovernanceState("empty", "请输入关键词。");
+    return { status: "empty", total: 0, effective_kinds: kinds };
+  }
+  const reqProjectId = state.projectId;
+  const seq = ++state.searchReqSeq;
+  const params = new URLSearchParams();
+  params.set("q", query);
+  params.set("limit", "20");
+  kinds.forEach((kind) => params.append("kinds", kind));
+  setGovernanceState("loading");
+  let payload;
+  try {
+    payload = await api(`/api/v1/projects/${reqProjectId}/search?${params.toString()}`);
+  } catch (error) {
+    if (seq !== state.searchReqSeq || reqProjectId !== state.projectId) {
+      return { status: "stale" };
+    }
+    if (governanceHardBlocked(error)) {
+      showGovernanceHardBlock(error);
+      setGovernanceState("forbidden", `[${error.code}]`);
+      return { status: "forbidden", total: 0, effective_kinds: kinds };
+    }
+    setGovernanceState("retryable", `[${error.code || "error"}]`);
+    return { status: "retryable", total: 0, effective_kinds: kinds };
+  }
+  if (seq !== state.searchReqSeq || reqProjectId !== state.projectId) {
+    return { status: "stale" };
+  }
+  renderGlobalSearch(payload || {});
+  const effective = (payload && payload.effective_kinds) || kinds;
+  const items = (payload && payload.items) || [];
+  setGovernanceState(items.length ? "ok" : "empty");
+  return { status: "ok", total: (payload && payload.total) || 0, effective_kinds: effective };
+}
+
+function openGovernanceConfirm(options) {
+  const dialog = $("governance-confirm-dialog");
+  if (!dialog) return false;
+  state.governanceConfirmFocus = document.activeElement || null;
+  state.governanceConfirm = options || null;
+  const title = $("governance-confirm-title");
+  if (title) title.textContent = (options && options.title) || "确认高影响操作";
+  const message = $("governance-confirm-message");
+  if (message) message.textContent = (options && options.message) || "";
+  const accept = $("governance-confirm-accept");
+  if (accept) {
+    accept.textContent = (options && options.confirmLabel) || "确认";
+    if (typeof accept.focus === "function") accept.focus();
+  }
+  dialog.hidden = false;
+  dialog.classList.remove("hidden");
+  return true;
+}
+
+function closeGovernanceConfirm() {
+  const dialog = $("governance-confirm-dialog");
+  if (!dialog || dialog.hidden) return false;
+  dialog.hidden = true;
+  dialog.classList.add("hidden");
+  state.governanceConfirm = null;
+  const target = state.governanceConfirmFocus;
+  state.governanceConfirmFocus = null;
+  if (target && typeof target.focus === "function") target.focus();
+  return true;
+}
+
+async function acceptGovernanceConfirm() {
+  const options = state.governanceConfirm;
+  const dialog = $("governance-confirm-dialog");
+  if (!options || !dialog || dialog.hidden) return { status: "idle" };
+  closeGovernanceConfirm();
+  if (typeof options.onConfirm === "function") return await options.onConfirm();
+  return { status: "done" };
+}
+
+function collectGovernanceExportParams() {
+  const params = new URLSearchParams();
+  collectGovernanceSections().forEach((section) => params.append("sections", section));
+  const from = $("diagnostics-export-from");
+  const to = $("diagnostics-export-to");
+  const format = $("diagnostics-export-format");
+  if (from && from.value) params.set("from", from.value);
+  if (to && to.value) params.set("to", to.value);
+  params.set("format", format && format.value ? format.value : "json");
+  return params;
+}
+
+function triggerGovernanceDownload(blob, filename) {
+  if (!blob || typeof URL === "undefined"
+      || typeof URL.createObjectURL !== "function") {
+    throw new Error("当前环境不支持文件下载");
+  }
+  const href = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = filename;
+  link.rel = "noopener";
+  link.click();
+  if (typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(href);
+}
+
+async function performGovernanceExport(params) {
+  const reqProjectId = state.projectId;
+  const seq = state.governanceReqSeq;
+  const stale = () => seq !== state.governanceReqSeq
+    || reqProjectId !== state.projectId;
+  if (!params || !params.getAll("sections").length) {
+    hideGovernanceHardBlock();
+    setGovernanceState("empty", "请至少选择一个导出范围，当前没有可导出的数据。");
+    return { status: "empty" };
+  }
+  const url = `/api/v1/projects/${reqProjectId}/diagnostics/export?${params.toString()}`;
+  const format = params.get("format") || "json";
+  try {
+    const response = await fetch(url, {
+      headers: { "X-Actor-Token": state.token || "" }
+    });
+    if (stale()) return { status: "stale" };
+    if (!response.ok) {
+      let detail = {};
+      try {
+        const payload = await response.json();
+        detail = (payload && payload.error) || {};
+      } catch (_error) {
+        detail = {};
+      }
+      if (stale()) return { status: "stale" };
+      const error = new Error(detail.message || `HTTP ${response.status}`);
+      error.code = detail.code || `http_${response.status}`;
+      error.status = response.status;
+      throw error;
+    }
+    let downloadName;
+    if (format === "zip") {
+      const blob = await response.blob();
+      if (stale()) return { status: "stale" };
+      downloadName = "diagnostics.zip";
+      triggerGovernanceDownload(blob, downloadName);
+    } else {
+      const body = await response.json();
+      if (stale()) return { status: "stale" };
+      const exportId = body && body.export_id ? String(body.export_id) : "export";
+      downloadName = `diagnostics-${exportId}.json`;
+      const text = JSON.stringify(body === undefined || body === null ? {} : body);
+      triggerGovernanceDownload(
+        new Blob([text], { type: "application/json" }),
+        downloadName);
+    }
+    if (stale()) return { status: "stale" };
+    hideGovernanceHardBlock();
+    setGovernanceState("ok", "诊断导出已完成，成功审计已记录。");
+    return { status: "ok", format: format, download: downloadName };
+  } catch (error) {
+    if (stale()) return { status: "stale" };
+    if (governanceHardBlocked(error)) {
+      showGovernanceHardBlock(error);
+      setGovernanceState("forbidden", `[${error.code}]`);
+      return { status: "forbidden" };
+    }
+    if (error.status === 422 || error.code === "diagnostics_export_empty") {
+      hideGovernanceHardBlock();
+      setGovernanceState("empty", "所选范围没有可导出的数据（422 diagnostics_export_empty）。");
+      return { status: "empty" };
+    }
+    hideGovernanceHardBlock();
+    setGovernanceState("retryable", `[${error.code || "error"}]`);
+    return { status: "retryable" };
+  }
+}
+
+async function requestDiagnosticsExport() {
+  if (!state.projectId) {
+    setGovernanceState("empty", "尚未选择项目。");
+    return "unavailable";
+  }
+  const sections = collectGovernanceSections();
+  if (!sections.length) {
+    hideGovernanceHardBlock();
+    setGovernanceState("empty", "请至少选择一个导出范围，当前没有可导出的数据。");
+    return "empty";
+  }
+  const params = collectGovernanceExportParams();
+  openGovernanceConfirm({
+    title: "确认导出脱敏诊断？",
+    message: "导出包包含当前项目脱敏后的健康、任务、事件、审计、Watchdog 与预算数据，操作会记录审计。",
+    confirmLabel: "确认导出",
+    onConfirm: () => performGovernanceExport(params)
+  });
+  return "confirm_required";
 }

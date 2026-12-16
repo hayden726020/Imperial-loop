@@ -400,3 +400,45 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .agent-profile, .agent-detail-block { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
 .skill-row { display: flex; align-items: center; gap: 8px; }
 @media (max-width: 900px) { .agent-knowledge-grid { grid-template-columns: 1fr; } }
+
+/* P7-S7 治理与健康视图（Imperial Minimal：--gold 仅强调与焦点环） */
+.governance-panel { display: grid; gap: 10px; }
+.governance-risk-banner, .governance-hard-block { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; display: grid; gap: 4px; min-width: 0; }
+.governance-risk-banner { background: color-mix(in srgb, var(--warning) 8%, var(--white)); }
+.governance-hard-block { background: color-mix(in srgb, var(--danger) 10%, var(--white)); color: var(--danger); border-color: var(--danger); border-left: 4px solid var(--danger); overflow-wrap: anywhere; }
+.governance-confirm { border: 1px solid var(--line); border-left: 4px solid var(--gold); border-radius: 10px; padding: 12px 14px; background: var(--white); box-shadow: var(--shadow); display: grid; gap: 8px; }
+.governance-confirm h3 { margin: 0; font-size: 14px; }
+.governance-confirm-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.governance-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.governance-card { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: grid; gap: 8px; min-width: 0; }
+.governance-card h3 { margin: 0; font-size: 13px; letter-spacing: 0.02em; }
+.governance-card h4 { margin: 0 0 4px; font-size: 12px; color: var(--muted); }
+.todo-center, .governance-health, .governance-audit, .governance-results { display: grid; gap: 8px; min-width: 0; }
+.todo-center { max-height: 46vh; overflow: auto; }
+.todo-group { display: grid; gap: 6px; }
+.todo-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.todo-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; border: 1px solid var(--line); border-left: 3px solid var(--warning); border-radius: 6px; padding: 6px 8px; font-size: 12px; overflow-wrap: anywhere; }
+.todo-kind { font-weight: 600; }
+.todo-state { color: var(--warning); }
+.health-block { border-top: 1px solid var(--line); padding-top: 6px; display: grid; gap: 3px; font-size: 12px; overflow-wrap: anywhere; }
+.health-block:first-child { border-top: 0; padding-top: 0; }
+.governance-restricted { color: var(--muted); font-size: 12px; }
+.governance-audit { list-style: none; margin: 0; padding: 0; max-height: 40vh; overflow: auto; }
+.audit-row, .search-result { display: flex; flex-wrap: wrap; gap: 8px; border-bottom: 1px dashed var(--line); padding: 5px 0; font-size: 12px; overflow-wrap: anywhere; }
+.search-kind { font-weight: 600; color: var(--info); }
+.search-title { font-weight: 600; }
+.governance-search, .governance-export { display: grid; gap: 8px; }
+.governance-pager { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.governance-page-btn { border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; background: var(--white); cursor: pointer; }
+.governance-page-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.governance-kinds { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px 10px; margin: 0; min-width: 0; }
+.governance-kinds legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
+.governance-kind-list { display: flex; flex-wrap: wrap; gap: 8px 12px; }
+.governance-check { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
+.governance-export-window { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px; align-items: center; }
+.governance-export-window label { font-size: 12px; color: var(--muted); }
+.governance-search input[type="search"], .governance-export input, .governance-export select { min-width: 0; }
+.governance-search button:focus-visible, .governance-export button:focus-visible, .governance-card button:focus-visible, .governance-confirm button:focus-visible, .governance-check input:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+@media (max-width: 900px) { .governance-grid { grid-template-columns: 1fr; } }
+@media (max-width: 560px) { .governance-export-window { grid-template-columns: 1fr; } .governance-card { padding: 8px; } .governance-search .row { flex-direction: column; align-items: stretch; } }

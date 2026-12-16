@@ -8,7 +8,7 @@
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
@@ -18,6 +18,7 @@ from .models import (
     AgentInstance,
     AgentProfile,
     AgentSession,
+    AuditEvent,
     BranchProtectionEvidence,
     BudgetLedgerEvent,
     BudgetPool,
@@ -32,6 +33,7 @@ from .models import (
     DelegationRecord,
     DeliveryModuleSnapshot,
     EnvironmentActiveRelease,
+    EventDelivery,
     EventReference,
     ExecutionAttempt,
     ExecutionLease,
@@ -49,6 +51,7 @@ from .models import (
     OrgCertificationEvent,
     OrgDepartment,
     Project,
+    ProjectAutonomousPolicy,
     ProjectMembership,
     ProjectModuleRule,
     QuotaPolicy,
@@ -69,13 +72,17 @@ from .models import (
     TaskBudgetEnvelope,
     TaskEvent,
     TaskRevision,
+    TeamChannel,
     ToolAuthorizationGrant,
     ToolRegistryEntry,
+    UnownedClaimQueue,
+    WatchdogFinding,
     Worker,
     WorkerInstance,
     WorkerPoolQueue,
     WorkbenchConversation,
 )
+from .diagnostics import redact_text, redacted_audit_row
 from .service import SUPREME, WORKER, ActorContext, DomainError
 from .team_chat import _conv, _membership_role, _restricted_tester
 
@@ -1757,4 +1764,531 @@ def get_knowledge_skill_board(service, actor: ActorContext, project_id: str, *,
         "total": len(skill_views),
         "limit": limit,
         "offset": offset,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# P7-S7 治理：待办中心（GUI-018）
+# --------------------------------------------------------------------------- #
+_TODO_TERMINAL_LIFECYCLES = ("accepted", "cancelled")
+_TODO_KIND_ORDER = (
+    "acceptance", "merge_approval", "release_approval", "bug_retest", "anomaly",
+)
+_TODO_STATUS_WAITING = "waiting"
+# 人工审批待办超时仅用于提示，绝不触发批准；escalation_timeout_seconds 只管辖
+# 无主任务升级认领（ADR-08），故审批提示采用独立窗口。
+_TODO_APPROVAL_TIMEOUT_SECONDS = 900
+
+
+def _todo_deadline(updated_at, timeout_seconds) -> tuple[str | None, bool]:
+    base = _normalize_dt(updated_at)
+    if base is None:
+        return None, False
+    try:
+        seconds = int(timeout_seconds)
+    except (TypeError, ValueError):
+        seconds = 900
+    deadline = base + timedelta(seconds=max(0, seconds))
+    return deadline.isoformat(), datetime.now(timezone.utc) > deadline
+
+
+def _todo_item(kind: str, object_id: str, title, *, task_id=None, case_id=None,
+               overdue: bool = False, deadline=None, version_tag=None,
+               target_env=None) -> dict:
+    """待办统一项：任何人工决策恒为等待态，超时绝不等于批准。"""
+    return {
+        "todo_id": f"TODO-{kind}-{object_id}",
+        "kind": kind,
+        "object_id": object_id,
+        "task_id": task_id,
+        "case_id": case_id,
+        "title": redact_text(title or ""),
+        "status": _TODO_STATUS_WAITING,
+        "timeout_auto_approve": False,
+        "is_overdue": bool(overdue),
+        "deadline": deadline,
+        "version_tag": version_tag,
+        "target_env": target_env,
+    }
+
+
+def _r3_release_approved_via_gate(session, task) -> bool:
+    """P1-1：按既有发布门禁链路逐任务判定 R3 是否已批准。
+
+    与 ``LedgerService.get_task_delivery_summary`` 保持同一口径：
+    任务当前修订的最新交付 → 匹配 ``head_sha`` 的最新构建 → 该构建的最新
+    部署 → ``(build, artifact_sha256, target_env, R3)`` 完全匹配的批准。
+    任何一环缺失或指向无关对象都视为未批准。
+    """
+    if not task.current_revision_id:
+        return False
+    delivery = session.execute(
+        select(GitDelivery)
+        .where(
+            GitDelivery.task_id == task.id,
+            GitDelivery.revision_id == task.current_revision_id,
+        )
+        .order_by(GitDelivery.created_at.desc(), GitDelivery.id.desc())
+    ).scalars().first()
+    if delivery is None:
+        return False
+    build = session.execute(
+        select(ReleaseBuild)
+        .where(
+            ReleaseBuild.project_id == task.project_id,
+            ReleaseBuild.git_commit_sha == delivery.head_sha,
+        )
+        .order_by(ReleaseBuild.created_at.desc(), ReleaseBuild.id.desc())
+    ).scalars().first()
+    if build is None:
+        return False
+    deployment = session.execute(
+        select(ReleaseDeployment)
+        .where(
+            ReleaseDeployment.project_id == task.project_id,
+            ReleaseDeployment.build_id == build.id,
+        )
+        .order_by(
+            ReleaseDeployment.deployed_at.desc(),
+            ReleaseDeployment.id.desc(),
+        )
+    ).scalars().first()
+    if deployment is None:
+        return False
+    approval = session.execute(
+        select(ReleaseApproval)
+        .where(
+            ReleaseApproval.project_id == task.project_id,
+            ReleaseApproval.build_id == build.id,
+            ReleaseApproval.artifact_sha256 == build.artifact_sha256,
+            ReleaseApproval.target_env == deployment.target_env,
+            ReleaseApproval.release_level == "R3",
+        )
+        .order_by(ReleaseApproval.created_at.desc(), ReleaseApproval.id.desc())
+    ).scalars().first()
+    return approval is not None
+
+
+def _bug_retest_item(session, case: BugCase) -> dict:
+    release = session.execute(
+        select(BugTargetRelease)
+        .where(BugTargetRelease.bug_case_id == case.id)
+        .order_by(BugTargetRelease.bound_at.desc(), BugTargetRelease.id.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    return _todo_item(
+        "bug_retest", case.id, case.title, case_id=case.id,
+        task_id=case.current_fix_task_id,
+        version_tag=release.version_tag if release is not None else None,
+        target_env=release.target_env if release is not None else None,
+    )
+
+
+def get_todo_center(service, actor: ActorContext, project_id: str, *,
+                    limit: int = 50, offset: int = 0) -> dict:
+    """聚合真实账本待办；只读零审计零写事务；受限测试员仅授权复测项。"""
+    limit, offset = _p7s6_validate_pagination(limit, offset)
+    restricted = _p7s6_restricted(service, actor, project_id)
+
+    if restricted:
+        with service.database.session() as session:
+            service._authorize(session, actor, "gui.todo.read", project_id)
+            authorized = _bug_authorized_case_ids(session, actor, project_id)
+            cases = session.execute(
+                select(BugCase)
+                .where(
+                    BugCase.project_id == project_id,
+                    BugCase.status.in_(("fixing", "retesting")),
+                )
+                .order_by(BugCase.id.asc())
+            ).scalars().all()
+            items = [
+                _bug_retest_item(session, case)
+                for case in cases if case.id in authorized
+            ]
+        window, total = _p7s6_window(items, limit, offset)
+        return {
+            "project_id": project_id,
+            "restricted_scope": True,
+            "items": window,
+            "counts": {"bug_retest": total},
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "timeout_auto_approve": False,
+        }
+
+    with service.database.session() as session:
+        service._authorize(session, actor, "gui.todo.read", project_id)
+        timeout_seconds = _TODO_APPROVAL_TIMEOUT_SECONDS
+        tasks = session.execute(
+            select(Task).where(Task.project_id == project_id)
+            .order_by(Task.id.asc())
+        ).scalars().all()
+        reviews = session.execute(
+            select(AcceptanceReview).where(AcceptanceReview.project_id == project_id)
+            .order_by(AcceptanceReview.created_at.asc(), AcceptanceReview.id.asc())
+        ).scalars().all()
+        bug_cases = session.execute(
+            select(BugCase)
+            .where(
+                BugCase.project_id == project_id,
+                BugCase.status.in_(("fixing", "retesting")),
+            )
+            .order_by(BugCase.id.asc())
+        ).scalars().all()
+        findings = session.execute(
+            select(WatchdogFinding)
+            .where(
+                WatchdogFinding.project_id == project_id,
+                WatchdogFinding.status.in_(("open", "recovering", "blocked")),
+            )
+            .order_by(WatchdogFinding.finding_id.asc())
+        ).scalars().all()
+        claims = session.execute(
+            select(UnownedClaimQueue)
+            .where(
+                UnownedClaimQueue.project_id == project_id,
+                UnownedClaimQueue.status.in_(("awaiting_claim", "suspended")),
+            )
+            .order_by(UnownedClaimQueue.id.asc())
+        ).scalars().all()
+
+        acceptance_tasks: dict = {}
+        tasks_by_id = {task.id: task for task in tasks}
+        latest_reviews: dict = {}
+        for review in reviews:
+            # 同一任务同一时间戳下 id 较大者为最新（与查询顺序一致）
+            latest_reviews[review.task_id] = review
+        for task_id, review in latest_reviews.items():
+            if review.verdict == "passed":
+                continue
+            task = tasks_by_id.get(task_id)
+            if task is None or task.lifecycle_status in _TODO_TERMINAL_LIFECYCLES:
+                continue
+            acceptance_tasks.setdefault(task.id, task)
+
+        approved_merges = {
+            (task_id, revision_no)
+            for task_id, revision_no in session.execute(
+                select(MergeApproval.task_id, MergeApproval.revision_no)
+                .where(MergeApproval.project_id == project_id)
+            ).all()
+        }
+        release_approved = {
+            task.id: _r3_release_approved_via_gate(session, task)
+            for task in tasks
+            if task.target_release_risk == "R3"
+        }
+
+        items: list[dict] = []
+        for task_id, task in acceptance_tasks.items():
+            items.append(_todo_item(
+                "acceptance", task_id, task.title, task_id=task_id))
+        for task in tasks:
+            if (task.target_merge_risk != "M3"
+                    or task.merge_status in ("merged", "not_applicable")
+                    or task.lifecycle_status in _TODO_TERMINAL_LIFECYCLES):
+                continue
+            approved = (task.id, task.current_revision_no) in approved_merges
+            if approved:
+                continue
+            deadline, overdue = _todo_deadline(task.updated_at, timeout_seconds)
+            items.append(_todo_item(
+                "merge_approval", task.id, task.title, task_id=task.id,
+                overdue=overdue, deadline=deadline))
+        for task in tasks:
+            if (task.target_release_risk != "R3"
+                    or task.release_status in ("released", "not_applicable")
+                    or task.lifecycle_status in _TODO_TERMINAL_LIFECYCLES):
+                continue
+            if release_approved.get(task.id, False):
+                continue
+            deadline, overdue = _todo_deadline(task.updated_at, timeout_seconds)
+            items.append(_todo_item(
+                "release_approval", task.id, task.title, task_id=task.id,
+                overdue=overdue, deadline=deadline))
+        for case in bug_cases:
+            items.append(_bug_retest_item(session, case))
+        for finding in findings:
+            items.append(_todo_item(
+                "anomaly", finding.finding_id,
+                f"watchdog:{finding.finding_kind}", task_id=finding.task_id))
+        for claim in claims:
+            items.append(_todo_item(
+                "anomaly", claim.id, f"unowned:{claim.escalation_reason}",
+                task_id=claim.task_id))
+
+    order = {kind: index for index, kind in enumerate(_TODO_KIND_ORDER)}
+    items.sort(key=lambda item: (order.get(item["kind"], len(order)),
+                                 item["object_id"]))
+    counts = {
+        "acceptance": len(acceptance_tasks),
+        "merge_approval": sum(1 for i in items if i["kind"] == "merge_approval"),
+        "release_approval": sum(1 for i in items if i["kind"] == "release_approval"),
+        "bug_retest": len(bug_cases),
+        "anomaly": len(findings) + len(claims),
+    }
+    window, total = _p7s6_window(items, limit, offset)
+    return {
+        "project_id": project_id,
+        "restricted_scope": False,
+        "items": window,
+        "counts": counts,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "timeout_auto_approve": False,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# P7-S7 治理：健康面板（GUI-018）
+# --------------------------------------------------------------------------- #
+def _status_summary(rows, attr: str = "status") -> dict:
+    by_status: dict = {}
+    for row in rows:
+        value = getattr(row, attr, None) or "unknown"
+        by_status[value] = by_status.get(value, 0) + 1
+    return {"total": len(rows), "by_status": by_status}
+
+
+def _watchdog_view(row: WatchdogFinding) -> dict:
+    return {
+        "finding_id": row.finding_id,
+        "task_id": row.task_id,
+        "finding_kind": row.finding_kind,
+        "status": row.status,
+        "attempt_count": row.attempt_count,
+        "last_error_code": row.last_error_code,
+        "blocked_reason": redact_text(row.blocked_reason or ""),
+        "evidence_ref": redact_text(row.evidence_ref or ""),
+        "detected_at": row.detected_at,
+        "updated_at": row.updated_at,
+    }
+
+
+def get_governance_health(service, actor: ActorContext, project_id: str, *,
+                          limit: int = 50, offset: int = 0) -> dict:
+    """GUI-018 治理与健康投影；备份如实留标，受限测试员收窄视图。"""
+    limit, offset = _p7s6_validate_pagination(limit, offset)
+    restricted = _p7s6_restricted(service, actor, project_id)
+
+    with service.database.session() as session:
+        role = _membership_role(session, actor, project_id)
+        if restricted:
+            current_actor = {
+                "actor_id": actor.actor_id,
+                "actor_type": actor.actor_type,
+                "project_role": role,
+            }
+            return {
+                "project_id": project_id,
+                "restricted_scope": True,
+                "authority": {
+                    "supreme_only": True,
+                    "regent_mode_supported": False,
+                    "current_actor": current_actor,
+                },
+                "risk_banners": [],
+            }
+
+        service._authorize(session, actor, "gui.health.read", project_id)
+        member_ids = _p7s6_member_ids(session, project_id)
+        policy = session.execute(
+            select(ProjectAutonomousPolicy)
+            .where(ProjectAutonomousPolicy.project_id == project_id)
+        ).scalars().first()
+        queue_rows = session.execute(
+            select(WorkerPoolQueue).where(WorkerPoolQueue.project_id == project_id)
+        ).scalars().all()
+        claim_rows = session.execute(
+            select(UnownedClaimQueue).where(
+                UnownedClaimQueue.project_id == project_id)
+        ).scalars().all()
+        delivery_rows = session.execute(
+            select(EventDelivery).where(EventDelivery.project_id == project_id)
+        ).scalars().all()
+        workers = [
+            worker for worker in session.execute(
+                select(Worker).order_by(Worker.id.asc())).scalars().all()
+            if worker.owner_actor_id in member_ids
+        ]
+        online_node_ids = [worker.id for worker in workers]
+        node_states = []
+        if online_node_ids:
+            node_states = session.execute(
+                select(NodeLifecycleState)
+                .where(NodeLifecycleState.node_id.in_(online_node_ids))
+                .order_by(NodeLifecycleState.node_id.asc())
+            ).scalars().all()
+        findings = session.execute(
+            select(WatchdogFinding).where(WatchdogFinding.project_id == project_id)
+            .order_by(WatchdogFinding.detected_at.desc(),
+                      WatchdogFinding.finding_id.asc())
+        ).scalars().all()
+        blocks = session.execute(
+            select(AuditEvent).where(
+                AuditEvent.project_id == project_id,
+                AuditEvent.action.in_(("auth.forbidden", "auth.denied")),
+            ).order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
+        ).scalars().all()
+        audit_rows = session.execute(
+            select(AuditEvent).where(AuditEvent.project_id == project_id)
+            .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
+        ).scalars().all()
+        tasks = session.execute(
+            select(Task).where(Task.project_id == project_id)
+            .order_by(Task.id.asc())
+        ).scalars().all()
+        # 与 get_todo_center 同口径：已审批的 M3/R3 不应继续计入待批横幅。
+        approved_merges = {
+            (task_id, revision_no)
+            for task_id, revision_no in session.execute(
+                select(MergeApproval.task_id, MergeApproval.revision_no)
+                .where(MergeApproval.project_id == project_id)
+            ).all()
+        }
+        release_approved = {
+            task.id: _r3_release_approved_via_gate(session, task)
+            for task in tasks
+            if task.target_release_risk == "R3"
+        }
+        branch = _p7s6_branch_protection(session, project_id)
+
+    service_health = _health_snapshot(service)
+    state_counts = _status_summary(node_states, "lifecycle_state")
+    node_health = {
+        "workers": _status_summary(workers, "status"),
+        "node_lifecycle_states": state_counts,
+        "online": state_counts["by_status"].get("online", 0)
+        + state_counts["by_status"].get("active", 0),
+        "draining": state_counts["by_status"].get("draining", 0)
+        + state_counts["by_status"].get("drained", 0),
+        "offline": state_counts["by_status"].get("offline", 0),
+        "abnormal": state_counts["by_status"].get("failed", 0)
+        + state_counts["by_status"].get("error", 0)
+        + state_counts["by_status"].get("unhealthy", 0),
+    }
+    open_findings = [
+        finding for finding in findings
+        if finding.status in ("open", "recovering", "blocked")
+    ]
+    watchdog = {
+        "total": len(findings),
+        "open_count": len(open_findings),
+        "by_status": _status_summary(findings)["by_status"],
+        "findings": [_watchdog_view(row) for row in findings[:limit]],
+    }
+    authorization_blocks = {
+        "count": len(blocks),
+        "by_action": _status_summary(blocks, "action")["by_status"],
+        "items": [redacted_audit_row(row) for row in blocks[:limit]],
+    }
+    recent_audit, audit_total = _p7s6_window(audit_rows, limit, offset)
+
+    pending_merge = [
+        task for task in tasks
+        if task.target_merge_risk == "M3"
+        and task.merge_status not in ("merged", "not_applicable")
+        and task.lifecycle_status not in _TODO_TERMINAL_LIFECYCLES
+        and (task.id, task.current_revision_no) not in approved_merges
+    ]
+    pending_release = [
+        task for task in tasks
+        if task.target_release_risk == "R3"
+        and task.release_status not in ("released", "not_applicable")
+        and task.lifecycle_status not in _TODO_TERMINAL_LIFECYCLES
+        and not release_approved.get(task.id, False)
+    ]
+    risk_banners = []
+    risk_banners.append({
+        "code": "branch_protection_unverified",
+        "tone": branch.get("tone", "warning"),
+        "plain_warning": branch.get(
+            "plain_warning", "分支保护证据缺失或未核验，不得视为已保护"),
+    })
+    if pending_merge:
+        risk_banners.append({
+            "code": "pending_merge_approval",
+            "tone": "warning",
+            "plain_warning": "存在待批 M3 合并审批，超时不自动通过",
+        })
+    if pending_release:
+        risk_banners.append({
+            "code": "pending_release_approval",
+            "tone": "warning",
+            "plain_warning": "存在待批 R3 发布审批，超时不自动通过",
+        })
+    if open_findings:
+        risk_banners.append({
+            "code": "watchdog_open",
+            "tone": "danger",
+            "plain_warning": "存在未关闭的 Watchdog 异常，恢复尚未确认",
+        })
+    if blocks:
+        risk_banners.append({
+            "code": "authorization_blocked",
+            "tone": "warning",
+            "plain_warning": "近期存在越权阻断记录，请核对授权申请",
+        })
+    risk_banners.append({
+        "code": "backup_unverified",
+        "tone": "warning",
+        "plain_warning": "无备份元数据表，备份状态未验证",
+    })
+
+    return {
+        "project_id": project_id,
+        "restricted_scope": False,
+        "authority": {
+            "supreme_only": True,
+            "regent_mode_supported": False,
+            "current_actor": {
+                "actor_id": actor.actor_id,
+                "actor_type": actor.actor_type,
+                "project_role": role,
+            },
+        },
+        "service_health": service_health,
+        "policy": {
+            "configured": policy is not None,
+            "version": policy.version if policy is not None else None,
+            "status": policy.status if policy is not None else None,
+            "max_merge_risk": policy.max_merge_risk if policy is not None else None,
+            "max_release_risk": (policy.max_release_risk
+                                 if policy is not None else None),
+            "escalation_timeout_seconds": (
+                policy.escalation_timeout_seconds if policy is not None else None),
+            "updated_at": policy.updated_at if policy is not None else None,
+        },
+        "queue_health": {
+            "worker_pool_queue": _status_summary(queue_rows),
+            "unowned_claim_queue": _status_summary(claim_rows),
+            "event_deliveries": _status_summary(delivery_rows),
+        },
+        "node_health": node_health,
+        "backup_status": {
+            "status": "unverified",
+            "evidence_tag": "[待验证]",
+            "plain_warning": "无备份元数据表，备份状态未验证",
+        },
+        "watchdog": watchdog,
+        "authorization_blocks": authorization_blocks,
+        "recent_audit": [redacted_audit_row(row) for row in recent_audit],
+        "recent_audit_total": audit_total,
+        "risk_banners": risk_banners,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+def _health_snapshot(service) -> dict:
+    raw = service.health()
+    return {
+        "status": raw.get("status"),
+        "database": raw.get("database"),
+        "service": raw.get("service"),
+        "schema_version": raw.get("schema_version"),
+        "migrations": raw.get("migrations"),
     }

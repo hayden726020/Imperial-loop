@@ -1,19 +1,20 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import tempfile
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.datastructures import State
 
 from .db import Database, MigrationFailureError
-from . import gui_views, task_graph, team_chat
+from . import diagnostics, gui_views, task_graph, team_chat
 from .router_runtime import RouterRuntimeService
 from .schemas import (
     AcceptanceReviewCreate,
@@ -2679,6 +2680,89 @@ def knowledge_skill_board_route(
 ):
     return gui_views.get_knowledge_skill_board(
         service, actor, project_id, limit=limit, offset=offset)
+
+
+def _merge_multi_values(values: list[str] | None) -> list[str] | None:
+    """重复查询参数与逗号分隔写法合并为保序去重列表（§3.4）。"""
+    if values is None:
+        return None
+    merged: list[str] = []
+    for value in values:
+        for item in str(value).split(","):
+            item = item.strip()
+            if item and item not in merged:
+                merged.append(item)
+    return merged
+
+
+@router.get("/projects/{project_id}/todo-center")
+def todo_center_route(
+    project_id: str,
+    limit: int = Query(default=50),
+    offset: int = Query(default=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return gui_views.get_todo_center(
+        service, actor, project_id, limit=limit, offset=offset)
+
+
+@router.get("/projects/{project_id}/governance/health")
+def governance_health_route(
+    project_id: str,
+    limit: int = Query(default=50),
+    offset: int = Query(default=0),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return gui_views.get_governance_health(
+        service, actor, project_id, limit=limit, offset=offset)
+
+
+@router.get("/projects/{project_id}/search")
+def global_search_route(
+    project_id: str,
+    q: str | None = Query(default=None),
+    kinds: list[str] | None = Query(default=None),
+    limit: int = Query(default=20),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    return diagnostics.global_search(
+        service, actor, project_id, q=q,
+        kinds=_merge_multi_values(kinds), limit=limit)
+
+
+@router.get("/projects/{project_id}/diagnostics/export")
+def diagnostics_export_route(
+    project_id: str,
+    sections: list[str] | None = Query(default=None),
+    time_from: str | None = Query(default=None, alias="from"),
+    time_to: str | None = Query(default=None, alias="to"),
+    limit: int = Query(default=500),
+    export_format: str = Query(default="json", alias="format"),
+    actor: ActorContext = Depends(get_actor),
+    service: LedgerService = Depends(get_service),
+):
+    package = diagnostics.export_redacted_diagnostics(
+        service, actor, project_id,
+        sections=_merge_multi_values(sections),
+        time_from=time_from, time_to=time_to, limit=limit,
+        export_format=export_format)
+    archive = package.pop("_archive_bytes", None)
+    if export_format == "zip":
+        if archive is None:  # pragma: no cover - 防御：构建阶段已保证完整
+            raise DomainError(
+                "internal_error", "diagnostics archive unavailable", 500)
+        return StreamingResponse(
+            io.BytesIO(archive),
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="{package["export_id"]}.zip"'),
+            },
+        )
+    return package
 
 
 @router.get("/tasks/{task_id}/graph")

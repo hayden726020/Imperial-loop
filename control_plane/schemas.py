@@ -1259,3 +1259,27 @@ class BugCenterQuery(BaseModel):
     reporter_actor_id: str | None = Field(default=None, max_length=128)
     limit: StrictInt = Field(default=50, ge=1, le=200)
     offset: StrictInt = Field(default=0, ge=0)
+
+
+class GlobalSearchQuery(BaseModel):
+    """P7-S7 全局搜索查询参数（冻结契约 §3.4，extra=forbid）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    q: str = Field(min_length=1, max_length=200)
+    kinds: list[str] | None = None
+    limit: StrictInt = Field(default=20, ge=1, le=100)
+
+
+class DiagnosticsExportQuery(BaseModel):
+    """P7-S7 脱敏诊断导出查询参数（冻结契约 §3.4，extra=forbid）。
+
+    ``from`` / ``to`` 为 Python 保留字，故字段名用 ``time_from`` / ``time_to``
+    并以 alias 绑定；服务层再做一次枚举、时间窗方向与 limit 校验。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    sections: list[str] | None = None
+    time_from: str | None = Field(default=None, alias="from")
+    time_to: str | None = Field(default=None, alias="to")
+    limit: StrictInt = Field(default=500, ge=1, le=5000)
+    export_format: Literal["json", "zip"] = "json"

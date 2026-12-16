@@ -567,7 +567,84 @@
         </section>
       </div>
       <div id="view-governance" class="view hidden">
-        <section class="panel"><div class="section-heading"><h2>治理与健康</h2></div><p class="hint">待办、健康、搜索与诊断导出将于后续切片提供（P7-S7）。</p></section>
+        <section class="panel governance-panel" aria-label="治理与健康">
+          <div class="section-heading">
+            <h2>治理与健康</h2>
+            <button type="button" id="governance-refresh" class="ghost compact">刷新</button>
+            <span class="hint">真实操作者 · 最高管理员唯一控制 · 超时不自动批准 · 备份状态如实标注</span>
+          </div>
+          <p id="governance-summary" class="result-summary" role="status" aria-live="polite">治理与健康加载中…</p>
+          <div id="governance-risk-banner" data-testid="risk-banner" class="governance-risk-banner" role="status">
+            <p class="subtle">风险提示加载中…</p>
+          </div>
+          <div id="governance-hard-block" data-testid="hard-block-banner" class="governance-hard-block hidden" role="alert" hidden></div>
+          <div id="governance-confirm-dialog" data-testid="confirm-dialog" class="governance-confirm hidden" role="dialog" aria-modal="true" aria-labelledby="governance-confirm-title" aria-describedby="governance-confirm-message" hidden>
+            <h3 id="governance-confirm-title">确认高影响操作</h3>
+            <p id="governance-confirm-message"></p>
+            <div class="row governance-confirm-actions">
+              <button type="button" id="governance-confirm-accept" class="primary">确认</button>
+              <button type="button" id="governance-confirm-cancel" class="ghost">取消</button>
+            </div>
+          </div>
+          <div class="governance-grid">
+            <section class="governance-card" aria-label="待办中心">
+              <h3>待办中心</h3>
+              <div id="todo-center" data-testid="todo-center" class="todo-center">
+                <p class="subtle">等待中（超时不自动批准）。</p>
+              </div>
+            </section>
+            <section class="governance-card" aria-label="健康与治理">
+              <h3>健康与治理</h3>
+              <div id="governance-health" data-testid="governance-health" class="governance-health">
+                <p class="subtle">加载中…</p>
+              </div>
+            </section>
+            <section class="governance-card" aria-label="脱敏审计日志">
+              <h3>脱敏审计日志</h3>
+              <ul id="governance-audit-log" data-testid="audit-log" class="governance-audit" aria-label="脱敏审计日志列表"></ul>
+            </section>
+            <section class="governance-card" aria-label="全局搜索">
+              <h3>全局搜索</h3>
+              <form id="global-search-form" data-testid="global-search" class="governance-search" aria-label="全局搜索表单">
+                <div class="row">
+                  <label class="sr-only" for="global-search-query">关键词</label>
+                  <input id="global-search-query" type="search" placeholder="关键词（同项目可见对象）">
+                  <button type="submit" class="secondary">搜索</button>
+                </div>
+                <fieldset class="governance-kinds" aria-label="对象类型">
+                  <legend>对象类型</legend>
+                  <div id="global-search-kind-list" class="governance-kind-list"></div>
+                </fieldset>
+                <p id="global-search-summary" class="subtle">输入关键词开始搜索；受限测试员仅保留 Bug。</p>
+                <ul id="global-search-results" class="governance-results" aria-label="搜索结果"></ul>
+              </form>
+            </section>
+            <section class="governance-card" aria-label="脱敏诊断导出">
+              <h3>脱敏诊断导出</h3>
+              <form id="diagnostics-export-form" data-testid="diagnostics-export" class="governance-export" aria-label="脱敏诊断导出表单">
+                <fieldset class="governance-kinds" aria-label="导出范围">
+                  <legend>导出范围</legend>
+                  <div id="diagnostics-export-section-list" class="governance-kind-list"></div>
+                </fieldset>
+                <div class="governance-export-window">
+                  <label for="diagnostics-export-from">起始时间</label>
+                  <input id="diagnostics-export-from" type="datetime-local">
+                  <label for="diagnostics-export-to">截止时间</label>
+                  <input id="diagnostics-export-to" type="datetime-local">
+                  <label for="diagnostics-export-format">格式</label>
+                  <select id="diagnostics-export-format">
+                    <option value="json">JSON</option>
+                    <option value="zip">ZIP</option>
+                  </select>
+                </div>
+                <div class="row">
+                  <button type="submit" id="diagnostics-export-button" class="primary">导出脱敏诊断</button>
+                  <span class="hint">导出前需二次确认；403 为硬阻断，不可绕过。</span>
+                </div>
+              </form>
+            </section>
+          </div>
+        </section>
       </div>
     </section>
   </main>

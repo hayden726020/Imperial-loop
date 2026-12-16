@@ -264,6 +264,10 @@ ACTION_ROLES = {
     "gui.token_board.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "gui.registry.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
     "gui.knowledge_skill.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "gui.todo.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "gui.health.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "gui.search.read": {SUPREME, DEVELOPER, TESTER, AGENT, WORKER},
+    "gui.diagnostics.export": {SUPREME, DEVELOPER},
     "chat.channel.create": {SUPREME, DEVELOPER},
     "chat.channel.update": {SUPREME, DEVELOPER},
     "chat.channel.read": {SUPREME, DEVELOPER, AGENT, WORKER},
@@ -10476,6 +10480,67 @@ class LedgerService:
 
         return gui_views.get_knowledge_skill_board(
             self, actor, project_id, limit=limit, offset=offset,
+        )
+
+    def get_todo_center(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict:
+        from . import gui_views
+
+        return gui_views.get_todo_center(
+            self, actor, project_id, limit=limit, offset=offset,
+        )
+
+    def get_governance_health(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict:
+        from . import gui_views
+
+        return gui_views.get_governance_health(
+            self, actor, project_id, limit=limit, offset=offset,
+        )
+
+    def global_search(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        q,
+        kinds=None,
+        limit: int = 20,
+    ) -> dict:
+        from . import diagnostics
+
+        return diagnostics.global_search(
+            self, actor, project_id, q=q, kinds=kinds, limit=limit,
+        )
+
+    def export_redacted_diagnostics(
+        self,
+        actor: ActorContext,
+        project_id: str,
+        *,
+        sections=None,
+        time_from=None,
+        time_to=None,
+        limit: int = 500,
+        export_format: str = "json",
+    ) -> dict:
+        from . import diagnostics
+
+        return diagnostics.export_redacted_diagnostics(
+            self, actor, project_id, sections=sections, time_from=time_from,
+            time_to=time_to, limit=limit, export_format=export_format,
         )
 
     def submit_skill_security_review(
