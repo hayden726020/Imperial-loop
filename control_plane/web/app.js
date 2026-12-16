@@ -142,6 +142,7 @@ const state = {
   agentKnowledgeReqSeq: 0,
   governanceReqSeq: 0,
   governanceTodoOffset: 0,
+  governancePendingTotal: 0,
   searchReqSeq: 0,
   governanceState: "",
   governanceConfirm: null,
@@ -308,15 +309,135 @@ function renderSession() {
 async function refreshHealth() {
   try {
     const health = await api("/health");
-    const label = health.bootstrapped ? "系统已初始化" : "系统未初始化";
-    setPill($("health-state"), `${label} · schema ${health.schema_version || "?"}`, health.bootstrapped ? "ok" : "warn");
-    $("bootstrap-hint").textContent = health.bootstrapped
+    const schema = health.schema_version || "";
+    const bootstrapped = Boolean(health.bootstrapped);
+    const healthEl = $("health-state");
+    setPill(healthEl, bootstrapped ? "运行正常" : "首次使用 · 点此开启", bootstrapped ? "ok" : "warn");
+    healthEl.setAttribute("title", schema ? `系统版本 schema ${schema}` : "系统状态");
+    healthEl.setAttribute("data-schema", schema);
+    $("bootstrap-hint").textContent = bootstrapped
       ? "已有最高治理者：请使用 Token 登录，或由最高治理者创建其他身份。"
       : "首次使用：初始化最高治理者，获得一次性 Token；已有 Token 可直接登录。";
+    renderOnboarding(bootstrapped);
   } catch (error) {
     setPill($("health-state"), "系统状态未知", "error");
     showError(error);
   }
+}
+
+function renderOnboarding(bootstrapped) {
+  const card = $("onboarding-card");
+  if (!card) return;
+  const show = !bootstrapped && !state.actor;
+  card.classList.toggle("hidden", !show);
+}
+
+async function startOnboarding() {
+  clearError();
+  const nameInput = $("onboarding-name");
+  const projectInput = $("onboarding-project");
+  const name = ((nameInput && nameInput.value) || "").trim() || "主理人";
+  const projectName = ((projectInput && projectInput.value) || "").trim();
+  try {
+    const result = await api("/api/v1/auth/bootstrap", {
+      method: "POST",
+      body: JSON.stringify({ name })
+    });
+    state.token = result.token;
+    sessionStorage.setItem(TOKEN_KEY, state.token);
+    const bootstrapTokenEl = $("bootstrap-token");
+    if (bootstrapTokenEl) bootstrapTokenEl.textContent = result.token;
+    $("bootstrap-token-wrap").classList.remove("hidden");
+    const tokenEl = $("onboarding-token");
+    if (tokenEl) tokenEl.textContent = result.token;
+    $("onboarding-token-wrap").classList.remove("hidden");
+    await login();
+    if (!state.actor) {
+      return;
+    }
+    if (projectName) {
+      const project = await api("/api/v1/projects", {
+        method: "POST",
+        headers: { "Idempotency-Key": key() },
+        body: JSON.stringify({ name: projectName, description: "" })
+      });
+      state.projectId = project.id;
+      await loadProjects();
+    }
+    renderOnboarding(true);
+    switchView("workbench");
+  } catch (error) {
+    showError(error);
+    await refreshHealth();
+  }
+}
+
+async function copyOnboardingToken() {
+  const el = $("onboarding-token");
+  const value = el ? el.textContent : "";
+  if (!value) return;
+  try {
+    await navigator.clipboard.writeText(value);
+  } catch (_error) {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+}
+
+function jumpToGlobalSearch(term) {
+  if (state.restrictedTester) return;
+  switchView("governance");
+  const query = $("global-search-query");
+  if (query) {
+    if (typeof term === "string" && term.length) query.value = term;
+    if (typeof query.focus === "function") query.focus();
+  }
+}
+
+function openDecisionInbox() {
+  if (state.restrictedTester) return;
+  switchView("governance");
+  const todo = $("todo-center");
+  if (todo && typeof todo.focus === "function") todo.focus();
+}
+
+function setPendingBellCount(count) {
+  const badge = $("pending-bell-count");
+  if (!badge) return;
+  const value = Number(count) || 0;
+  badge.textContent = String(value);
+  badge.classList.toggle("hidden", value === 0);
+}
+
+function aggregatePendingBell() {
+  const todoTotal = Number(state.governancePendingTotal || 0) || 0;
+  const unread = (state.notifications || []).filter((note) => note && note.is_unread).length;
+  setPendingBellCount(todoTotal + unread);
+}
+
+function openOnboardingFromStatus() {
+  if (state.actor) {
+    switchView("governance");
+    return;
+  }
+  const card = $("onboarding-card");
+  if (card) card.classList.remove("hidden");
+  const nameInput = $("onboarding-name");
+  if (nameInput && typeof nameInput.focus === "function") nameInput.focus();
+}
+
+function closeOnboarding() {
+  const card = $("onboarding-card");
+  if (card) card.classList.add("hidden");
+}
+
+function focusExistingLogin() {
+  closeOnboarding();
+  const input = $("token-input");
+  if (input && typeof input.focus === "function") input.focus();
 }
 
 async function login() {
@@ -1672,6 +1793,32 @@ function bind() {
   $("agent-activity-refresh").addEventListener("click", () => loadAgentActivity());
   $("delivery-refresh").addEventListener("click", () => refreshDeliverySummary());
   $("theme-toggle").addEventListener("click", toggleTheme);
+  const topbarSearchForm = $("topbar-search-form");
+  if (topbarSearchForm) topbarSearchForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const input = $("topbar-search-input");
+    jumpToGlobalSearch(input ? input.value : "");
+  });
+  const pendingBell = $("pending-bell");
+  if (pendingBell) pendingBell.addEventListener("click", openDecisionInbox);
+  const healthLight = $("health-state");
+  if (healthLight) {
+    healthLight.addEventListener("click", openOnboardingFromStatus);
+    healthLight.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        openOnboardingFromStatus();
+      }
+    });
+  }
+  const onboardingStart = $("onboarding-start");
+  if (onboardingStart) onboardingStart.addEventListener("click", () => startOnboarding());
+  const onboardingCopy = $("onboarding-copy-token");
+  if (onboardingCopy) onboardingCopy.addEventListener("click", () => copyOnboardingToken());
+  const onboardingClose = $("onboarding-close");
+  if (onboardingClose) onboardingClose.addEventListener("click", closeOnboarding);
+  const onboardingExisting = $("onboarding-login-existing");
+  if (onboardingExisting) onboardingExisting.addEventListener("click", focusExistingLogin);
   $("project-select").addEventListener("change", switchProject);
   $("worker-select").addEventListener("change", () => {
     state.workerId = $("worker-select").value;
@@ -1967,6 +2114,7 @@ function renderTeamNotifications() {
     badge.textContent = String(unread);
     badge.hidden = unread === 0;
   }
+  aggregatePendingBell();
   const list = $("team-notification-list");
   if (!list) return;
   clear(list);
@@ -3716,6 +3864,8 @@ function renderGovernanceTodo(payload) {
   if (!root) return;
   clear(root);
   const items = (payload && payload.items) || [];
+  state.governancePendingTotal = Number((payload && payload.total != null) ? payload.total : items.length) || 0;
+  aggregatePendingBell();
   if (!items.length) {
     root.appendChild(node("p", "subtle", "暂无待办。"));
     if (payload && payload.restricted_scope) {

@@ -16,18 +16,18 @@
         <small>中央控制面 · V0.2</small>
       </div>
     </div>
-    <nav class="view-nav" aria-label="主视图">
-      <button type="button" class="nav-tab active" data-view="workbench" data-nav="workbench" data-testid="nav-workbench" aria-current="page">个人工作台</button>
-      <button type="button" class="nav-tab" data-view="console" data-nav="tasks" data-testid="nav-tasks">任务中台</button>
-      <button type="button" class="nav-tab" data-view="workers" data-nav="resources" data-testid="nav-resources">Worker 管理</button>
-      <button type="button" class="nav-tab" data-view="team" data-nav="team" data-testid="nav-team">团队协作</button>
-      <button type="button" class="nav-tab" data-view="bugs" data-nav="bugs" data-testid="nav-bugs">问题反馈</button>
-      <button type="button" class="nav-tab" data-view="outcomes" data-nav="outcomes" data-testid="nav-outcomes">成果</button>
-      <button type="button" class="nav-tab" data-view="agent-knowledge" data-nav="agent-knowledge" data-testid="nav-agent-knowledge">Agent 与知识</button>
-      <button type="button" class="nav-tab" data-view="governance" data-nav="governance" data-testid="nav-governance">治理与健康</button>
-    </nav>
+    <div class="topbar-project">
+      <label class="sr-only" for="project-select">切换项目</label>
+      <select id="project-select" aria-label="项目切换"></select>
+      <button type="button" id="refresh-projects" class="ghost compact">刷新</button>
+    </div>
+    <form id="topbar-search-form" class="topbar-search" role="search" data-testid="topbar-search">
+      <label class="sr-only" for="topbar-search-input">全局搜索</label>
+      <input id="topbar-search-input" type="search" placeholder="搜索项目里的一切…" aria-label="全局搜索快捷框" autocomplete="off">
+    </form>
     <div class="topbar-meta">
-      <span id="health-state" class="pill neutral">检查系统状态…</span>
+      <button type="button" id="pending-bell" class="ghost pending-bell" data-testid="pending-bell" aria-label="等你拍板" title="等你拍板 · 超时不自动批准（点击进入待办中心）">等你拍板<span id="pending-bell-count" class="bell-count hidden">0</span></button>
+      <span id="health-state" class="pill neutral" role="button" tabindex="0" title="系统状态" data-schema="">首次使用 · 点此开启</span>
       <span id="session-state" class="pill neutral">未登录</span>
       <button type="button" id="theme-toggle" class="ghost compact" aria-label="切换深浅色" aria-pressed="false">深色</button>
     </div>
@@ -36,7 +36,43 @@
   <div id="error-banner" class="error-banner hidden" role="alert"></div>
 
   <main id="main-content" class="shell">
+    <section id="onboarding-card" class="onboarding-card hidden" data-testid="onboarding-card" aria-label="欢迎开启" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
+      <div class="onboarding-inner">
+        <button type="button" id="onboarding-close" class="ghost compact onboarding-close" aria-label="关闭引导">×</button>
+        <h1 id="onboarding-title">欢迎开启</h1>
+        <p class="hint">只需两步，就能开始你的第一个项目。</p>
+        <label for="onboarding-name">你的称呼</label>
+        <input id="onboarding-name" type="text" value="主理人" autocomplete="off">
+        <label for="onboarding-project">第一个项目名（可留空，稍后在左侧「授权项目」新建）</label>
+        <input id="onboarding-project" type="text" placeholder="我的第一个应用" autocomplete="off">
+        <button type="button" id="onboarding-start" class="primary">一键准备就绪</button>
+        <button type="button" id="onboarding-login-existing" class="ghost">用已有密钥登录</button>
+        <div id="onboarding-token-wrap" class="token-once hidden">
+          <p class="hint">一次性管理员密钥，仅显示这一次，请复制保存，换设备登录时使用。</p>
+          <code id="onboarding-token" class="token-display"></code>
+          <button type="button" id="onboarding-copy-token" class="ghost">复制</button>
+        </div>
+        <p class="hint">已有账号？点「用已有密钥登录」，在左侧「身份会话」输入 Token。</p>
+      </div>
+    </section>
     <aside class="sidebar">
+      <nav class="side-nav" aria-label="主视图">
+        <ul class="side-nav-list side-nav-primary">
+          <li><button type="button" class="nav-tab active" data-view="workbench" data-nav="workbench" data-testid="nav-workbench" aria-current="page">✨ 许愿台</button></li>
+          <li><button type="button" class="nav-tab" data-view="console" data-nav="tasks" data-testid="nav-tasks">📋 进度墙</button></li>
+          <li><button type="button" class="nav-tab" data-view="outcomes" data-nav="outcomes" data-testid="nav-outcomes">🎁 验成果</button></li>
+          <li><button type="button" class="nav-tab" data-view="bugs" data-nav="bugs" data-testid="nav-bugs">🐛 报问题</button></li>
+        </ul>
+        <details class="side-nav-more" data-testid="side-nav-more">
+          <summary>更多与管理</summary>
+          <ul class="side-nav-list">
+            <li><button type="button" class="nav-tab" data-view="team" data-nav="team" data-testid="nav-team">👥 团队频道</button></li>
+            <li><button type="button" class="nav-tab" data-view="workers" data-nav="resources" data-testid="nav-resources">🤖 算力与 Worker</button></li>
+            <li><button type="button" class="nav-tab" data-view="agent-knowledge" data-nav="agent-knowledge" data-testid="nav-agent-knowledge">📚 Agent 与知识</button></li>
+            <li><button type="button" class="nav-tab" data-view="governance" data-nav="governance" data-testid="nav-governance">⚙️ 设置与安全</button></li>
+          </ul>
+        </details>
+      </nav>
       <section class="panel session-panel">
         <h2>身份会话</h2>
         <p id="bootstrap-hint" class="hint">首次使用可初始化最高治理者；已有 Token 可直接登录。</p>
@@ -67,9 +103,7 @@
       <section class="panel">
         <div class="section-heading">
           <h2>授权项目</h2>
-          <button type="button" id="refresh-projects" class="ghost compact">刷新</button>
         </div>
-        <select id="project-select" aria-label="项目切换"></select>
         <div id="project-empty" class="empty compact hidden">暂无授权项目。</div>
         <form id="project-form" class="stack hidden">
           <label for="project-name">新建项目</label>
