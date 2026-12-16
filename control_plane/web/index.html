@@ -124,28 +124,19 @@
         <span class="state-retryable" data-testid="state-retryable" hidden role="alert">可重试</span>
       </div>
       <div id="view-workbench" class="view">
-        <section class="panel workbench-session-panel">
+        <section class="panel wish-hero" data-testid="wish-hero" aria-label="许愿入口">
           <div class="section-heading">
-            <h2>工作台会话</h2>
-            <button type="button" id="workbench-new-conversation" data-testid="workbench-new-conversation" class="secondary compact">新建会话</button>
+            <h2>✨ 许个愿，我来实现</h2>
+            <span class="hint">直接说你想做什么；或点一个示范愿望。</span>
           </div>
-          <p id="workbench-result-summary" class="result-summary" role="status" aria-live="polite">工作台就绪。</p>
-          <div class="workbench-grid">
-            <ul id="workbench-session-sidebar" class="workbench-session-sidebar" data-testid="workbench-session-sidebar" aria-label="会话侧栏">
-              <li class="workbench-session-item" data-testid="workbench-session-item" hidden></li>
-            </ul>
-            <div class="workbench-thread-wrap">
-              <ol id="workbench-thread" class="workbench-thread" data-testid="workbench-thread" aria-label="会话消息">
-                <li class="workbench-message" data-testid="workbench-message" hidden></li>
-              </ol>
-              <form id="workbench-composer" class="workbench-composer" data-testid="workbench-composer">
-                <input id="workbench-input" type="text" placeholder="发送工作台消息…" aria-label="工作台消息输入" autocomplete="off">
-                <button type="submit" id="workbench-send" data-testid="workbench-send" class="primary">发送</button>
-              </form>
-            </div>
+          <div class="wish-demos" role="group" aria-label="示范愿望">
+            <button type="button" class="wish-demo" data-wish-demo="new-feature" data-testid="wish-demo">帮我做一个新功能</button>
+            <button type="button" class="wish-demo" data-wish-demo="progress" data-testid="wish-demo-progress">看看现在做到哪一步</button>
+            <button type="button" class="wish-demo" data-wish-demo="fix" data-testid="wish-demo-fix">帮我修一个问题</button>
           </div>
+          <p class="hint">Agent 正在做什么，见下方「Agent 直白活动」。</p>
         </section>
-        <section class="panel chat-panel">
+        <section class="panel chat-panel wish-chat-panel">
           <div class="section-heading">
             <h2>对话 · 自然语言控制</h2>
             <span class="hint">意图识别后复用同一控制入口，结果回奏本区</span>
@@ -164,32 +155,61 @@
             <h2>Agent 直白活动</h2>
             <button type="button" id="agent-activity-refresh" class="ghost compact">刷新</button>
           </div>
+          <p class="hint">Agent 正在做什么，用大白话播报。</p>
           <div id="agent-activity" class="activity-list"></div>
         </section>
 
-        <section class="panel">
-          <div class="section-heading">
-            <h2>个人工作台</h2>
-            <button type="button" id="workbench-refresh" class="ghost compact">刷新</button>
-          </div>
-          <p class="hint">以当前身份为中心的个人优先视图；所有数据仍来自中央账本。</p>
-          <div id="workbench-stats" class="stat-grid"></div>
-          <div class="filter-row">
-            <select id="workbench-filter" aria-label="工作台筛选">
-              <option value="all">全部任务</option>
-              <option value="pending_start">待启动</option>
-              <option value="in_progress">执行中</option>
-              <option value="awaiting_accept">待验收</option>
-              <option value="done">已完成</option>
-              <option value="blocked">受阻</option>
-              <option value="cancelled">已取消</option>
-            </select>
-            <button type="button" id="workbench-new" class="secondary compact">新建任务</button>
-          </div>
-          <div id="workbench-list" class="task-list tall">
-            <div class="empty compact">登录后显示个人任务。</div>
-          </div>
-        </section>
+        <details class="wish-more" data-testid="wish-more-sessions">
+          <summary>更多：会话历史</summary>
+          <section class="panel workbench-session-panel">
+            <div class="section-heading">
+              <h2>工作台会话</h2>
+              <button type="button" id="workbench-new-conversation" data-testid="workbench-new-conversation" class="secondary compact">新建会话</button>
+            </div>
+            <p id="workbench-result-summary" class="result-summary" role="status" aria-live="polite">工作台就绪。</p>
+            <div class="workbench-grid">
+              <ul id="workbench-session-sidebar" class="workbench-session-sidebar" data-testid="workbench-session-sidebar" aria-label="会话侧栏">
+                <li class="workbench-session-item" data-testid="workbench-session-item" hidden></li>
+              </ul>
+              <div class="workbench-thread-wrap">
+                <ol id="workbench-thread" class="workbench-thread" data-testid="workbench-thread" aria-label="会话消息">
+                  <li class="workbench-message" data-testid="workbench-message" hidden></li>
+                </ol>
+                <form id="workbench-composer" class="workbench-composer" data-testid="workbench-composer">
+                  <input id="workbench-input" type="text" placeholder="发送工作台消息…" aria-label="工作台消息输入" autocomplete="off">
+                  <button type="submit" id="workbench-send" data-testid="workbench-send" class="primary">发送</button>
+                </form>
+              </div>
+            </div>
+          </section>
+        </details>
+
+        <details class="wish-more" data-testid="wish-more-stats">
+          <summary>更多：个人工作台与统计</summary>
+          <section class="panel">
+            <div class="section-heading">
+              <h2>个人工作台</h2>
+              <button type="button" id="workbench-refresh" class="ghost compact">刷新</button>
+            </div>
+            <p class="hint">以当前身份为中心的个人优先视图；所有数据仍来自中央账本。</p>
+            <div id="workbench-stats" class="stat-grid"></div>
+            <div class="filter-row">
+              <select id="workbench-filter" aria-label="工作台筛选">
+                <option value="all">全部任务</option>
+                <option value="pending_start">待启动</option>
+                <option value="in_progress">执行中</option>
+                <option value="awaiting_accept">待验收</option>
+                <option value="done">已完成</option>
+                <option value="blocked">受阻</option>
+                <option value="cancelled">已取消</option>
+              </select>
+              <button type="button" id="workbench-new" class="secondary compact">新建任务</button>
+            </div>
+            <div id="workbench-list" class="task-list tall">
+              <div class="empty compact">登录后显示个人任务。</div>
+            </div>
+          </section>
+        </details>
       </div>
 
       <div id="view-console" class="view hidden">
@@ -216,24 +236,6 @@
             <ul id="task-board-list" class="task-board-list" role="list" aria-label="任务卡列表">
               <li class="task-card" data-testid="task-card" hidden></li>
             </ul>
-            <div id="task-graph-panel" class="task-graph" data-testid="task-graph" aria-label="任务图">
-              <ul id="task-graph-nodes" class="task-graph-nodes" role="list" aria-label="任务图节点">
-                <li class="task-graph-node" data-testid="task-graph-node" hidden></li>
-              </ul>
-              <ul id="task-graph-edges" class="task-graph-edges" role="list" aria-label="任务图边">
-                <li class="task-graph-edge" data-testid="task-graph-edge" hidden></li>
-              </ul>
-            </div>
-            <form id="task-link-form" class="filter-row wrap" aria-label="任务建链">
-              <input id="task-link-child" type="text" placeholder="子任务 ID" aria-label="子任务 ID" autocomplete="off">
-              <select id="task-link-kind" aria-label="任务边类型">
-                <option value="subtask">子任务</option>
-                <option value="dependency">依赖</option>
-                <option value="follow_up">后续</option>
-                <option value="rework">返工</option>
-              </select>
-              <button type="submit" class="secondary compact">建立任务边</button>
-            </form>
             <div class="task-intervention-row">
               <select id="task-intervention-action" aria-label="选择干预动作">
                 <option value="pause">暂停</option>
@@ -264,38 +266,9 @@
                 <option value="cancelled">已取消</option>
               </select>
             </div>
-            <details class="advanced">
-              <summary>高级筛选</summary>
-              <div class="filter-row wrap">
-                <select id="lifecycle-filter" aria-label="完整生命周期筛选">
-                  <option value="">全部生命周期</option>
-                  <option value="draft">draft</option>
-                  <option value="ready">ready</option>
-                  <option value="running">running</option>
-                  <option value="failed">failed</option>
-                  <option value="awaiting_test">awaiting_test</option>
-                  <option value="testing">testing</option>
-                  <option value="test_passed">test_passed</option>
-                  <option value="test_failed">test_failed</option>
-                  <option value="merge_pending">merge_pending</option>
-                  <option value="merged">merged</option>
-                  <option value="build_pending">build_pending</option>
-                  <option value="built">built</option>
-                  <option value="build_failed">build_failed</option>
-                  <option value="release_pending">release_pending</option>
-                  <option value="released">released</option>
-                  <option value="awaiting_acceptance">awaiting_acceptance</option>
-                  <option value="accepted">accepted</option>
-                  <option value="acceptance_rejected">acceptance_rejected</option>
-                  <option value="blocked">blocked</option>
-                  <option value="cancelled">cancelled</option>
-                </select>
-                <button type="button" id="apply-filter" class="secondary compact">应用</button>
-                <button type="button" id="reset-filter" class="ghost compact">重置</button>
-              </div>
-            </details>
             <div id="task-loading" class="state-line hidden">加载任务…</div>
             <div id="task-empty" class="empty hidden">当前筛选下暂无任务。可切换项目或新建任务。</div>
+            <div id="human-task-groups" class="human-board" aria-label="人话状态分组"></div>
             <div id="task-list" class="task-list"></div>
 
             <form id="task-form" class="stack create-form">
@@ -340,6 +313,8 @@
                 <div class="detail-block"><h3>约束</h3><ul id="detail-constraints"></ul></div>
               </section>
 
+              <details class="pro-detail" data-testid="pro-detail">
+                <summary>查看专业详情</summary>
               <section class="panel">
                 <h2>六维状态</h2>
                 <div id="status-grid" class="status-grid"></div>
@@ -364,6 +339,61 @@
                   <h3>暂停 / 恢复 / 取消</h3>
                   <div id="control-actions" class="button-cloud"></div>
                 </div>
+              </section>
+
+              <section class="panel">
+                <h2>任务关系</h2>
+                <div id="task-graph-panel" class="task-graph" data-testid="task-graph" aria-label="任务图">
+                  <ul id="task-graph-nodes" class="task-graph-nodes" role="list" aria-label="任务图节点">
+                    <li class="task-graph-node" data-testid="task-graph-node" hidden></li>
+                  </ul>
+                  <ul id="task-graph-edges" class="task-graph-edges" role="list" aria-label="任务图边">
+                    <li class="task-graph-edge" data-testid="task-graph-edge" hidden></li>
+                  </ul>
+                </div>
+                <form id="task-link-form" class="filter-row wrap" aria-label="任务建链">
+                  <input id="task-link-child" type="text" placeholder="子任务 ID" aria-label="子任务 ID" autocomplete="off">
+                  <select id="task-link-kind" aria-label="任务边类型">
+                    <option value="subtask">子任务</option>
+                    <option value="dependency">依赖</option>
+                    <option value="follow_up">后续</option>
+                    <option value="rework">返工</option>
+                  </select>
+                  <button type="submit" class="secondary compact">建立任务边</button>
+                </form>
+              </section>
+
+              <section class="panel">
+                <details class="advanced">
+                  <summary>完整生命周期筛选</summary>
+                  <div class="filter-row wrap">
+                    <select id="lifecycle-filter" aria-label="完整生命周期筛选">
+                      <option value="">全部生命周期</option>
+                      <option value="draft">draft</option>
+                      <option value="ready">ready</option>
+                      <option value="running">running</option>
+                      <option value="failed">failed</option>
+                      <option value="awaiting_test">awaiting_test</option>
+                      <option value="testing">testing</option>
+                      <option value="test_passed">test_passed</option>
+                      <option value="test_failed">test_failed</option>
+                      <option value="merge_pending">merge_pending</option>
+                      <option value="merged">merged</option>
+                      <option value="build_pending">build_pending</option>
+                      <option value="built">built</option>
+                      <option value="build_failed">build_failed</option>
+                      <option value="release_pending">release_pending</option>
+                      <option value="released">released</option>
+                      <option value="awaiting_acceptance">awaiting_acceptance</option>
+                      <option value="accepted">accepted</option>
+                      <option value="acceptance_rejected">acceptance_rejected</option>
+                      <option value="blocked">blocked</option>
+                      <option value="cancelled">cancelled</option>
+                    </select>
+                    <button type="button" id="apply-filter" class="secondary compact">应用</button>
+                    <button type="button" id="reset-filter" class="ghost compact">重置</button>
+                  </div>
+                </details>
               </section>
 
               <section class="panel">
@@ -399,6 +429,7 @@
                 <div id="tab-events" class="tab-body hidden"></div>
                 <div id="tab-audit" class="tab-body hidden"></div>
               </section>
+              </details>
             </div>
           </aside>
         </div>

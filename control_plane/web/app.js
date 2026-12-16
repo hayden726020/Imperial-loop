@@ -43,6 +43,14 @@ const FILTERS = {
   cancelled: ["cancelled"]
 };
 const VIEWS = ["workbench", "console", "workers", "team", "bugs", "outcomes", "agent-knowledge", "governance"];
+const WISH_DEMOS = {
+  "new-feature": "帮我做一个新功能：",
+  progress: "看看现在做到哪一步了",
+  fix: "帮我修一个问题："
+};
+const HUMAN_STATE_ORDER = ["准备中", "正在做", "等你验收", "卡住了", "已完成", "已取消"];
+const HUMAN_AWAITING = ["test_passed", "awaiting_acceptance", "merged", "built", "released"];
+const HUMAN_BLOCKED = ["failed", "test_failed", "build_failed", "acceptance_rejected", "blocked"];
 const TRANSITION_ACTORS = {
   ready: ["supreme_governor", "developer"],
   start_execution: ["worker_service"],
@@ -229,6 +237,20 @@ function toggleTheme() {
   applyTheme();
 }
 
+function focusChatInput() {
+  if (state.restrictedTester) return;
+  const input = $("chat-input");
+  if (input && typeof input.focus === "function") input.focus();
+}
+
+function fillWishDemo(kind) {
+  const text = WISH_DEMOS[kind] || "";
+  const input = $("chat-input");
+  if (!input) return;
+  if (text) input.value = text;
+  if (typeof input.focus === "function") input.focus();
+}
+
 function switchView(view) {
   if (state.restrictedTester && view !== "bugs") return;
   if (!VIEWS.includes(view)) return;
@@ -249,6 +271,7 @@ function switchView(view) {
   if (view === "console") loadTaskBoard().catch(showError);
   if (view === "workbench") {
     renderWorkbench();
+    focusChatInput();
     loadAgentActivity().catch(showError);
     loadWorkbenchConversations().catch(showError);
   }
@@ -501,6 +524,9 @@ function logout() {
   state.agentRegistry = null;
   state.knowledgeSkill = null;
   applyGuiCapabilities([]);
+  state.notifications = [];
+  state.governancePendingTotal = 0;
+  aggregatePendingBell();
   sessionStorage.removeItem(TOKEN_KEY);
   $("bootstrap-token-wrap").classList.add("hidden");
   clear($("task-list"));
@@ -653,6 +679,7 @@ async function loadTasks() {
     state.tasks = [];
     clear($("task-list"));
     clear($("workbench-list"));
+    clear($("human-task-groups"));
     $("task-empty").classList.remove("hidden");
     state.activity = [];
     clear($("agent-activity"));
@@ -677,9 +704,85 @@ async function loadTasks() {
   }
 }
 
+function humanState(task) {
+  const status = (task && (task.lifecycle_status || task.status)) || "";
+  if (status === "accepted") return "已完成";
+  if (status === "cancelled") return "已取消";
+  if (HUMAN_BLOCKED.includes(status)) return "卡住了";
+  if (HUMAN_AWAITING.includes(status)) return "等你验收";
+  if (["draft", "ready"].includes(status)) return "准备中";
+  return "正在做";
+}
+
+function humanTaskActions(task) {
+  const bar = node("div", "human-actions");
+  const paused = Boolean(task && (task.paused || task.lifecycle_status === "paused"));
+  const toggle = node("button", "ghost compact", paused ? "继续做" : "暂停一下");
+  toggle.type = "button";
+  toggle.dataset.humanAction = paused ? "resume" : "pause";
+  toggle.setAttribute("data-human-action", toggle.dataset.humanAction);
+  toggle.addEventListener("click", () => {
+    submitTaskIntervention(paused ? "resume" : "pause", task).catch(showError);
+  });
+  const patch = node("button", "ghost compact", "改需求");
+  patch.type = "button";
+  patch.dataset.humanAction = "patch";
+  patch.setAttribute("data-human-action", "patch");
+  patch.addEventListener("click", () => openTaskRevision(task));
+  const hand = node("button", "ghost compact", "找人接手");
+  hand.type = "button";
+  hand.dataset.humanAction = "takeover";
+  hand.setAttribute("data-human-action", "takeover");
+  hand.addEventListener("click", () => {
+    submitTaskIntervention("takeover", task).catch(showError);
+  });
+  bar.appendChild(toggle);
+  bar.appendChild(patch);
+  bar.appendChild(hand);
+  return bar;
+}
+
+function openTaskRevision(task) {
+  const detail = document.querySelector(".pro-detail");
+  if (detail) detail.open = true;
+  if (task && task.id) selectTask(task.id).catch(showError);
+  switchView("console");
+  const title = $("patch-title");
+  if (title && typeof title.focus === "function") title.focus();
+  const form = $("patch-form");
+  if (form && typeof form.scrollIntoView === "function") form.scrollIntoView();
+}
+
+function renderHumanGroups() {
+  const root = $("human-task-groups");
+  if (!root) return;
+  clear(root);
+  HUMAN_STATE_ORDER.forEach((group) => {
+    const section = node("section", "human-group");
+    section.dataset.humanGroup = group;
+    section.setAttribute("data-human-group", group);
+    section.appendChild(node("h3", "human-group-title", group));
+    const rows = (state.tasks || []).filter((task) => humanState(task) === group);
+    if (!rows.length) {
+      section.appendChild(node("p", "subtle", "这一组暂时没有任务。"));
+      root.appendChild(section);
+      return;
+    }
+    rows.forEach((task) => {
+      const wrap = node("div", "human-task");
+      wrap.dataset.humanState = group;
+      wrap.appendChild(taskCard(task, () => selectTask(task.id)));
+      wrap.appendChild(humanTaskActions(task));
+      section.appendChild(wrap);
+    });
+    root.appendChild(section);
+  });
+}
+
 function renderTasks() {
   state.tasks = applyTaskFilters(state.allTasks);
   renderTaskList();
+  renderHumanGroups();
   renderWorkbench();
   $("task-empty").classList.toggle("hidden", state.tasks.length !== 0);
   assertCrossViewConsistency([]);
@@ -697,6 +800,9 @@ function taskCard(task, onSelect) {
   top.appendChild(node("strong", "", task.title));
   top.appendChild(node("span", "pill neutral", task.lifecycle_status));
   card.appendChild(top);
+  const human = node("span", "human-state-pill", humanState(task));
+  human.dataset.humanState = humanState(task);
+  card.appendChild(human);
   const band = task.priority_band || "normal";
   const meta = node("div", "task-card-meta");
   meta.appendChild(node("span", `band band-${band}`, priorityBandLabel(task)));
@@ -1049,6 +1155,35 @@ function appendChat(role, who, text) {
   log.scrollTop = log.scrollHeight;
 }
 
+function appendActionPlan(intent) {
+  const log = $("chat-log");
+  if (!log) return;
+  if (log.querySelector(".empty")) clear(log);
+  const card = node("div", "action-plan");
+  card.dataset.testid = "action-plan";
+  card.appendChild(node("h3", "", actionPlanTitle(intent)));
+  card.appendChild(node("p", "action-plan-summary", describeIntent(intent)));
+  card.appendChild(node("span", "pill neutral action-plan-status", actionPlanStatus(intent)));
+  const go = node("button", "ghost compact", "去进度墙查看");
+  go.type = "button";
+  go.dataset.action = "go-board";
+  go.addEventListener("click", () => switchView("console"));
+  card.appendChild(go);
+  log.appendChild(card);
+}
+
+function actionPlanTitle(intent) {
+  if (intent && intent.task && intent.task.title) return `行动计划：${intent.task.title}`;
+  if (intent && intent.classification === "command") return "行动计划：已收到你的愿望";
+  return "行动计划：先确认一下";
+}
+
+function actionPlanStatus(intent) {
+  if (intent && intent.code === "clarification_required") return "需要补充";
+  if (intent && intent.task && intent.task.id) return humanState(intent.task);
+  return "准备中";
+}
+
 function describeIntent(body) {
   if (!body) return "无回执。";
   if (body.classification === "command" && body.task) {
@@ -1100,6 +1235,7 @@ async function sendChat(event) {
       body: JSON.stringify({ project_id: state.projectId, intent_text: text })
     });
     appendChat("assistant", "中央控制面", describeIntent(intent));
+    appendActionPlan(intent);
     const digest = await sha256Hex(text);
     const eventType = intent.classification === "command" ? "control" : "chat";
     const payload = {
@@ -1495,6 +1631,8 @@ function switchProject() {
   state.search = "";
   state.advancedLifecycle = "";
   state.notifications = [];
+  state.governancePendingTotal = 0;
+  aggregatePendingBell();
   state.teamNotifyAfterSeq = 0;
   state.activeBugCaseId = "";
   state.activeBugPassedRetestId = "";
@@ -1819,6 +1957,9 @@ function bind() {
   if (onboardingClose) onboardingClose.addEventListener("click", closeOnboarding);
   const onboardingExisting = $("onboarding-login-existing");
   if (onboardingExisting) onboardingExisting.addEventListener("click", focusExistingLogin);
+  document.querySelectorAll("[data-wish-demo]").forEach((btn) => {
+    btn.addEventListener("click", () => fillWishDemo(btn.dataset.wishDemo));
+  });
   $("project-select").addEventListener("change", switchProject);
   $("worker-select").addEventListener("change", () => {
     state.workerId = $("worker-select").value;
