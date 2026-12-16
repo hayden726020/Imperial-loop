@@ -141,6 +141,7 @@ const state = {
   bugCenterReqSeq: 0,
   bugDetailReqSeq: 0,
   outcomeItems: [],
+  outcomeRollbackItem: null,
   resources: null,
   tokenBoard: null,
   agentRegistry: null,
@@ -2022,6 +2023,13 @@ function bind() {
   if (bugClose) bugClose.addEventListener("click", () => closeBugCase().catch(showError));
   const bugReopen = $("bug-reopen-button");
   if (bugReopen) bugReopen.addEventListener("click", () => reopenBugCase().catch(showError));
+  const bugOneClickClose = $("bug-oneclick-close");
+  if (bugOneClickClose) bugOneClickClose.addEventListener("click", () => bugOneClick("close"));
+  const bugOneClickReopen = $("bug-oneclick-reopen");
+  if (bugOneClickReopen) bugOneClickReopen.addEventListener("click", () => bugOneClick("reopen"));
+  const outcomeRollbackForm = $("outcome-rollback-form");
+  if (outcomeRollbackForm) outcomeRollbackForm.addEventListener(
+    "submit", (event) => submitOutcomeRollback(event).catch(showError));
   const outcomesRefresh = $("outcomes-refresh");
   if (outcomesRefresh) outcomesRefresh.addEventListener("click", () => loadOutcomes().catch(showError));
   const agentKnRefresh = $("agent-knowledge-refresh");
@@ -3078,7 +3086,7 @@ async function submitBugReport(event) {
   const payload = {
     module_key: ($("bug-report-module").value || "").trim(),
     symptom: ($("bug-report-symptom").value || "").trim(),
-    target_env: ($("bug-report-env").value || "").trim()
+    target_env: ($("bug-report-env").value || "").trim() || "staging"
   };
   const retryState = document.querySelector('[data-testid="state-retryable"]');
   if (retryState) retryState.hidden = true;
@@ -3212,6 +3220,41 @@ async function reopenBugCase() {
   return true;
 }
 
+function bugOneClick(mode) {
+  const caseId = state.activeBugCaseId;
+  if (!caseId) {
+    showError({ code: "no_case", message: "请先选择 Bug" });
+    return false;
+  }
+  const detail = $("bug-retest-pro-detail");
+  if (detail) detail.open = true;
+  const label = mode === "close" ? "好了，关闭" : "还有问题，重开";
+  const fixTask = $("bug-retest-fix-task");
+  const evidenceSha = $("bug-retest-evidence-sha");
+  const fixValue = fixTask ? String(fixTask.value || "").trim() : "";
+  const shaValue = evidenceSha ? String(evidenceSha.value || "").trim() : "";
+  const missingFix = !fixValue;
+  const missingSha = !EVIDENCE_SHA_RE.test(shaValue);
+  if (missingFix || missingSha) {
+    showError({
+      code: "bug_proof_required",
+      message: "先补齐「专业复测凭据」里的修复任务 ID 与 64 位小写证据哈希，再点「" + label + "」。"
+    });
+    const target = missingFix ? fixTask : evidenceSha;
+    if (target && typeof target.focus === "function") target.focus();
+    return false;
+  }
+  const verdictEl = $("bug-retest-verdict");
+  if (verdictEl) verdictEl.value = mode === "close" ? "passed" : "failed";
+  submitBugRetest(null)
+    .then((ok) => {
+      if (!ok) return false;
+      return mode === "close" ? closeBugCase() : reopenBugCase();
+    })
+    .catch(showError);
+  return true;
+}
+
 /* ----------------------------------------------------------------------- */
 /* P7-S6：成果中心 / 资源中心 / Agent 与知识 三视图                            */
 /* 含过期响应收窄守卫、受限收窄、节点控制硬阻断。                            */
@@ -3258,6 +3301,129 @@ function setBlockError(id, error) {
   }
 }
 
+function humanOutcomeState(item) {
+  const it = item || {};
+  const status = it.lifecycle_status || it.acceptance_status || "";
+  if (it.accepted === true || status === "accepted") return "已完成";
+  if (HUMAN_BLOCKED.includes(status)) return "卡住了";
+  return "等你验收";
+}
+
+function outcomeActionButton(label, action, handler) {
+  const button = node("button", "ghost compact", label);
+  button.type = "button";
+  button.dataset.outcomeAction = action;
+  button.setAttribute("data-outcome-action", action);
+  button.addEventListener("click", handler);
+  return button;
+}
+
+function renderOutcomeActions(card, item) {
+  const bar = node("div", "outcome-actions");
+  bar.setAttribute("data-testid", "outcome-actions");
+  const taskId = item.task_id || "";
+  bar.appendChild(outcomeActionButton("确认满意", "accept",
+    () => outcomeDecision(taskId, "user_accepted").catch(showError)));
+  bar.appendChild(outcomeActionButton("打回重做", "reject",
+    () => outcomeDecision(taskId, "user_rejected").catch(showError)));
+  bar.appendChild(outcomeActionButton("退回上一版", "rollback",
+    () => openOutcomeRollback(item)));
+  bar.appendChild(outcomeActionButton("从成果一键报问题", "report",
+    () => reportBugFromOutcome(item)));
+  card.appendChild(bar);
+}
+
+async function outcomeDecision(taskId, transition) {
+  if (!taskId) {
+    showError({ code: "outcome_no_task", message: "这条成果还没有关联任务" });
+    return false;
+  }
+  await selectTask(taskId, true);
+  const task = state.current;
+  if (!task || task.id !== taskId) return false;
+  if (task.lifecycle_status !== "awaiting_acceptance") {
+    showError({
+      code: "outcome_not_awaiting_acceptance",
+      message: "这个成果还没到「等你验收」这一步，先等交付完成。"
+    });
+    return false;
+  }
+  await performTransition(transition);
+  return true;
+}
+
+function openOutcomeRollback(item) {
+  state.outcomeRollbackItem = item || null;
+  const detail = $("outcome-rollback-detail");
+  if (detail) detail.open = true;
+  const build = $("outcome-rollback-build");
+  if (build) {
+    const history = (item && item.release_history) || {};
+    const firstBuild = (history.builds || [])[0] || {};
+    build.value = (item && item.build_ref) || firstBuild.build_id || "";
+    if (typeof build.focus === "function") build.focus();
+  }
+  if (detail && typeof detail.scrollIntoView === "function") detail.scrollIntoView();
+}
+
+function reportBugFromOutcome(item) {
+  const it = item || {};
+  const source = it.delivery_id || it.task_id || "成果";
+  const summary = it.plain_summary || "";
+  switchView("bugs");
+  const module = $("bug-report-module");
+  if (module) module.value = `outcome:${source}`;
+  const symptom = $("bug-report-symptom");
+  if (symptom) {
+    symptom.value = `来源成果：${source}。${summary}`.slice(0, 1000);
+    if (typeof symptom.focus === "function") symptom.focus();
+  }
+  const env = $("bug-report-env");
+  if (env && !env.value) env.value = "staging";
+  const hint = $("bug-report-source-hint");
+  const text = $("bug-report-source-text");
+  if (text) text.textContent = `${source} · ${summary}`.slice(0, 200);
+  if (hint) hint.classList.remove("hidden");
+}
+
+async function submitOutcomeRollback(event) {
+  if (event && event.preventDefault) event.preventDefault();
+  if (!state.projectId) {
+    showError({ code: "no_project", message: "请先选择项目" });
+    return false;
+  }
+  const item = state.outcomeRollbackItem;
+  const buildId = ($("outcome-rollback-build").value || "").trim();
+  const env = $("outcome-rollback-env").value || "staging";
+  const reason = ($("outcome-rollback-reason").value || "").trim();
+  const ref = ($("outcome-rollback-ref").value || "").trim()
+    || (item && item.delivery_id ? `rollback:${item.delivery_id}` : "");
+  if (!buildId || reason.length < 8 || !ref) {
+    showError({
+      code: "rollback_invalid",
+      message: "请填写目标构建 ID、至少 8 个字的退回原因与回滚引用。"
+    });
+    return false;
+  }
+  try {
+    await api(`/api/v1/projects/${state.projectId}/release-rollbacks`, {
+      method: "POST",
+      headers: { "Idempotency-Key": key() },
+      body: JSON.stringify({
+        target_build_id: buildId,
+        target_env: env,
+        rollback_reason: reason,
+        rollback_ref: ref
+      })
+    });
+  } catch (error) {
+    showError(error);
+    return false;
+  }
+  await loadOutcomes().catch(showError);
+  return true;
+}
+
 function renderOutcomes(data) {
   const list = $("outcome-list");
   if (!list) return;
@@ -3271,22 +3437,48 @@ function renderOutcomes(data) {
 
     const head = node("div", "outcome-head");
     head.appendChild(node("span", "mono", item.task_id || item.delivery_id || "成果"));
-    const badge = node("span", "machine-badge");
-    badge.setAttribute("data-testid", "machine-status-badge");
-    badge.textContent = item.machine_status_badge || "机器状态未知";
-    head.appendChild(badge);
     card.appendChild(head);
 
+    const plain = node("div", "outcome-plain");
+    const human = node("p", "outcome-human-state", humanOutcomeState(item));
+    human.setAttribute("data-testid", "outcome-human-state");
+    human.setAttribute("data-human-state", humanOutcomeState(item));
+    plain.appendChild(human);
+    plain.appendChild(node("p", "hint", "先看白话摘要，再决定「确认满意」还是「打回重做」。"));
     const summary = node("div", "delivery-summary");
     summary.setAttribute("data-testid", "delivery-summary");
     summary.appendChild(node("p", "delivery-summary-line", item.plain_summary || "尚无摘要。"));
+    plain.appendChild(summary);
+    const riskWarnings = Array.isArray(item.risk_plain_warning)
+      ? item.risk_plain_warning
+      : (item.risk_plain_warning ? [String(item.risk_plain_warning)] : []);
+    const riskPlain = node("p", "status-warning outcome-risk-plain");
+    riskPlain.setAttribute("data-testid", "outcome-risk-plain");
+    riskPlain.textContent = riskWarnings.join(" ");
+    riskPlain.hidden = !riskWarnings.length;
+    plain.appendChild(riskPlain);
+    card.appendChild(plain);
+    renderOutcomeActions(card, item);
+
+    const evidenceDetail = node("details", "pro-detail");
+    evidenceDetail.setAttribute("data-testid", "outcome-evidence-detail");
+    evidenceDetail.appendChild(node("summary", "", "技术证据与版本链"));
+    const badgeLine = node("p", "machine-line");
+    const badge = node("span", "machine-badge");
+    badge.setAttribute("data-testid", "machine-status-badge");
+    badge.textContent = item.machine_status_badge || "机器状态未知";
+    badgeLine.appendChild(badge);
+    evidenceDetail.appendChild(badgeLine);
+
+    const stats = node("div", "delivery-stats");
+    stats.setAttribute("data-testid", "delivery-stats");
     const diff = item.diff_stat || {};
-    summary.appendChild(node("p", "subtle",
+    stats.appendChild(node("p", "subtle",
       `${diff.changed_files || 0} 个文件 · ${diff.diff_summary || "无变更摘要"}`));
     if (Array.isArray(diff.file_list) && diff.file_list.length) {
-      summary.appendChild(node("p", "mono subtle", diff.file_list.join("、")));
+      stats.appendChild(node("p", "mono subtle", diff.file_list.join("、")));
     }
-    card.appendChild(summary);
+    evidenceDetail.appendChild(stats);
 
     const tryEntry = item.try_entry;
     if (tryEntry) {
@@ -3296,25 +3488,19 @@ function renderOutcomes(data) {
         || [tryEntry.delivery_id, tryEntry.head_sha].filter(Boolean).join(" @ ")
         || "-";
       entry.appendChild(node("span", "mono", entryText));
-      card.appendChild(entry);
+      evidenceDetail.appendChild(entry);
     } else {
-      card.appendChild(node("p", "status-warning",
+      evidenceDetail.appendChild(node("p", "status-warning",
         `不可用原因：${item.unavailable_reason || "未提供"}`));
     }
-    const riskWarnings = Array.isArray(item.risk_plain_warning)
-      ? item.risk_plain_warning
-      : (item.risk_plain_warning ? [String(item.risk_plain_warning)] : []);
-    riskWarnings.forEach((text) => {
-      card.appendChild(node("p", "status-warning", text));
-    });
 
-    const evidence = node("div", "evidence-list");
-    evidence.appendChild(node("h3", "", "证据引用"));
+    const evidenceList = node("div", "evidence-list");
+    evidenceList.appendChild(node("h3", "", "证据引用"));
     (item.evidence_refs || []).forEach((ev) => {
-      evidence.appendChild(node("p", "mono subtle",
+      evidenceList.appendChild(node("p", "mono subtle",
         `${ev.kind || "evidence"} · ${ev.ref || ""}`));
     });
-    card.appendChild(evidence);
+    evidenceDetail.appendChild(evidenceList);
 
     const history = item.release_history || {};
     const rel = node("div", "release-history");
@@ -3326,7 +3512,7 @@ function renderOutcomes(data) {
       ` · 活跃发布 ${(history[ACTIVE_RELEASE_FIELD] || []).length}`));
     (history.builds || []).forEach((b) =>
       rel.appendChild(node("p", "mono subtle", `构建 ${b.build_id || ""}`)));
-    card.appendChild(rel);
+    evidenceDetail.appendChild(rel);
 
     const chain = item.recovery_chain || {};
     const handoffs = chain[LEASE_HANDOFF_FIELD] || [];
@@ -3339,7 +3525,8 @@ function renderOutcomes(data) {
       `交接 ${handoffs.length} · 会话交接包 ${packets.length} · 回滚 ${rollbacks.length}`));
     handoffs.forEach((h) =>
       rec.appendChild(node("p", "mono subtle", `交接 ${h.id || h.handoff_id || ""}`)));
-    card.appendChild(rec);
+    evidenceDetail.appendChild(rec);
+    card.appendChild(evidenceDetail);
 
     const bp = item.branch_protection;
     if (bp && ["missing", "unverified", "warning"].includes(bp.status)) {
@@ -3504,18 +3691,78 @@ function renderTokenBoard(board) {
   }
 }
 
+function renderResourcesHealthCards(overview, board) {
+  const box = $("resources-health-cards");
+  if (!box) return;
+  clear(box);
+  const nodes = (overview && overview.nodes) || [];
+  const online = nodes.filter((item) =>
+    item.online === true && item.lifecycle_state !== "reclaimed").length;
+  const queue = (overview && overview.queue) || [];
+  const accounts = (overview && overview.accounts) || [];
+  const quotaAccounts = (board && board.account_quota && board.account_quota.accounts) || [];
+  const quotaKnown = quotaAccounts.filter((item) =>
+    item && item.source !== "unknown"
+    && item.value !== null && item.value !== undefined).length;
+  const cards = [
+    ["机器忙不忙",
+      `共 ${nodes.length} 台 · 在线 ${online} 台 · 离线 ${nodes.length - online} 台`],
+    ["有没有在排队",
+      queue.length ? `${queue.length} 个任务在排队` : "现在没有排队"],
+    ["额度还剩多少",
+      quotaKnown ? `已统计 ${quotaKnown} 个账号额度` : "待统计（未知）"]
+  ];
+  cards.forEach(([title, text]) => {
+    const card = node("div", "resources-health-card");
+    card.appendChild(node("h4", "", title));
+    card.appendChild(node("p", "", text));
+    box.appendChild(card);
+  });
+  if (accounts.length) {
+    box.appendChild(node("p", "hint",
+      `${accounts.length} 个账号已登记；凭据只显示「已配置 / 未回显」。`));
+  }
+}
+
 function renderResourcesCenter(overview, board) {
   const ov = overview || {};
   state.resources = ov;
   state.tokenBoard = board || null;
   renderResourcesNodes(ov);
   renderResourcesQueue(ov);
+  renderResourcesHealthCards(ov, board || {});
   renderResourcesAccounts(ov);
   renderTokenBoard(board || {});
   setTextById("resources-summary",
     `节点 ${(ov.nodes || []).length} · 队列 ${(ov.queue || []).length}` +
     ` · 账号 ${(ov.accounts || []).length}`);
   setBlockError("resources-error", null);
+}
+
+function renderAgentHumanCards(payload) {
+  const box = $("agent-human-cards");
+  if (!box) return;
+  clear(box);
+  const profiles = (payload && payload.profiles) || [];
+  if (!profiles.length) {
+    box.appendChild(node("p", "subtle", "暂无 AI 成员"));
+    return;
+  }
+  profiles.forEach((profile) => {
+    const card = node("div", "agent-human-card");
+    card.appendChild(node("h4", "",
+      profile.display_name || profile.profile_id || "AI 成员"));
+    const duty = profile.duty;
+    const roleKind = typeof duty === "string" ? duty
+      : (duty && typeof duty === "object" ? duty.role_kind : profile.role_kind);
+    card.appendChild(node("p", "hint", `擅长：${roleKind || "未标注"}`));
+    const instances = profile.instances || [];
+    const online = instances.filter((inst) =>
+      inst.online === true && inst.lifecycle_status !== "reclaimed").length;
+    card.appendChild(node("p", "subtle",
+      instances.length ? `现在 ${online} 个实例在线` : "暂无活动实例"));
+    box.appendChild(card);
+  });
 }
 
 function renderAgentProfiles(data) {
@@ -3674,6 +3921,11 @@ function renderSkillBoard(data) {
     const label = skillLifecycleLabel(skill.status);
     const official = skill.is_official === true;
     const line = node("div", "skill-row");
+    line.dataset.skillOfficial = official ? "true" : "false";
+    line.setAttribute("data-skill-official", official ? "true" : "false");
+    line.appendChild(node("span",
+      official ? "pill ok human-skill-pill" : "pill neutral human-skill-pill",
+      official ? "正式技能" : "草稿技能（未发布）"));
     line.appendChild(node("span", "pill " + label.tone, label.text));
     line.appendChild(node("span", "mono", skill.skill_id || ""));
     const s13 = Array.isArray(skill.s1_s3)
@@ -3695,6 +3947,7 @@ function renderSkillBoard(data) {
 function renderAgentKnowledge(data) {
   const payload = data || {};
   state.agentRegistry = payload;
+  renderAgentHumanCards(payload);
   renderAgentProfiles(payload);
   renderAgentDetail(payload);
   renderKnowledgeList(payload);

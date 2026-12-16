@@ -448,14 +448,18 @@
           <details id="worker-create-advanced" class="advanced hidden">
             <summary>注册 Worker（高级）</summary>
             <form id="worker-form" class="stack">
-              <label for="worker-name">名称</label>
+              <label for="worker-name">给这台机器起个名字</label>
               <input id="worker-name" type="text" placeholder="worker-01">
-              <label for="worker-capabilities">能力（逗号分隔）</label>
+              <label for="worker-capabilities">它擅长做什么（逗号分隔）</label>
               <input id="worker-capabilities" type="text" placeholder="python,build">
-              <label for="worker-limits">硬上限 JSON</label>
-              <input id="worker-limits" type="text" placeholder='{"memory_mb": 4096, "cpu_percent": 90}'>
-              <label for="worker-owner">Owner Actor ID（可选）</label>
-              <input id="worker-owner" type="text" class="mono" placeholder="AG-...">
+              <details class="pro-detail" data-testid="worker-pro-config">
+                <summary>专业配置（JSON 硬上限 / 账号池）</summary>
+                <label for="worker-limits">硬上限 JSON</label>
+                <input id="worker-limits" type="text" placeholder='{"memory_mb": 4096, "cpu_percent": 90}'>
+                <label for="worker-owner">Owner Actor ID（可选）</label>
+                <input id="worker-owner" type="text" class="mono" placeholder="AG-...">
+                <p class="hint">账号池只显示「已配置 / 未回显」，从不显示任何凭据值。</p>
+              </details>
               <button type="submit" class="secondary">注册 Worker</button>
             </form>
           </details>
@@ -466,6 +470,8 @@
             <span class="hint">节点状态 · 排队队列 · 账号池（零凭据回显）· Token 三态（未知不当零）</span>
           </div>
           <p id="resources-summary" class="result-summary" role="status" aria-live="polite">资源概览加载中…</p>
+          <p id="resources-plain-guide" class="hint">先看下面三张卡：机器忙不忙、有没有在排队、额度还剩多少。</p>
+          <div id="resources-health-cards" data-testid="resources-health-cards" class="resources-health-cards"></div>
           <div id="resources-error" class="error-banner hidden" role="alert"></div>
           <h3>节点状态</h3>
           <div id="resources-nodes" data-testid="resources-nodes" class="resources-nodes" aria-label="节点状态"></div>
@@ -482,10 +488,15 @@
         <section class="panel team-panel">
           <div class="section-heading">
             <h2>团队频道</h2>
-            <button type="button" id="team-new-channel" class="secondary compact">新建频道</button>
             <span id="team-notification-badge" data-testid="team-notification-badge" class="notification-badge" hidden>0</span>
           </div>
+          <details class="pro-detail" data-testid="team-manage-detail">
+            <summary>频道管理</summary>
+            <button type="button" id="team-new-channel" class="secondary compact">新建频道</button>
+            <p class="hint">新建后会自动出现在左侧频道列表。</p>
+          </details>
           <p id="team-result-summary" class="result-summary" role="status" aria-live="polite">团队频道就绪。</p>
+          <p id="team-plain-guide" class="hint">先选一个频道，再说一句话；@ 谁，谁就会收到提醒。</p>
           <div class="team-grid">
             <ul id="team-channel-list" class="team-channel-list" data-testid="team-channel-list" aria-label="频道列表">
               <li class="team-channel-item" data-testid="team-channel-item" hidden></li>
@@ -495,8 +506,11 @@
                 <li class="team-message-item" data-testid="team-message-item" hidden></li>
               </ol>
               <form id="team-composer" class="team-composer" data-testid="team-composer">
-                <select id="team-mention-picker" data-testid="team-mention-picker" aria-label="提及成员" multiple></select>
-                <select id="team-attachment-picker" data-testid="team-attachment-picker" aria-label="附件" multiple></select>
+                <details class="pro-detail" data-testid="team-extras">
+                  <summary>@ 提及与附件（可选）</summary>
+                  <select id="team-mention-picker" data-testid="team-mention-picker" aria-label="提及成员" multiple></select>
+                  <select id="team-attachment-picker" data-testid="team-attachment-picker" aria-label="附件" multiple></select>
+                </details>
                 <input id="team-input" type="text" placeholder="发送频道消息，@ 提及成员" aria-label="频道消息输入" autocomplete="off">
                 <button type="submit" id="team-send" data-testid="team-send" class="primary">发送</button>
               </form>
@@ -538,6 +552,11 @@
               <h2>Bug 详情</h2>
               <span id="bug-status" data-testid="bug-status" class="bug-status neutral" role="status">未选择</span>
             </div>
+            <div id="bug-oneclick" class="bug-oneclick" data-testid="bug-oneclick">
+              <p class="hint">复测结论只要一句话：好了就关闭，没好就重开。</p>
+              <button type="button" id="bug-oneclick-close" class="primary compact">好了，关闭</button>
+              <button type="button" id="bug-oneclick-reopen" class="ghost compact">还有问题，重开</button>
+            </div>
             <div id="bug-detail-body" class="bug-detail-body">
               <div class="empty">选择左侧 Bug 查看详情。</div>
             </div>
@@ -545,32 +564,39 @@
         </div>
         <div class="bug-forms">
           <form id="bug-report-form" class="panel stack" data-testid="bug-report-form" aria-label="提交问题反馈">
-            <h3>提交问题反馈</h3>
-            <label for="bug-report-module">模块</label>
-            <input id="bug-report-module" type="text" placeholder="module_key" required>
-            <label for="bug-report-symptom">症状</label>
-            <textarea id="bug-report-symptom" rows="2" placeholder="一句话反馈" required></textarea>
-            <label for="bug-report-env">目标环境</label>
-            <input id="bug-report-env" type="text" placeholder="staging" required>
+            <h3>哪里出问题了？</h3>
+            <p id="bug-report-source-hint" class="hint hidden">已从成果带入：<span id="bug-report-source-text"></span></p>
+            <label for="bug-report-module">哪块出问题了</label>
+            <input id="bug-report-module" type="text" placeholder="例如：登录页" required>
+            <label for="bug-report-symptom">发生了什么</label>
+            <textarea id="bug-report-symptom" rows="2" placeholder="例如：点登录没反应" required></textarea>
+            <details class="advanced">
+              <summary>目标环境（专业项）</summary>
+              <label for="bug-report-env">目标环境</label>
+              <input id="bug-report-env" type="text" placeholder="staging（留空默认 staging）">
+            </details>
             <button type="submit" class="primary">提交反馈</button>
           </form>
           <form id="bug-retest-form" class="panel stack" data-testid="bug-retest-form" aria-label="目标版本复测">
             <h3>目标版本复测</h3>
-            <label for="bug-retest-fix-task">修复任务 ID</label>
-            <input id="bug-retest-fix-task" type="text" placeholder="FIX-..." autocomplete="off">
-            <label for="bug-retest-sha">验证 Head SHA</label>
-            <input id="bug-retest-sha" type="text" class="mono" placeholder="40 位 SHA" autocomplete="off">
-            <label for="bug-retest-env">目标环境</label>
-            <input id="bug-retest-env" type="text" placeholder="staging">
-            <label for="bug-retest-verdict">结论</label>
-            <select id="bug-retest-verdict">
-              <option value="passed">通过</option>
-              <option value="failed">失败</option>
-            </select>
-            <label for="bug-retest-evidence">证据引用</label>
-            <input id="bug-retest-evidence" type="text" placeholder="evidence://..." autocomplete="off">
-            <label for="bug-retest-evidence-sha">证据哈希 SHA-256</label>
-            <input id="bug-retest-evidence-sha" type="text" class="mono" placeholder="64 位小写 hex" autocomplete="off">
+            <details id="bug-retest-pro-detail" class="pro-detail" data-testid="bug-retest-pro-detail">
+              <summary>专业复测凭据（修复任务 / Commit / 环境 / 证据哈希）</summary>
+              <label for="bug-retest-fix-task">修复任务 ID</label>
+              <input id="bug-retest-fix-task" type="text" placeholder="FIX-..." autocomplete="off">
+              <label for="bug-retest-sha">验证 Head SHA</label>
+              <input id="bug-retest-sha" type="text" class="mono" placeholder="40 位 SHA" autocomplete="off">
+              <label for="bug-retest-env">目标环境</label>
+              <input id="bug-retest-env" type="text" placeholder="staging">
+              <label for="bug-retest-verdict">结论</label>
+              <select id="bug-retest-verdict">
+                <option value="passed">通过</option>
+                <option value="failed">失败</option>
+              </select>
+              <label for="bug-retest-evidence">证据引用</label>
+              <input id="bug-retest-evidence" type="text" placeholder="evidence://..." autocomplete="off">
+              <label for="bug-retest-evidence-sha">证据哈希 SHA-256</label>
+              <input id="bug-retest-evidence-sha" type="text" class="mono" placeholder="64 位小写 hex" autocomplete="off">
+            </details>
             <div class="row">
               <button type="submit" class="secondary">提交复测</button>
               <button type="button" id="bug-close-button" class="ghost">结案</button>
@@ -593,13 +619,48 @@
             <li id="outcome-template" data-testid="outcome-card" class="outcome-card" hidden>
               <div class="outcome-head">
                 <span class="mono">成果</span>
-                <span data-testid="machine-status-badge" class="machine-badge">机器状态</span>
               </div>
-              <div data-testid="delivery-summary" class="delivery-summary"></div>
-              <div data-testid="release-history" class="release-history"></div>
-              <div data-testid="recovery-chain" class="recovery-chain"></div>
+              <div class="outcome-plain">
+                <p class="outcome-human-state" data-testid="outcome-human-state">等你验收</p>
+                <p class="hint" data-testid="outcome-plain-hint">先看白话摘要，再决定「确认满意」还是「打回重做」。</p>
+                <div data-testid="delivery-summary" class="delivery-summary"></div>
+                <p data-testid="outcome-risk-plain" class="status-warning outcome-risk-plain" hidden></p>
+                <div class="outcome-actions" data-testid="outcome-actions">
+                  <button type="button" data-outcome-action="accept">确认满意</button>
+                  <button type="button" data-outcome-action="reject">打回重做</button>
+                  <button type="button" data-outcome-action="rollback">退回上一版</button>
+                  <button type="button" data-outcome-action="report">从成果一键报问题</button>
+                </div>
+              </div>
+              <details class="pro-detail" data-testid="outcome-evidence-detail">
+                <summary>技术证据与版本链</summary>
+                <p class="machine-line"><span data-testid="machine-status-badge" class="machine-badge">机器状态</span></p>
+                <div data-testid="delivery-stats" class="delivery-stats"></div>
+                <div data-testid="release-history" class="release-history"></div>
+                <div data-testid="recovery-chain" class="recovery-chain"></div>
+              </details>
             </li>
           </ul>
+          <details id="outcome-rollback-detail" class="advanced" data-testid="outcome-rollback-detail">
+            <summary>退回上一版（需填写目标构建与环境）</summary>
+            <form id="outcome-rollback-form" class="stack">
+              <label for="outcome-rollback-build">目标构建 ID</label>
+              <input id="outcome-rollback-build" type="text" placeholder="BUILD-..." autocomplete="off">
+              <label for="outcome-rollback-env">目标环境</label>
+              <select id="outcome-rollback-env">
+                <option value="dev">dev</option>
+                <option value="staging" selected>staging</option>
+                <option value="preprod">preprod</option>
+                <option value="production">production</option>
+              </select>
+              <label for="outcome-rollback-reason">为什么退回（至少 8 个字）</label>
+              <textarea id="outcome-rollback-reason" rows="2" placeholder="例如：这一版界面错位，先退回上一版"></textarea>
+              <label for="outcome-rollback-ref">回滚记录引用</label>
+              <input id="outcome-rollback-ref" type="text" placeholder="例如：ROLLBACK-001" autocomplete="off">
+              <button type="submit" class="secondary">确认退回上一版</button>
+              <p class="hint">退回只影响当前项目的发布记录，不会删除任何成果或历史。</p>
+            </form>
+          </details>
         </section>
       </div>
       <div id="view-agent-knowledge" class="view hidden">
@@ -611,23 +672,27 @@
           </div>
           <p id="agent-knowledge-summary" class="result-summary" role="status" aria-live="polite">加载中…</p>
           <div id="agent-knowledge-error" class="error-banner hidden" role="alert"></div>
+          <div id="agent-human-cards" data-testid="agent-human-cards" class="agent-human-cards"></div>
           <div class="agent-knowledge-grid">
             <section class="agent-list-panel" aria-label="Agent 列表">
               <h3>Agent Registry</h3>
               <div id="agent-registry-list" data-testid="agent-registry-list" class="agent-registry-list"></div>
             </section>
-            <section class="agent-detail-panel" aria-label="Agent 详情">
-              <h3>Agent 详情（四层架构）</h3>
-              <div id="agent-detail" data-testid="agent-detail" class="agent-detail"></div>
-            </section>
-            <section class="knowledge-panel" aria-label="知识">
-              <h3>知识</h3>
-              <div id="knowledge-list" data-testid="knowledge-list" class="knowledge-list"></div>
-            </section>
-            <section class="skill-panel" aria-label="Skill">
-              <h3>Skill <span id="skill-status" data-testid="skill-status" class="pill neutral">正式 0 · 未发布 0</span></h3>
-              <div id="skill-board" data-testid="skill-board" class="skill-board"></div>
-            </section>
+            <details class="pro-detail" data-testid="agent-pro-detail">
+              <summary>专业架构与版本详情（四层架构 / 知识版本 / Skill 状态）</summary>
+              <section class="agent-detail-panel" aria-label="Agent 详情">
+                <h3>Agent 详情（四层架构）</h3>
+                <div id="agent-detail" data-testid="agent-detail" class="agent-detail"></div>
+              </section>
+              <section class="knowledge-panel" aria-label="知识">
+                <h3>知识</h3>
+                <div id="knowledge-list" data-testid="knowledge-list" class="knowledge-list"></div>
+              </section>
+              <section class="skill-panel" aria-label="Skill">
+                <h3>Skill <span id="skill-status" data-testid="skill-status" class="pill neutral">正式 0 · 未发布 0</span></h3>
+                <div id="skill-board" data-testid="skill-board" class="skill-board"></div>
+              </section>
+            </details>
           </div>
         </section>
       </div>
@@ -639,6 +704,7 @@
             <span class="hint">真实操作者 · 最高管理员唯一控制 · 超时不自动批准 · 备份状态如实标注</span>
           </div>
           <p id="governance-summary" class="result-summary" role="status" aria-live="polite">治理与健康加载中…</p>
+          <p id="governance-human-guide" class="hint">这一页是「体检与安全」：先看待办，再看系统状态；导出前会再确认一次，403 会直接拦住。</p>
           <div id="governance-risk-banner" data-testid="risk-banner" class="governance-risk-banner" role="status">
             <p class="subtle">风险提示加载中…</p>
           </div>
@@ -654,15 +720,19 @@
           <div class="governance-grid">
             <section class="governance-card" aria-label="待办中心">
               <h3>待办中心</h3>
+              <p class="hint">这里都是等你拍板的事；超时会提醒，但不会自动批准。</p>
               <div id="todo-center" data-testid="todo-center" class="todo-center">
                 <p class="subtle">等待中（超时不自动批准）。</p>
               </div>
             </section>
             <section class="governance-card" aria-label="健康与治理">
-              <h3>健康与治理</h3>
-              <div id="governance-health" data-testid="governance-health" class="governance-health">
-                <p class="subtle">加载中…</p>
-              </div>
+              <h3>系统体检</h3>
+              <details class="pro-detail" data-testid="governance-health-detail">
+                <summary>系统体检与 schema 明细</summary>
+                <div id="governance-health" data-testid="governance-health" class="governance-health">
+                  <p class="subtle">加载中…</p>
+                </div>
+              </details>
             </section>
             <section class="governance-card" aria-label="脱敏审计日志">
               <h3>脱敏审计日志</h3>
