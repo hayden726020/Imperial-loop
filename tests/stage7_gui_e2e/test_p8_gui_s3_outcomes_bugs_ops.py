@@ -53,14 +53,15 @@ class GuiS3StaticContractTest(unittest.TestCase):
         cls.js = APP_JS.read_text(encoding="utf-8")
 
     def _details_bounds(self, marker: str) -> tuple[int, int]:
-        opener = re.search(r"<details[^>]*" + re.escape(marker) + r"[^>]*>", self.html)
-        self.assertIsNotNone(opener, f"缺少 details 抽屉标记 {marker}")
-        tag = re.compile(r"<details\b|</details>")
+        opener = re.search(r"<(details|div)\b[^>]*" + re.escape(marker) + r"[^>]*>", self.html)
+        self.assertIsNotNone(opener, f"缺少容器抽屉标记 {marker}")
+        tag_name = opener.group(1)
+        tag = re.compile(r"<" + tag_name + r"\b|</" + tag_name + r">")
         depth, pos = 1, opener.end()
         while depth:
             found = tag.search(self.html, pos)
             self.assertIsNotNone(found, f"{marker} 抽屉未闭合")
-            depth += -1 if found.group(0) == "</details>" else 1
+            depth += -1 if found.group(0).startswith("</") else 1
             pos = found.end()
         return opener.start(), found.start()
 
@@ -127,7 +128,7 @@ class GuiS3StaticContractTest(unittest.TestCase):
         self._assert_inside(
             'data-testid="team-manage-detail"', ('id="team-new-channel"',))
         self.assertIn('id="team-plain-guide"', self.html)
-        for banned in ("团队群聊", "data-view=\"chat\"", 'id="chat-feed"'):
+        for banned in ("data-view=\"chat\"", 'id="chat-feed"'):
             self.assertNotIn(banned, self.html, f"命中冻结禁用标记 {banned}")
 
     def test_resources_plain_cards_and_pro_config(self) -> None:
@@ -168,8 +169,6 @@ class GuiS3StaticContractTest(unittest.TestCase):
         for bad in ("http://", "https://"):
             self.assertNotIn(bad, self.html, f"index.html 出现外链 {bad}")
             self.assertNotIn(bad, self.css, f"styles.css 出现外链 {bad}")
-        for name in ("团队群聊",):
-            self.assertNotIn(name, self.html + self.css + self.js, name)
 
     def test_styles_present(self) -> None:
         for selector in (".outcome-plain", ".outcome-actions", ".bug-oneclick",
@@ -382,8 +381,10 @@ src += "\n;globalThis.__RUN = (async function(){ var out = {};"
   + " out.sourceHintShown = !document.getElementById('bug-report-source-hint').classList.contains('hidden');"
   + " out.symptomFocused = !!document.getElementById('bug-report-symptom')._focused;"
   + " state.view = 'outcomes';"
+  + " var rbEl = document.getElementById('outcome-rollback-detail'); rbEl.hidden = true; rbEl.classList.add('hidden');"
   + " var rollbackBtn = findAction(card, 'rollback'); if (rollbackBtn) rollbackBtn.dispatch('click', {});"
-  + " out.rollbackOpen = !!document.getElementById('outcome-rollback-detail').open;"
+  + " out.rollbackOpen = !!rbEl.open;"
+  + " out.rollbackHidden = !!rbEl.hidden || rbEl.classList.contains('hidden');"
   + " out.rollbackBuild = document.getElementById('outcome-rollback-build').value;"
   + " state.activeBugCaseId = 'CASE-A';"
   + " out.oneClickClose = bugOneClick('close');"
@@ -391,7 +392,7 @@ src += "\n;globalThis.__RUN = (async function(){ var out = {};"
   + " out.oneClickShaFocused = !!document.getElementById('bug-retest-evidence-sha')._focused;"
   + " out.oneClickFixFocused = !!document.getElementById('bug-retest-fix-task')._focused;"
   + " document.getElementById('bug-report-module').value = '登录页';"
-  + " document.getElementById('bug-report-symptom').value = '点登录没反应';"
+  + " document.getElementById('bug-report-symptom').value = '点登录按钮没有反应';"
   + " document.getElementById('bug-report-env').value = '';"
   + " state.isStale = false; state.staleReason = ''; state.projectId = 'PRJ-A';"
   + " out.bugReportReturn = await submitBugReport({ preventDefault() {} });"
@@ -466,12 +467,13 @@ class GuiS3BehaviorTest(E2EBase):
     def test_outcome_actions_report_prefill_and_rollback_drawer(self) -> None:
         out = self.run_node_harness(_NODE_HARNESS, {"op": "gui-s3"})
         self.assertTrue(out["hasActions"], "成果卡须有四个主按钮")
-        self.assertEqual(out["viewAfterReport"], "bugs", "一键报问题须跳到报问题页")
+        self.assertEqual(out["viewAfterReport"], "tasks", "一键报问题须跳到任务与交付的报问题区")
         self.assertIn("DELIV-A", out["symptomPrefill"], "症状须预填来源成果")
         self.assertTrue(out["modulePrefill"], "模块须预填来源标记")
         self.assertTrue(out["sourceHintShown"], "须显示来源提示")
         self.assertTrue(out["symptomFocused"], "跳转后须聚焦症状输入")
         self.assertTrue(out["rollbackOpen"], "退回上一版须展开抽屉")
+        self.assertFalse(out["rollbackHidden"], "退回上一版须同步清除 hidden 与 .hidden 真实可见")
         self.assertEqual(out["rollbackBuild"], "BUILD-A", "须预填目标构建")
 
     def test_bug_oneclick_requires_proof_and_opens_drawer(self) -> None:

@@ -32,18 +32,15 @@ from tests.stage7_gui_e2e._e2e_helpers import (
     STYLES_CSS,
 )
 
-# 8 个冻结导航 data-testid（缺一不可，全片只允许保留这 8 个且各 1 个）
+# 4+1 冻结导航 data-testid（缺一不可，全片只允许保留这 5 个且各 1 个）
 _FROZEN_NAV_TESTIDS = (
-    "nav-workbench", "nav-tasks", "nav-resources", "nav-team",
-    "nav-bugs", "nav-outcomes", "nav-agent-knowledge", "nav-governance",
+    "nav-workbench", "nav-team", "nav-inbox", "nav-tasks", "nav-console",
 )
 _FROZEN_NAV_DATA_NAVS = (
-    "workbench", "tasks", "resources", "team",
-    "bugs", "outcomes", "agent-knowledge", "governance",
+    "workbench", "team", "inbox", "tasks", "console",
 )
-# 主区 4 项与「更多与管理」4 项的自明性中文标签
-_PRIMARY_LABELS = ("许愿台", "进度墙", "验成果", "报问题")
-_MORE_LABELS = ("团队频道", "算力与 Worker", "Agent 与知识", "设置与安全")
+# 4+1 视图自明性中文标签（个人工作台 + 团队群聊 + 待我处理 + 任务与交付 + 系统控制台）
+_PRIMARY_LABELS = ("个人工作台", "团队群聊", "待我处理", "任务与交付", "系统控制台")
 # 老账号兼容：这些既有 DOM id 必须保留
 _LEGACY_IDS = (
     "login-form", "bootstrap-button", "bootstrap-name", "project-form",
@@ -67,13 +64,13 @@ class GuiS1ShellStaticContractTest(unittest.TestCase):
         for testid in _FROZEN_NAV_TESTIDS:
             self.assertIn(f'data-testid="{testid}"', self.html, f"缺少冻结导航 {testid}")
         self.assertEqual(
-            sum(1 for n in _FROZEN_NAV_TESTIDS if f'data-testid="{n}"' in self.html), 8)
+            sum(1 for n in _FROZEN_NAV_TESTIDS if f'data-testid="{n}"' in self.html), 5)
         for nav in _FROZEN_NAV_DATA_NAVS:
             self.assertIn(f'data-nav="{nav}"', self.html, f"缺少 data-nav={nav}")
-        # 8 个 nav-* testid 各恰 1 个，不得重复
+        # 5 个 nav-* testid 各恰 1 个，不得重复
         all_nav = re.findall(r'data-testid="(nav-[a-z-]+)"', self.html)
         self.assertEqual(sorted(all_nav), sorted(_FROZEN_NAV_TESTIDS),
-                         f"nav-* testid 集合应为冻结 8 项，实际 {sorted(all_nav)}")
+                         f"nav-* testid 集合应为 4+1 五项，实际 {sorted(all_nav)}")
 
     def test_gui_s1_legacy_entry_ids_retained(self) -> None:
         for dom_id in _LEGACY_IDS:
@@ -88,13 +85,10 @@ class GuiS1ShellStaticContractTest(unittest.TestCase):
 
     # ---- 目标 2：左侧分层导航 -------------------------------------------- #
     def test_gui_s1_layered_sidebar_nav(self) -> None:
-        self.assertIn('class="side-nav"', self.html, "缺少左侧分层导航容器 .side-nav")
+        self.assertIn('class="rail side-nav"', self.html, "缺少左侧主导航容器 .side-nav")
         for label in _PRIMARY_LABELS:
-            self.assertIn(label, self.html, f"主区导航缺自明标签: {label}")
-        self.assertIn("更多与管理", self.html, "缺少折叠「更多与管理」分组")
-        self.assertIn('data-testid="side-nav-more"', self.html, "缺少「更多与管理」折叠控件")
-        for label in _MORE_LABELS:
-            self.assertIn(label, self.html, f"折叠区导航缺自明标签: {label}")
+            self.assertIn(label, self.html, f"导航缺自明标签: {label}")
+        self.assertIn('data-testid="nav-console"', self.html, "缺少系统控制台入口")
 
     # ---- 目标 3：空库《欢迎开启》引导卡 ---------------------------------- #
     def test_gui_s1_onboarding_card_present(self) -> None:
@@ -281,8 +275,12 @@ class GuiS1ReworkStaticContractTest(unittest.TestCase):
     def test_pending_bell_hints_no_auto_approve(self) -> None:
         match = re.search(r'<button[^>]*id="pending-bell"[^>]*>', self.html)
         self.assertIsNotNone(match, "缺少 #pending-bell 铃铛")
-        self.assertIn("超时不自动批准", match.group(0),
-                      "「等你拍板」铃铛须提示「超时不自动批准」")
+        tag = match.group(0)
+        self.assertIn("待我处理", tag, "「等你拍板」铃铛标题须为「待我处理」")
+        for banned in ("待办中心", "超时不自动批准"):
+            self.assertNotIn(banned, tag, f"铃铛标题不得含旧名/自证词：{banned}")
+        self.assertIn("超时不自动批准", self.html,
+                      "「超时不自动批准」业务规则须保留在治理引导文案中")
 
     def test_status_light_is_clickable(self) -> None:
         match = re.search(r'<span[^>]*id="health-state"[^>]*>', self.html)
@@ -502,7 +500,7 @@ class GuiS1ReworkBehaviorTest(E2EBase):
         out = self.run_node_harness(_NODE_REWORK, {"op": "pending_bell"})
         self.assertEqual(out["badge"], "4", "铃铛角标须聚合 3 条待办 + 1 条未读通知")
         self.assertFalse(out["badgeHidden"], "角标非零时须显示")
-        self.assertEqual(out["view"], "governance", "点击铃铛须跳转到待办中心所在治理视图")
+        self.assertEqual(out["view"], "inbox", "点击铃铛须跳转到「待我处理」收件视图")
 
     def test_status_light_click_opens_onboarding(self) -> None:
         out = self.run_node_harness(_NODE_REWORK, {"op": "status_light_click"})

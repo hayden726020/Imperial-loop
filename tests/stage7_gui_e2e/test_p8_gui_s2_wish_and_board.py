@@ -55,13 +55,13 @@ class GuiS2StaticContractTest(unittest.TestCase):
     def test_single_wish_entry_reuses_chat_ids(self) -> None:
         for dom_id in ("chat-form", "chat-input", "chat-log"):
             self.assertIn(f'id="{dom_id}"', self.html, f"许愿主入口须复用 {dom_id}")
-        for dom_id in ("workbench-thread", "workbench-composer", "workbench-input",
-                       "workbench-send", "workbench-session-sidebar", "workbench-stats"):
-            self.assertIn(f'id="{dom_id}"', self.html, f"既有工作台 DOM 不得移除: {dom_id}")
+        for dom_id in ("new-chat", "canvas", "canvas-close", "project-select",
+                       "pending-bell", "rail-user"):
+            self.assertIn(f'id="{dom_id}"', self.html, f"工作台 DOM 不得移除: {dom_id}")
         self.assertIn("function focusChatInput(", self.js, "缺少许愿入口默认聚焦")
         self.assertIn("function fillWishDemo(", self.js, "缺少示范愿望填充")
         self.assertIn("function appendActionPlan(", self.js, "缺少行动计划卡渲染")
-        self.assertIn("去进度墙查看", self.js, "行动计划卡缺少「去进度墙查看」")
+        self.assertIn("去任务与交付查看", self.js, "行动计划卡缺少「去任务与交付查看」")
 
     def test_human_board_groups_and_actions(self) -> None:
         self.assertIn('id="human-task-groups"', self.html, "缺少人话状态分组容器")
@@ -77,20 +77,20 @@ class GuiS2StaticContractTest(unittest.TestCase):
 
     def test_professional_details_collapsed(self) -> None:
         self.assertIn("查看专业详情", self.html, "检查器须有「查看专业详情」折叠抽屉")
-        self.assertIn("<details", self.html)
+        self.assertIn('id="pro-detail"', self.html)
         for dom_id in ("status-grid", "transition-buttons", "patch-form",
                        "tab-revisions", "tab-events", "tab-audit"):
             self.assertIn(f'id="{dom_id}"', self.html, f"专业详情内容不得丢失: {dom_id}")
 
     def _pro_detail_bounds(self) -> tuple[int, int]:
-        opener = re.search(r'<details[^>]*class="pro-detail"[^>]*>', self.html)
-        self.assertIsNotNone(opener, '缺少 <details class="pro-detail"> 抽屉')
-        tag = re.compile(r"<details\b|</details>")
+        opener = re.search(r'<div[^>]*class="pro-detail"[^>]*>', self.html)
+        self.assertIsNotNone(opener, '缺少 <div class="pro-detail"> 抽屉')
+        tag = re.compile(r"<div\b|</div>")
         depth, pos = 1, opener.end()
         while depth:
             found = tag.search(self.html, pos)
             self.assertIsNotNone(found, "pro-detail 抽屉未闭合")
-            depth += -1 if found.group(0) == "</details>" else 1
+            depth += -1 if found.group(0) == "</div>" else 1
             pos = found.end()
         return opener.start(), found.start()
 
@@ -338,8 +338,8 @@ class GuiS2BehaviorTest(E2EBase):
         out = self.run_node_harness(_NODE_HARNESS, {"op": "gui-s2"})
         self.assertTrue(out["hasPlan"], "意图提交后应在对话流渲染《行动计划卡》")
         self.assertIn("行动计划", out["planText"], "行动计划卡须有白话标题")
-        self.assertIn("去进度墙查看", out["planText"], "行动计划卡须有「去进度墙查看」")
-        self.assertEqual(out["planView"], "console", "「去进度墙查看」须跳到进度墙")
+        self.assertIn("去任务与交付查看", out["planText"], "行动计划卡须有「去任务与交付查看」")
+        self.assertEqual(out["planView"], "tasks", "「去任务与交付查看」须跳到任务与交付")
 
     def test_unaccepted_never_marked_done(self) -> None:
         out = self.run_node_harness(_NODE_HARNESS, {"op": "gui-s2"})

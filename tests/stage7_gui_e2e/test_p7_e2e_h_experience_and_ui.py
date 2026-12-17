@@ -37,8 +37,7 @@ from tests.stage7_gui_e2e._e2e_helpers import (
 _LIGHT_TOKENS = ("#C4A052", "#202428", "#F7F7F5", "#E7E8E6")
 _DARK_TOKENS = ("#D6B36A", "#171A1D", "#8D918F")
 _NAV_TESTIDS = (
-    "nav-workbench", "nav-tasks", "nav-resources", "nav-team",
-    "nav-bugs", "nav-outcomes", "nav-agent-knowledge", "nav-governance",
+    "nav-workbench", "nav-team", "nav-inbox", "nav-tasks", "nav-console",
 )
 _REGRESSION_FILES = (
     "tests/test_phase1_migration_017.py",
@@ -267,10 +266,10 @@ class P7UIStaticContractTest(unittest.TestCase):
         self.assertIn("Imperial Harness", self.html,
                       "index.html 品牌名必须为冻结品牌 'Imperial Harness'")
 
-    def test_p7_ui_pos_01_brand_keeps_v02_without_team_groupchat(self) -> None:
-        """保留 ``V0.2`` 版本标识，且不出现被禁的 ``团队群聊`` 文案。"""
+    def test_p7_ui_pos_01_brand_keeps_v02_with_team_groupchat(self) -> None:
+        """保留 ``V0.2`` 版本标识，且 4+1 壳包含「团队群聊」视图入口（契约 §4 演进）。"""
         self.assertIn("V0.2", self.html, "须保留 V0.2 版本标识")
-        self.assertNotIn("团队群聊", self.html, "不得出现被禁的 '团队群聊' 文案")
+        self.assertIn("团队群聊", self.html, "4+1 壳须包含「团队群聊」视图入口")
 
     def test_p7_ui_pos_01_markup_structure_and_unique_ids(self) -> None:
         """零外链、零重复 id/data-testid、主内容地标、skip-link、8 导航、六态齐备。"""
@@ -287,7 +286,7 @@ class P7UIStaticContractTest(unittest.TestCase):
         self.assertIn('href="#main-content"', self.html)
         for nav in _NAV_TESTIDS:
             self.assertIn(f'data-testid="{nav}"', self.html, f"缺少导航按钮 {nav}")
-        self.assertEqual(sum(1 for n in _NAV_TESTIDS if f'data-testid="{n}"' in self.html), 8)
+        self.assertEqual(sum(1 for n in _NAV_TESTIDS if f'data-testid="{n}"' in self.html), 5)
         for state in SIX_STATES:
             self.assertIn(f'data-testid="state-{state}"', self.html, f"缺少状态 {state}")
 
