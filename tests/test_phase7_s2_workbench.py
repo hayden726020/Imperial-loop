@@ -604,9 +604,9 @@ class StaticFrontendContractTest(unittest.TestCase):
         self.js = (_WEB / "app.js").read_text(encoding="utf-8")
 
     def test_p7_ui_pos_01_static_contract(self) -> None:
+        # 按 R0 §4 演进：旧 8 导航 → 4+1 五入口（个人工作台/团队群聊/待我处理/任务与交付/系统控制台）。
         for testid in [
-            "nav-workbench", "nav-team", "nav-tasks", "nav-bugs", "nav-outcomes",
-            "nav-resources", "nav-agent-knowledge", "nav-governance",
+            "nav-workbench", "nav-team", "nav-inbox", "nav-tasks", "nav-console",
             "state-loading", "state-empty", "state-partial", "state-forbidden",
             "state-stale", "state-retryable",
             "workbench-session-sidebar", "workbench-session-item", "workbench-thread",
@@ -614,8 +614,7 @@ class StaticFrontendContractTest(unittest.TestCase):
             "workbench-new-conversation",
         ]:
             self.assertIn(f'data-testid="{testid}"', self.html, testid)
-        for nav in ["workbench", "team", "tasks", "bugs", "outcomes", "resources",
-                    "agent-knowledge", "governance"]:
+        for nav in ["workbench", "team", "inbox", "tasks", "console"]:
             self.assertIn(f'data-nav="{nav}"', self.html, nav)
         self.assertIn('aria-current="page"', self.html)
         self.assertIn('class="skip-link"', self.html)
@@ -654,11 +653,12 @@ class StaticFrontendContractTest(unittest.TestCase):
         self.assertNotIn("mock", lowered)
         self.assertNotIn("loadchat", lowered)
         self.assertNotIn("chat-feed", lowered)
-        # 保留既有 V0.2 契约关键点
+        # 保留既有 V0.2 品牌与 4+1 实际容器关键点（旧 8 视图 id 按 R0 §4 演进为 4+1 容器）
         self.assertIn("V0.2", self.html)
-        for marker in ['id="view-workbench"', 'id="view-console"', 'id="view-workers"',
-                       'id="worker-instances"', 'id="quick-filter"', 'id="lifecycle-filter"',
-                       'id="task-search"', 'id="theme-toggle"']:
+        for marker in ['id="view-workbench"', 'id="view-console"',
+                       'id="lifecycle-filter"', 'id="theme-toggle"',
+                       'data-testid="topbar-search"', 'data-testid="nav-inbox"',
+                       'data-view="team"', 'data-view="tasks"']:
             self.assertIn(marker, self.html, marker)
 
 

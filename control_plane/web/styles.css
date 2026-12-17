@@ -770,3 +770,42 @@ body[data-restricted="true"] .restricted-id { display: inline; }
 .team-picker { font-size: 12px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); cursor: pointer; }
 .governance-human-guide { font-size: 12px; color: var(--muted); }
 #view-governance { padding: 16px; display: grid; gap: 12px; }
+
+/* 六态数据状态骨架（六态收敛在详情抽屉 Tab2） */
+.state-loading { color: var(--muted); }
+.state-empty { color: var(--muted); }
+.state-partial { color: var(--warn); }
+.state-forbidden { color: var(--danger); }
+.state-stale { color: var(--warn); }
+.state-retryable { color: var(--danger); }
+
+/* 团队群聊：本群活跃 Bug 卡（白话主结论 + 5 步进度 + 去重来源数 + 一键报为 Bug） */
+.team-live-bug-bar { padding: 10px 16px; border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
+.live-bug-title { font-size: 12px; color: var(--muted); }
+.team-live-bugs { display: flex; gap: 10px; flex-wrap: wrap; }
+.bug-live-card {
+  flex: 1; min-width: 200px; padding: 10px 12px; border: 1px solid var(--line);
+  border-radius: var(--radius-ctl); background: var(--porcelain); display: grid; gap: 6px;
+}
+.bug-live-plain { font-size: 13px; font-weight: 600; }
+.bug-live-steps { display: flex; gap: 4px; flex-wrap: wrap; }
+.bug-live-step {
+  font-size: 11px; padding: 1px 6px; border-radius: 999px;
+  border: 1px solid var(--line); color: var(--muted);
+}
+.bug-live-step.done { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); border-color: transparent; }
+.bug-live-step.doing { background: color-mix(in srgb, var(--gold) 16%, transparent); color: var(--gold); border-color: transparent; }
+.bug-live-sources { font-size: 11px; color: var(--muted); }
+
+/* 待我处理：队列项与通知面板 */
+.inbox-todo-item {
+  display: grid; gap: 2px; width: 100%; text-align: left; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: var(--radius-ctl);
+  background: var(--surface); cursor: pointer;
+}
+.inbox-todo-item.active { border-color: var(--gold); }
+.todo-kind { font-size: 11px; color: var(--muted); }
+.todo-title { font-size: 13px; }
+.todo-overdue { font-size: 11px; color: var(--warn); }
+.team-notification-panel { display: grid; gap: 6px; }
+.team-notification-item { display: flex; align-items: center; gap: 6px; font-size: 12px; }

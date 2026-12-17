@@ -89,6 +89,31 @@ function setVisible(element, visible) {
   }
 }
 
+/* 工作台六态状态机：真实切换 state-<name> 的显隐，六态收敛在详情抽屉 Tab2（code 页签）。 */
+function setWorkbenchState(name) {
+  const names = ["loading", "empty", "partial", "forbidden", "stale", "retryable"];
+  const active = names.indexOf(name) >= 0 ? name : "";
+  names.forEach((stateName) => {
+    let target = null;
+    try { target = document.querySelector('[data-testid="state-' + stateName + '"]'); } catch (_) { target = null; }
+    if (!target) target = $("state-" + stateName);
+    if (target) setVisible(target, stateName === active);
+  });
+  return active || "ready";
+}
+
+/* 真实 SHA-256 摘要：用于证据哈希展示与校验，绝不使用假占位。 */
+async function sha256Hex(text) {
+  try {
+    if (typeof crypto !== "undefined" && crypto.subtle && typeof TextEncoder !== "undefined") {
+      const bytes = new TextEncoder().encode(String(text));
+      const digest = await crypto.subtle.digest("SHA-256", bytes);
+      return Array.prototype.map.call(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    }
+  } catch (_) { /* ignore */ }
+  return "";
+}
+
 function showError(error) {
   const banner = $("error-banner");
   const code = error && error.code ? error.code : "error";
@@ -129,6 +154,7 @@ async function api(path, options = {}) {
   if (options.body !== undefined && !headers["Content-Type"]) {
     headers["Content-Type"] = "application/json";
   }
+  const reqToken = state.token || "";
   const impl = (typeof fetch !== "undefined") ? fetch : null;
   if (!impl) throw new Error("fetch unavailable");
   let response;
@@ -146,7 +172,7 @@ async function api(path, options = {}) {
     const error = new Error(detail.message || `HTTP ${response.status}`);
     error.code = detail.code || `http_${response.status}`;
     error.status = response.status;
-    if (response.status === 401) {
+    if (response.status === 401 && (state.token || "") === reqToken) {
       state.token = "";
       state.actor = null;
       try { sessionStorage.removeItem(TOKEN_KEY); } catch (_) { /* ignore */ }
@@ -265,8 +291,20 @@ async function login() {
     showError({ code: "missing_token", message: "请输入访问密钥" });
     return null;
   }
+  const reqToken = state.token;
+  const reqEpoch = appCtxEpoch;
+  const prevActorKey = currentActorKey();
   try {
     const actor = await api("/api/v1/auth/me");
+    if (appCtxEpoch !== reqEpoch || state.token !== reqToken) return null;
+    const nextActorKey = (actor && (actor.actor_id || actor.id || actor.name)) || "";
+    if (prevActorKey && prevActorKey !== nextActorKey) {
+      state.projectId = "";
+      state.projects = [];
+      const select = $("project-select");
+      if (select) { clear(select); select.value = ""; }
+    }
+    clearCrossContextState();
     state.actor = actor || {};
     try { sessionStorage.setItem(TOKEN_KEY, state.token); } catch (_) { /* ignore */ }
     if (apiClient) { try { apiClient.setToken(state.token); } catch (_) { /* ignore */ } }
@@ -275,6 +313,7 @@ async function login() {
     applyGuiCapabilities((state.actor && state.actor.gui_capabilities) || []);
     return state.actor;
   } catch (error) {
+    if (appCtxEpoch !== reqEpoch || state.token !== reqToken) return null;
     state.actor = null;
     renderSession();
     showError(error);
@@ -326,14 +365,64 @@ async function startOnboarding() {
   }
 }
 
+/* 统一跨上下文清理：登出/换用户/切项目一律清零工作台会话/消息、任务、成果、Bug 与复测上下文及全部残余 DOM 与输入值。
+ * 同步重绘空态，确保旧会话/旧消息/旧任务卡/旧成果卡按钮立刻从 DOM 消失，残留引用也由渲染期上下文守卫拦截。 */
+function clearCrossContextState() {
+  appCtxEpoch += 1;
+  try { closeDrawer(); } catch (_) { /* ignore */ }
+  try { closeCanvas(); } catch (_) { /* ignore */ }
+  try { closeConsoleDrawer(); } catch (_) { /* ignore */ }
+  try { closeNewDrawer(); } catch (_) { /* ignore */ }
+  try { closeMoreMenu(); } catch (_) { /* ignore */ }
+  state.conversations = [];
+  state.activeConversationId = "";
+  state.messages = [];
+  try { renderConversations(); } catch (_) { /* ignore */ }
+  try { renderMessages(); } catch (_) { /* ignore */ }
+  state.activeTask = null;
+  state.tasks = [];
+  state.notifications = [];
+  state.governancePendingTotal = 0;
+  state.__inboxBugTodo = null;
+  state.__pinnedBugCaseId = "";
+  state.drawer = { open: false, tab: "effect", selection: null };
+  try { renderHumanGroups(); } catch (_) { /* ignore */ }
+  try { renderOutcomes({ items: [] }); } catch (_) { /* ignore */ }
+  state.activeBugCaseId = "";
+  state.activeBugCaseVersion = 1;
+  state.activeRetestId = "";
+  ["chat-input", "chan-input", "bug-retest-fix-task", "bug-retest-sha", "bug-retest-evidence", "bug-retest-evidence-sha",
+    "res-case-id", "res-fix-task", "res-sha", "res-evidence", "res-evidence-sha", "res-feedback"].forEach((id) => {
+    const el = $(id);
+    if (el) el.value = "";
+  });
+  const resTitle = $("res-case-title");
+  if (resTitle) resTitle.textContent = "";
+  const resStatus = $("res-case-status");
+  if (resStatus) resStatus.textContent = "";
+  const resSummary = $("res-fix-summary");
+  if (resSummary) resSummary.textContent = "选择待复测问题后显示当前案子的修复说明。";
+  const resResult = $("res-result");
+  if (resResult) { resResult.hidden = true; resResult.textContent = ""; }
+  try { renderRestrictedCases([]); } catch (_) { /* ignore */ }
+  if (typeof globalThis !== "undefined" && typeof globalThis.resetTeamInbox === "function") {
+    try { globalThis.resetTeamInbox(); } catch (_) { /* ignore */ }
+  }
+}
+
 function logout() {
   state.token = "";
   state.actor = null;
-  state.notifications = [];
-  state.governancePendingTotal = 0;
+  state.projectId = "";
+  state.projects = [];
+  state.view = "workbench";
   state.conversations = [];
   state.activeConversationId = "";
-  state.activeTask = null;
+  state.messages = [];
+  const select = $("project-select");
+  if (select) { clear(select); select.value = ""; }
+  clearCrossContextState();
+  clearError();
   try { sessionStorage.removeItem(TOKEN_KEY); } catch (_) { /* ignore */ }
   if (apiClient) { try { apiClient.clearToken(); } catch (_) { /* ignore */ } }
   setPendingBellCount(0);
@@ -364,6 +453,77 @@ function aggregatePendingBell() {
   const todoTotal = Number(state.governancePendingTotal || 0) || 0;
   const unread = (state.notifications || []).filter((note) => note && note.is_unread).length;
   setPendingBellCount(todoTotal + unread);
+}
+
+/* 共享上下文代际门闩：appCtxEpoch 与 team_inbox.js 的 teamEpoch 协同，登出/切项目/重登递增，
+ * await 回包前后据此丢弃跨用户/跨项目在途请求与状态写回，杜绝旧上下文泄漏或以新用户令牌发旧写请求。 */
+let appCtxEpoch = 0;
+let projectsReqSeq = 0;
+let conversationsReqSeq = 0;
+let messagesReqSeq = 0;
+let tasksReqSeq = 0;
+
+function teamEpochNow() {
+  if (typeof globalThis !== "undefined" && typeof globalThis.getTeamEpoch === "function") {
+    try { return globalThis.getTeamEpoch(); } catch (_) { return null; }
+  }
+  return null;
+}
+
+function teamCtxStale(epoch, pid) {
+  if (epoch === null || epoch === undefined) return false;
+  if (typeof globalThis !== "undefined" && typeof globalThis.teamStale === "function") {
+    try { return globalThis.teamStale(epoch, pid); } catch (_) { return false; }
+  }
+  return false;
+}
+
+function currentActorKey() {
+  if (!state.actor) return "";
+  return state.actor.actor_id || state.actor.id || state.actor.name || "";
+}
+
+function captureAsyncContext() {
+  return {
+    appEpoch: appCtxEpoch,
+    teamEpoch: teamEpochNow(),
+    pid: state.projectId,
+    actorKey: currentActorKey(),
+    token: state.token || ""
+  };
+}
+
+function isAsyncContextStale(ctx) {
+  if (!ctx) return false;
+  if (ctx.appEpoch !== appCtxEpoch) return true;
+  if (ctx.pid !== state.projectId) return true;
+  if (ctx.actorKey !== currentActorKey()) return true;
+  if (ctx.token !== (state.token || "")) return true;
+  if (ctx.teamEpoch !== null && ctx.teamEpoch !== undefined && ctx.teamEpoch !== teamEpochNow()) return true;
+  return false;
+}
+
+/* 渲染期捕获上下文令牌：切项目/登出/换用户后，旧任务卡、旧对话与成果卡按钮即使已被移出 DOM，
+ * 残留引用触发点击也不得再对旧对象发请求。 */
+function renderContextToken() {
+  return captureAsyncContext();
+}
+
+function renderContextStale(token) {
+  if (!token) return false;
+  if (token.appEpoch !== appCtxEpoch) return true;
+  if (token.pid && token.pid !== state.projectId) return true;
+  if (token.actorKey !== currentActorKey()) return true;
+  if (token.token !== (state.token || "")) return true;
+  if (token.teamEpoch !== null && token.teamEpoch !== undefined && token.teamEpoch !== teamEpochNow()) return true;
+  return false;
+}
+
+function guardByRenderContext(token, fn) {
+  return function guarded() {
+    if (renderContextStale(token)) return undefined;
+    return fn();
+  };
 }
 
 function openDecisionInbox() {
@@ -544,9 +704,14 @@ function handleShortcut(event) {
 
 /* ============================ 工作台：项目 / 会话 / 发消息 ============================ */
 async function loadProjects() {
+  const ctx = captureAsyncContext();
+  const reqSeq = ++projectsReqSeq;
   const result = await api("/api/v1/projects");
+  if (isAsyncContextStale(ctx) || reqSeq !== projectsReqSeq) return [];
   const items = Array.isArray(result) ? result : ((result && result.items) || []);
   state.projects = items;
+  const hasCurrent = Boolean(state.projectId && items.some((p) => p && p.id === state.projectId));
+  if (!hasCurrent) state.projectId = items.length ? (items[0].id || "") : "";
   const select = $("project-select");
   if (select) {
     clear(select);
@@ -555,15 +720,18 @@ async function loadProjects() {
       option.value = project.id;
       select.appendChild(option);
     });
-    if (!state.projectId && items.length) state.projectId = items[0].id;
-    if (state.projectId) select.value = state.projectId;
+    select.value = state.projectId || "";
   }
   return items;
 }
 
 async function loadConversations() {
   if (!state.projectId) return [];
-  const result = await api(`/api/v1/projects/${state.projectId}/workbench/conversations`);
+  const ctx = captureAsyncContext();
+  const pid = ctx.pid;
+  const reqSeq = ++conversationsReqSeq;
+  const result = await api(`/api/v1/projects/${pid}/workbench/conversations`);
+  if (isAsyncContextStale(ctx) || reqSeq !== conversationsReqSeq) return [];
   const items = Array.isArray(result) ? result : ((result && result.items) || []);
   state.conversations = items;
   renderConversations();
@@ -577,6 +745,7 @@ function renderConversations() {
   const emptyEl = $("session-empty");
   if (emptyEl) setVisible(emptyEl, !state.conversations.length);
   if (!state.conversations.length) return;
+  const token = renderContextToken();
   const groups = ImperialWorkbenchModel
     ? ImperialWorkbenchModel.buildWorkbench({ conversations: state.conversations })
     : null;
@@ -584,22 +753,29 @@ function renderConversations() {
   list.forEach((conversation) => {
     const btn = node("button", "session data-row", conversation.title || conversation.mode || "对话");
     btn.type = "button";
-    btn.addEventListener("click", () => selectConversation(conversation.id));
+    btn.addEventListener("click", guardByRenderContext(token, () => selectConversation(conversation.id)));
     root.appendChild(btn);
   });
 }
 
 async function selectConversation(conversationId) {
+  if (!conversationId) return [];
+  const ctx = captureAsyncContext();
+  const reqSeq = ++messagesReqSeq;
   state.activeConversationId = conversationId;
   const result = await api(`/api/v1/workbench/conversations/${conversationId}/messages?after_seq=0`);
+  if (isAsyncContextStale(ctx) || reqSeq !== messagesReqSeq || state.activeConversationId !== conversationId) return [];
   state.messages = Array.isArray(result) ? result : ((result && result.items) || []);
   renderMessages();
+  return state.messages;
 }
 
 function renderMessages() {
   const log = $("chat-log");
   if (!log) return;
   clear(log);
+  const emptyEl = $("workbench-chat-empty");
+  if (emptyEl) setVisible(emptyEl, !state.messages.length);
   state.messages.forEach((message) => {
     const isMe = message.role === "user" || message.sender_kind === "human";
     const wrap = node("div", `msg ${isMe ? "me" : "ai"} data-row`);
@@ -628,15 +804,16 @@ async function sendChat() {
     wrap.appendChild(node("div", "bubble", text));
     log.appendChild(wrap);
   }
+  const ctx = captureAsyncContext();
   try {
-    if (state.projectId) {
-      await api(`/api/v1/projects/${state.projectId}/router/messages`, {
+    if (ctx.pid) {
+      await api(`/api/v1/projects/${ctx.pid}/router/messages`, {
         method: "POST",
         body: JSON.stringify({ content: text, client_request_id: key() })
       });
     }
   } catch (error) {
-    showError(error);
+    if (!isAsyncContextStale(ctx)) showError(error);
   }
 }
 
@@ -758,7 +935,10 @@ function closeDrawer() {
   if (revise) revise.disabled = true;
   const target = state.lastFocusBeforeInspector;
   state.lastFocusBeforeInspector = null;
-  if (target && typeof target.focus === "function") target.focus();
+  if (target) {
+    if (typeof target.tabIndex !== "number") target.tabIndex = 0;
+    if (typeof target.focus === "function") target.focus();
+  }
 }
 
 function focusRevise() {
@@ -855,17 +1035,29 @@ function normalizeCommandEvidence(command) {
 
 function submitAccept(accepted) {
   const task = state.activeTask || {};
-  if (!task.id) { closeDrawer(); return; }
+  if (!task.id) { closeDrawer(); return Promise.resolve(null); }
   const body = buildAcceptancePayload(task, accepted);
   if (!body) {
     showError({ code: "missing_evidence", message: "缺少验收证据（attempt_id / base_sha / head_sha / branch_name / commands），请先取证再验收" });
-    return;
+    return Promise.resolve(null);
   }
-  api(`/api/v1/tasks/${task.id}/acceptance-reviews`, {
+  const taskId = task.id;
+  const todoId = task.__inboxTodoId;
+  const ctx = captureAsyncContext();
+  return api(`/api/v1/tasks/${taskId}/acceptance-reviews`, {
     method: "POST",
     headers: { "Idempotency-Key": key() },
     body: JSON.stringify(body)
-  }).then(() => closeDrawer()).catch(showError);
+  }).then((res) => {
+    /* 2xx 后校验上下文：跨用户/跨项目在途回包绝不写回下一位的队列或关闭其抽屉。 */
+    if (isAsyncContextStale(ctx)) return res;
+    /* 真实 2xx 后才回收对应待办：失败绝不删除。 */
+    if (todoId && typeof globalThis !== "undefined" && typeof globalThis.markInboxCompleted === "function") {
+      try { globalThis.markInboxCompleted(todoId); } catch (_) { /* ignore */ }
+    }
+    if (state.activeTask && state.activeTask.id === taskId) closeDrawer();
+    return res;
+  }).catch((error) => { if (!isAsyncContextStale(ctx)) showError(error); });
 }
 
 function doRollback() {
@@ -885,6 +1077,7 @@ function doRollback() {
     closeMoreMenu();
     return;
   }
+  const ctx = captureAsyncContext();
   api(`/api/v1/projects/${state.projectId}/release-rollbacks`, {
     method: "POST",
     headers: { "Idempotency-Key": key() },
@@ -894,7 +1087,8 @@ function doRollback() {
       rollback_reason: reason,
       rollback_ref: ref
     })
-  }).then(() => closeMoreMenu()).catch(showError);
+  }).then(() => { if (!isAsyncContextStale(ctx)) closeMoreMenu(); })
+    .catch((error) => { if (!isAsyncContextStale(ctx)) showError(error); });
 }
 
 function doReassign(task) {
@@ -906,6 +1100,7 @@ function doReassign(task) {
     closeMoreMenu();
     return;
   }
+  const ctx = captureAsyncContext();
   api(`/api/v1/tasks/${t.id}/ownership`, {
     method: "POST",
     headers: { "Idempotency-Key": key() },
@@ -915,7 +1110,8 @@ function doReassign(task) {
       target_owner_id: t.target_owner_id || null,
       reason: String(t.reason || "找人接手")
     })
-  }).then(() => closeMoreMenu()).catch(showError);
+  }).then(() => { if (!isAsyncContextStale(ctx)) closeMoreMenu(); })
+    .catch((error) => { if (!isAsyncContextStale(ctx)) showError(error); });
 }
 
 function pauseTask(task) {
@@ -926,11 +1122,13 @@ function pauseTask(task) {
     showError({ code: "missing_version", message: "缺少任务版本，无法暂停" });
     return;
   }
+  const ctx = captureAsyncContext();
   api(`/api/v1/tasks/${t.id}/pause`, {
     method: "POST",
     headers: { "Idempotency-Key": key() },
     body: JSON.stringify({ expected_version: Number(version), reason: "用户暂停" })
-  }).then(() => loadTasks()).catch(showError);
+  }).then(() => { if (!isAsyncContextStale(ctx)) loadTasks(); })
+    .catch((error) => { if (!isAsyncContextStale(ctx)) showError(error); });
 }
 
 function resumeTask(task) {
@@ -942,11 +1140,13 @@ function resumeTask(task) {
     showError({ code: "missing_mandate", message: "恢复需要任务版本与授权编号" });
     return;
   }
+  const ctx = captureAsyncContext();
   api(`/api/v1/tasks/${t.id}/resume`, {
     method: "POST",
     headers: { "Idempotency-Key": key() },
     body: JSON.stringify({ expected_version: Number(version), mandate_id: mandate })
-  }).then(() => loadTasks()).catch(showError);
+  }).then(() => { if (!isAsyncContextStale(ctx)) loadTasks(); })
+    .catch((error) => { if (!isAsyncContextStale(ctx)) showError(error); });
 }
 
 function closeMoreMenu() {
@@ -1117,22 +1317,23 @@ function appendActionPlan(intent) {
 
 function humanTaskActions(task) {
   const bar = node("div", "human-actions");
+  const token = renderContextToken();
   const paused = Boolean(task && (task.paused || task.lifecycle_status === "paused"));
   const toggle = node("button", "ghost compact", paused ? "继续做" : "暂停一下");
   toggle.type = "button";
   toggle.dataset.humanAction = paused ? "resume" : "pause";
   toggle.setAttribute("data-human-action", toggle.dataset.humanAction);
-  toggle.addEventListener("click", () => { if (paused) resumeTask(task); else pauseTask(task); });
+  toggle.addEventListener("click", guardByRenderContext(token, () => { if (paused) resumeTask(task); else pauseTask(task); }));
   const patch = node("button", "ghost compact", "改需求");
   patch.type = "button";
   patch.dataset.humanAction = "patch";
   patch.setAttribute("data-human-action", "patch");
-  patch.addEventListener("click", () => openTaskRevision(task));
+  patch.addEventListener("click", guardByRenderContext(token, () => openTaskRevision(task)));
   const hand = node("button", "ghost compact", "找人接手");
   hand.type = "button";
   hand.dataset.humanAction = "takeover";
   hand.setAttribute("data-human-action", "takeover");
-  hand.addEventListener("click", () => doReassign(task));
+  hand.addEventListener("click", guardByRenderContext(token, () => doReassign(task)));
   bar.appendChild(toggle);
   bar.appendChild(patch);
   bar.appendChild(hand);
@@ -1189,13 +1390,48 @@ function renderHumanGroups() {
   if (tasksEmpty) setVisible(tasksEmpty, !(state.tasks && state.tasks.length));
 }
 
-function switchProject() {
+function switchProject(nextProjectId) {
   const select = $("project-select");
-  state.projectId = select ? select.value : state.projectId;
-  state.notifications = [];
-  state.governancePendingTotal = 0;
-  state.activeTask = null;
-  state.drawer = { open: false, tab: "effect", selection: null };
+  const resolved = (typeof nextProjectId === "string" && nextProjectId)
+    ? nextProjectId
+    : (select ? select.value : state.projectId);
+  state.projectId = resolved;
+  clearCrossContextState();
+  reloadActiveView();
+  aggregatePendingBell();
+}
+
+/* 切项目后按当前激活视图重载，避免继续展示旧项目缓存；非受限测试员一律重拉待办总数写回红点与铃铛。 */
+function reloadActiveView() {
+  const view = state.view;
+  if (view === "team" && typeof loadTeam === "function") { loadTeam().catch(showError); }
+  else if (view === "inbox" && typeof loadInbox === "function") { loadInbox().catch(showError); }
+  else if (view === "tasks" && typeof loadTasks === "function") { loadTasks().catch(showError); }
+  else if ((view === "restricted" || state.restrictedTester) && typeof loadBugCenter === "function") { loadBugCenter().catch(showError); }
+  else if (view === "workbench" && typeof loadConversations === "function") { loadConversations().catch(showError); }
+  if (!state.restrictedTester && view !== "inbox") { refreshTodoCounts().catch(() => {}); }
+}
+
+/* 切项目后重拉新项目待办总数（带跨上下文门闩）并写回左栏红点与顶栏铃铛，避免旧计数残留。 */
+async function refreshTodoCounts() {
+  if (!state.projectId) return;
+  const ctx = captureAsyncContext();
+  const pid = ctx.pid;
+  let result;
+  try {
+    result = await api(`/api/v1/projects/${pid}/todo-center?offset=0&limit=20`);
+  } catch (_) { return; }
+  if (isAsyncContextStale(ctx)) return;
+  const items = (result && result.items) || [];
+  const total = Number((result && result.total != null) ? result.total : items.length) || 0;
+  state.governancePendingTotal = total;
+  const navBadge = $("nav-inbox-badge");
+  if (navBadge) {
+    navBadge.textContent = String(total);
+    if (typeof setVisible === "function") setVisible(navBadge, total > 0);
+  }
+  const inboxBadge = $("inbox-badge");
+  if (inboxBadge) inboxBadge.textContent = String(total);
   aggregatePendingBell();
 }
 
@@ -1268,6 +1504,7 @@ function renderOutcomes(data) {
   if (!list) return;
   clear(list);
   const items = (data && data.items) || [];
+  const token = renderContextToken();
   items.forEach((item) => {
     const card = node("li", "outcome-card");
     card.setAttribute("data-testid", "outcome-card");
@@ -1291,10 +1528,10 @@ function renderOutcomes(data) {
 
     const bar = node("div", "outcome-actions");
     bar.setAttribute("data-testid", "outcome-actions");
-    bar.appendChild(outcomeActionButton("确认满意", "accept", () => submitOutcomeReview(item, true)));
-    bar.appendChild(outcomeActionButton("打回重做", "reject", () => submitOutcomeReview(item, false)));
-    bar.appendChild(outcomeActionButton("退回上一版", "rollback", () => openOutcomeRollback(item)));
-    bar.appendChild(outcomeActionButton("从成果一键报问题", "report", () => reportBugFromOutcome(item)));
+    bar.appendChild(outcomeActionButton("确认满意", "accept", guardByRenderContext(token, () => submitOutcomeReview(item, true))));
+    bar.appendChild(outcomeActionButton("打回重做", "reject", guardByRenderContext(token, () => submitOutcomeReview(item, false))));
+    bar.appendChild(outcomeActionButton("退回上一版", "rollback", guardByRenderContext(token, () => openOutcomeRollback(item))));
+    bar.appendChild(outcomeActionButton("从成果一键报问题", "report", guardByRenderContext(token, () => reportBugFromOutcome(item))));
     card.appendChild(bar);
 
     const evidenceDetail = node("div", "pro-detail outcome-evidence-detail");
@@ -1354,8 +1591,10 @@ function outcomeToTask(item) {
 }
 
 /* 从真实后端路由补全成果验收上下文：delivery-center 条目不含 attempt_id/commands，
- * 须按真实 git-deliveries/{id} → attempts/{attempt_id} 拉取权威证据；缺失时严格阻断、不伪造。 */
+ * 须按真实 git-deliveries/{id} → attempts/{attempt_id} 拉取权威证据；缺失时严格阻断、不伪造。
+ * 每次 await 前后校验上下文代际/项目/用户/令牌：任一变更立刻中止，绝不用新身份续发后续 GET。 */
 async function resolveOutcomeAcceptanceContext(item) {
+  const ctx = captureAsyncContext();
   const task = outcomeToTask(item);
   const it = item || {};
   const deliveryId = it.delivery_id
@@ -1371,6 +1610,7 @@ async function resolveOutcomeAcceptanceContext(item) {
         const res = await api(`/api/v1/git-deliveries/${deliveryId}`);
         delivery = (res && res.delivery) || res || null;
       } catch (_) { delivery = null; }
+      if (isAsyncContextStale(ctx)) return null;
     }
     if (!delivery && task.id) {
       try {
@@ -1378,6 +1618,7 @@ async function resolveOutcomeAcceptanceContext(item) {
         const list = (res && Array.isArray(res.items)) ? res.items : [];
         delivery = (deliveryId && list.find((d) => d && d.delivery_id === deliveryId)) || list[0] || null;
       } catch (_) { delivery = null; }
+      if (isAsyncContextStale(ctx)) return null;
     }
     if (delivery) {
       if (!task.attempt_id && delivery.attempt_id) task.attempt_id = delivery.attempt_id;
@@ -1391,37 +1632,48 @@ async function resolveOutcomeAcceptanceContext(item) {
   if (task.attempt_id && (!Array.isArray(task.commands) || !task.commands.length)) {
     try {
       const attempt = await api(`/api/v1/attempts/${task.attempt_id}`);
+      if (isAsyncContextStale(ctx)) return null;
       const ev = (attempt && attempt.evidence && typeof attempt.evidence === "object") ? attempt.evidence : {};
       const cmds = Array.isArray(ev.commands) ? ev.commands
         : (Array.isArray(attempt && attempt.commands) ? attempt.commands : null);
       if (cmds && cmds.length) task.commands = cmds;
-    } catch (_) { /* 保持空，交由 buildAcceptancePayload 阻断 */ }
+    } catch (_) {
+      if (isAsyncContextStale(ctx)) return null;
+      /* 保持空，交由 buildAcceptancePayload 阻断 */
+    }
   }
+  if (isAsyncContextStale(ctx)) return null;
   return task;
 }
 
-/* 成果卡「确认满意 / 打回重做」真实提交验收，载荷严格对齐 AcceptanceReviewCreate。 */
+/* 成果卡「确认满意 / 打回重做」真实提交验收，载荷严格对齐 AcceptanceReviewCreate。
+ * 每次 await 前后校验上下文：换用户/切项目/登出后立即停止，绝不发验收 POST、绝不弹窗或重拉旧任务。 */
 async function submitOutcomeReview(item, accepted) {
   const baseTask = outcomeToTask(item);
   if (!baseTask.id) {
     showError({ code: "missing_task", message: "该成果暂无可验收的任务上下文。" });
     return null;
   }
+  const ctx = captureAsyncContext();
   const task = await resolveOutcomeAcceptanceContext(item);
-  const body = buildAcceptancePayload(task, accepted);
+  if (isAsyncContextStale(ctx)) return null;
+  const resolvedTask = task || baseTask;
+  const body = buildAcceptancePayload(resolvedTask, accepted);
   if (!body) {
     showError({ code: "missing_evidence", message: "缺少验收证据（attempt_id / base_sha / head_sha / branch_name / commands），请先取证再验收。" });
     return null;
   }
   try {
-    const res = await api(`/api/v1/tasks/${task.id}/acceptance-reviews`, {
+    const res = await api(`/api/v1/tasks/${resolvedTask.id}/acceptance-reviews`, {
       method: "POST",
       headers: { "Idempotency-Key": key() },
       body: JSON.stringify(body)
     });
+    if (isAsyncContextStale(ctx)) return res;
     if (typeof loadTasks === "function") loadTasks();
     return res;
   } catch (error) {
+    if (isAsyncContextStale(ctx)) return null;
     showError(error);
     return null;
   }
@@ -1506,14 +1758,15 @@ async function submitBugReport(event) {
     showError({ code: "invalid_bug_report", message: `请先填写：${problems.join("、")}。` });
     return false;
   }
+  const ctx = captureAsyncContext();
   try {
-    await api(`/api/v1/projects/${state.projectId}/bug-reports`, {
+    await api(`/api/v1/projects/${ctx.pid}/bug-reports`, {
       method: "POST",
       headers: { "Idempotency-Key": key() },
       body: JSON.stringify({ module_key: moduleKey, symptom, target_env: targetEnv })
     });
   } catch (error) {
-    showError(error);
+    if (!isAsyncContextStale(ctx)) showError(error);
     return false;
   }
   return true;
@@ -1714,6 +1967,9 @@ async function requestDiagnosticsExport() {
 /* ============================ R2 视图容器保活接线 ============================ */
 async function loadTeam() {
   if (!state.projectId) return;
+  if (typeof globalThis !== "undefined" && typeof globalThis.loadTeamView === "function") {
+    return globalThis.loadTeamView();
+  }
   try {
     await api(`/api/v1/projects/${state.projectId}/team-channels`);
   } catch (_) { /* 空态/受限由视图自身展示 */ }
@@ -1721,23 +1977,31 @@ async function loadTeam() {
 
 async function loadTasks() {
   if (!state.projectId) return;
+  const ctx = captureAsyncContext();
+  const pid = ctx.pid;
+  const reqSeq = ++tasksReqSeq;
   try {
-    const result = await api(`/api/v1/projects/${state.projectId}/tasks`);
+    const result = await api(`/api/v1/projects/${pid}/tasks`);
+    if (isAsyncContextStale(ctx) || reqSeq !== tasksReqSeq) return;
     state.tasks = Array.isArray(result) ? result : ((result && result.items) || []);
     const bugTask = (state.tasks || []).find((t) => t && t.bug_case_id);
-    if (bugTask) {
+    if (bugTask && !state.__pinnedBugCaseId) {
       setActiveBugCase({ case_id: bugTask.bug_case_id, version: bugTask.bug_case_version, retest_id: bugTask.active_retest_id });
     }
-  } catch (_) { /* 任务拉取失败不阻塞成果与复测视图 */ }
+  } catch (_) { if (isAsyncContextStale(ctx) || reqSeq !== tasksReqSeq) return; /* 任务拉取失败不阻塞成果与复测视图 */ }
+  if (isAsyncContextStale(ctx) || reqSeq !== tasksReqSeq) return;
   renderHumanGroups();
   // 成果卡真实接通 delivery-center：接口异常降级空列表，绝不裸露静态假按钮。
   try {
-    const center = await api(`/api/v1/projects/${state.projectId}/delivery-center?offset=0&limit=50`);
+    const center = await api(`/api/v1/projects/${pid}/delivery-center?offset=0&limit=50`);
+    if (isAsyncContextStale(ctx) || reqSeq !== tasksReqSeq) return;
     const items = (center && (center.items || center.deliveries || center.tasks)) || [];
     renderOutcomes({ items });
   } catch (_) {
+    if (isAsyncContextStale(ctx) || reqSeq !== tasksReqSeq) return;
     renderOutcomes({ items: [] });
   }
+  if (isAsyncContextStale(ctx) || reqSeq !== tasksReqSeq) return;
   // 待我复测上下文：加载 bug-center 供受限视图与一键关闭/复测使用。
   loadBugCenter().catch(() => {});
 }
@@ -1745,11 +2009,14 @@ async function loadTasks() {
 /* 待我复测：加载 bug-center 案子列表并渲染进受限视图，选中首条即只读回填本视图上下文。 */
 async function loadBugCenter() {
   if (!state.projectId) return [];
+  const ctx = captureAsyncContext();
+  const pid = ctx.pid;
   let items = [];
   try {
-    const result = await api(`/api/v1/projects/${state.projectId}/bug-center?offset=0&limit=50`);
+    const result = await api(`/api/v1/projects/${pid}/bug-center?offset=0&limit=50`);
+    if (isAsyncContextStale(ctx)) return [];
     items = (result && (result.items || result.bug_cases || result.cases)) || [];
-  } catch (_) { items = []; }
+  } catch (_) { if (isAsyncContextStale(ctx)) return []; items = []; }
   renderRestrictedCases(items);
   return items;
 }
@@ -1757,25 +2024,40 @@ async function loadBugCenter() {
 function renderRestrictedCases(items) {
   const rows = Array.isArray(items) ? items : [];
   const list = $("restricted-case-list");
+  const token = renderContextToken();
   if (list) {
     clear(list);
     rows.forEach((item) => {
       const btn = node("button", "restricted-case data-row", item.title || item.case_id || "待复测问题");
       btn.type = "button";
       btn.setAttribute("data-case-id", item.case_id || item.id || "");
-      btn.addEventListener("click", () => setActiveBugCase(item));
+      btn.addEventListener("click", guardByRenderContext(token, () => setActiveBugCase(item)));
       list.appendChild(btn);
     });
   }
   setVisible($("restricted-empty"), rows.length === 0);
-  if (rows.length) setActiveBugCase(rows[0]);
+  if (rows.length) {
+    /* 若已从待办锁定目标案子，绝不被列表第一条覆盖；列表含该案子时用其最新上下文刷新。 */
+    const pinned = state.__pinnedBugCaseId;
+    if (pinned) {
+      const found = rows.find((r) => r && (r.case_id || r.id) === pinned);
+      if (found) setActiveBugCase(found);
+    } else {
+      setActiveBugCase(rows[0]);
+    }
+  }
 }
 
 async function loadInbox() {
   if (state.restrictedTester) return;
   if (!state.projectId) return;
+  if (typeof globalThis !== "undefined" && typeof globalThis.loadInboxView === "function") {
+    return globalThis.loadInboxView();
+  }
+  const ctx = captureAsyncContext();
   try {
-    const result = await api(`/api/v1/projects/${state.projectId}/todo-center?offset=0&limit=50`);
+    const result = await api(`/api/v1/projects/${ctx.pid}/todo-center?offset=0&limit=50`);
+    if (isAsyncContextStale(ctx)) return;
     renderGovernanceTodo(result || {});
   } catch (_) { /* 空态由视图展示 */ }
 }
@@ -1799,6 +2081,7 @@ async function resSubmit(passed) {
     showError({ code: "missing_retest_evidence", message: "复测需当前案子、修复任务、40 位提交、证据引用与 64 位证据哈希" });
     return false;
   }
+  const ctx = captureAsyncContext();
   let response;
   try {
     response = await api(`/api/v1/bug-cases/${caseId}/retests`, {
@@ -1807,9 +2090,11 @@ async function resSubmit(passed) {
       body: JSON.stringify(payload)
     });
   } catch (error) {
+    if (isAsyncContextStale(ctx)) return false;
     showError(error);
     return false;
   }
+  if (isAsyncContextStale(ctx)) return false;
   if (response && response.retest_id) state.activeRetestId = response.retest_id;
   const result = $("res-result");
   if (result) {
@@ -1861,6 +2146,10 @@ function collectRetestPayload(passed, note) {
 async function runBugOneClick(mode) {
   if (!bugOneClick(mode)) return false;
   const caseId = state.activeBugCaseId;
+  const ctx = captureAsyncContext();
+  const inboxBugTodo = state.__inboxBugTodo
+    ? { todoId: state.__inboxBugTodo.todoId, caseId: state.__inboxBugTodo.caseId }
+    : null;
   try {
     if (mode === "close") {
       const fixEl = $("bug-retest-fix-task");
@@ -1882,6 +2171,13 @@ async function runBugOneClick(mode) {
           target_env: targetEnv
         })
       });
+      if (isAsyncContextStale(ctx)) return false;
+      if (inboxBugTodo && inboxBugTodo.caseId === caseId
+          && typeof globalThis !== "undefined" && typeof globalThis.markInboxCompleted === "function") {
+        try { globalThis.markInboxCompleted(inboxBugTodo.todoId); } catch (_) { /* ignore */ }
+        state.__inboxBugTodo = null;
+        state.__pinnedBugCaseId = "";
+      }
     } else {
       const evEl = $("bug-retest-evidence");
       const reason = evEl ? String(evEl.value || "").trim() : "";
@@ -1894,8 +2190,10 @@ async function runBugOneClick(mode) {
         headers: { "Idempotency-Key": key() },
         body: JSON.stringify({ expected_version: Number(state.activeBugCaseVersion || 1), reason })
       });
+      if (isAsyncContextStale(ctx)) return false;
     }
   } catch (error) {
+    if (isAsyncContextStale(ctx)) return false;
     showError(error);
     return false;
   }
@@ -1922,31 +2220,37 @@ async function submitNewItem() {
     if (result) { result.hidden = false; result.textContent = msg; }
     return false;
   }
+  const ctx = captureAsyncContext();
   try {
     if (kind === "报问题") {
-      await api(`/api/v1/projects/${state.projectId}/bug-reports`, {
+      await api(`/api/v1/projects/${ctx.pid}/bug-reports`, {
         method: "POST",
         headers: { "Idempotency-Key": key() },
         body: JSON.stringify({ module_key: "manual", symptom: desc, target_env: "staging" })
       });
     } else {
-      await api(`/api/v1/projects/${state.projectId}/router/messages`, {
+      await api(`/api/v1/projects/${ctx.pid}/router/messages`, {
         method: "POST",
         body: JSON.stringify({ content: desc, client_request_id: key() })
       });
     }
   } catch (error) {
+    if (isAsyncContextStale(ctx)) return false;
     showError(error);
     if (result) { result.hidden = false; result.textContent = String(error.message || "创建失败"); }
     return false;
   }
+  if (isAsyncContextStale(ctx)) return false;
   if (result) { result.hidden = false; result.textContent = kind === "报问题" ? "已提交问题。" : "已创建任务。"; }
   setVisible($("new-drawer"), false);
   return true;
 }
 
-/* 待我处理收件动作：后端 todo-center 为只读聚合，审批/验收在对应业务页完成，这里给出明确人话响应，不静默。 */
+/* 待我处理收件动作：单一委托给 team_inbox.js 的 handleInboxAction，避免与 bindTeamInbox 双绑定双触发。 */
 function resolveInboxItem(action) {
+  if (typeof globalThis !== "undefined" && typeof globalThis.handleInboxAction === "function") {
+    return globalThis.handleInboxAction(action === "approve" ? "process" : action);
+  }
   const pill = $("inbox-pill");
   const desc = $("inbox-desc");
   if (action === "later") {
@@ -2002,7 +2306,7 @@ function bind() {
   on("bug-oneclick-reopen", "click", () => runBugOneClick("reopen"));
   on("res-pass", "click", () => resSubmit(true));
   on("res-fail", "click", () => resSubmit(false));
-  on("project-select", "change", (event) => { state.projectId = event.target.value; state.notifications = []; setPendingBellCount(0); loadConversations().catch(showError); });
+  on("project-select", "change", (event) => { switchProject(event && event.target ? event.target.value : undefined); });
 
   const form = $("chat-form");
   if (form) form.addEventListener("submit", (event) => { event.preventDefault(); sendChat(); });
@@ -2033,6 +2337,9 @@ function bind() {
     });
   });
   document.addEventListener("keydown", handleShortcut);
+  if (typeof globalThis !== "undefined" && typeof globalThis.bindTeamInbox === "function") {
+    try { globalThis.bindTeamInbox(); } catch (_) { /* ignore */ }
+  }
 }
 
 /* ============================ 启动 ============================ */

@@ -486,7 +486,10 @@ class StaticFrontendTest(unittest.TestCase):
     def setUp(self) -> None:
         self.html = (_WEB / "index.html").read_text(encoding="utf-8")
         self.css = (_WEB / "styles.css").read_text(encoding="utf-8")
-        self.js = (_WEB / "app.js").read_text(encoding="utf-8")
+        # R2-A1 模块化：团队群聊/待我处理逻辑拆入 team_inbox.js（经 /assets/team_inbox.js 挂载），
+        # 静态契约按 R0 §4 同时核验 app.js 与 team_inbox.js。
+        self.js = (_WEB / "app.js").read_text(encoding="utf-8") + "\n" + (
+            _WEB / "team_inbox.js").read_text(encoding="utf-8")
 
     def test_p7_ui_pos_team_static_contract(self) -> None:
         for testid in [
@@ -505,8 +508,9 @@ class StaticFrontendTest(unittest.TestCase):
         for marker in ['data-testid="nav-team"', 'data-testid="workbench-session-sidebar"',
                        'data-testid="state-stale"', 'id="main-content"', 'class="skip-link"']:
             self.assertIn(marker, self.html, marker)
-        # 禁用词红线
-        for banned in ['data-view="chat"', "团队群聊", 'id="worker-panel"', 'id="chat-feed"']:
+        # 禁用词红线（“团队群聊”按 R0 §4 反转：新架构一级入口即为团队群聊）
+        self.assertIn("团队群聊", self.html)
+        for banned in ['data-view="chat"', 'id="worker-panel"', 'id="chat-feed"']:
             self.assertNotIn(banned, self.html, banned)
         self.assertNotIn("http://", self.html)
         self.assertNotIn("https://", self.html)
@@ -521,7 +525,8 @@ class StaticFrontendTest(unittest.TestCase):
         self.assertIn("pending-notify-read-", self.js)
         self.assertIn("speaker_kind", self.js)
         self.assertIn("team-attachment-picker", self.js)
-        self.assertIn('"team-send"', self.js)
+        self.assertIn("chan-form", self.js)
+        self.assertIn("sendTeamMessage", self.js)
         self.assertIn("team-new-channel", self.js)
         self.assertTrue(self.js.endswith("\n"), "app.js must end with LF")
         self.assertFalse(self.js.endswith("\n\n"), "app.js must end with a single LF")
