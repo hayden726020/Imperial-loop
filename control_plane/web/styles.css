@@ -809,3 +809,52 @@ body[data-restricted="true"] .restricted-id { display: inline; }
 .todo-overdue { font-size: 11px; color: var(--warn); }
 .team-notification-panel { display: grid; gap: 6px; }
 .team-notification-item { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+
+/* 4+1 视图容器与六态徽章：徽章常驻 main 顶部，切视图或关抽屉时不被祖先 hidden 遮挡。 */
+.views { display: block; }
+.state-skeleton { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 24px; }
+.state-skeleton > span { font-size: 12px; }
+
+/* 任务与交付 4 Tab + 任务中台看板 */
+.tasks-pane { display: block; }
+.tasks-pane[hidden] { display: none; }
+.task-board-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  padding: 8px 0;
+}
+.task-board-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.task-card {
+  border: 1px solid var(--line); border-radius: var(--radius-ctl);
+  padding: 12px; background: var(--surface); text-align: left;
+}
+.task-card-head { display: flex; justify-content: space-between; gap: 8px; }
+.task-card-meta { display: flex; flex-wrap: wrap; gap: 10px; color: var(--muted); font-size: 12px; margin: 6px 0; }
+.status-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.status-tag { font-size: 11px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 999px; }
+.task-card-badges { display: flex; gap: 6px; margin-top: 6px; }
+.task-intervention-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
+.task-pending-confirm { color: var(--muted); font-size: 12px; }
+.acceptance-pane { display: grid; gap: 8px; }
+
+/* 动态任务流转图：节点与边只读投影，根一致性键挂在容器上。 */
+.task-graph {
+  display: grid; gap: 8px; padding: 8px;
+  border: 1px solid var(--line); border-radius: var(--radius-ctl);
+}
+.task-graph-nodes, .task-graph-edges {
+  list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px;
+}
+.task-graph-node { padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; }
+.task-graph-edge { color: var(--muted); font-size: 12px; }
+
+@media (max-width: 1180px) {
+  .tasks-toolbar { flex-wrap: wrap; }
+  .task-board-list { grid-template-columns: 1fr; }
+}
+@media (max-width: 900px) {
+  .task-board-head { flex-direction: column; align-items: flex-start; }
+}
+@media (max-width: 560px) {
+  .task-intervention-row { flex-direction: column; align-items: stretch; }
+  .task-graph-nodes, .task-graph-edges { flex-direction: column; }
+}

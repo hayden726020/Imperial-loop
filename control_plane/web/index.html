@@ -60,7 +60,7 @@
 </section>
 
 <!-- 应用外壳 -->
-<div id="app" class="app" hidden>
+<div id="app" class="app" style="display:none">
   <header class="topbar">
     <div class="topbar-left">
       <span class="brand"><span class="brand-mark">御</span> Imperial Harness <span class="version">V0.2</span></span>
@@ -125,6 +125,15 @@
     </nav>
 
     <main id="main-content" class="main" tabindex="-1">
+      <section class="views">
+        <div class="state-skeleton">
+          <span class="state-loading" data-testid="state-loading" hidden role="status">加载中</span>
+          <span class="state-empty" data-testid="state-empty" hidden role="status">暂无数据</span>
+          <span class="state-partial" data-testid="state-partial" hidden role="status">部分可用</span>
+          <span class="state-forbidden" data-testid="state-forbidden" hidden role="alert">无权限</span>
+          <span class="state-stale" data-testid="state-stale" hidden role="alert">待同步</span>
+          <span class="state-retryable" data-testid="state-retryable" hidden role="alert">可重试</span>
+        </div>
 
       <!-- 个人工作台 -->
       <section id="view-workbench" class="view view-workbench" data-view="workbench">
@@ -245,82 +254,120 @@
         <div class="tasks">
           <div class="tasks-toolbar">
             <div class="tasks-tabs" role="tablist" aria-label="任务分类">
-              <button class="ttab active" type="button" data-tasks-tab="all" role="tab" aria-selected="true" aria-controls="tasks-list">全部任务</button>
-              <button class="ttab" type="button" data-tasks-tab="accept" role="tab" aria-selected="false" aria-controls="tasks-list">待验收</button>
-              <button class="ttab" type="button" data-tasks-tab="bug" role="tab" aria-selected="false" aria-controls="tasks-list">Bug 中心</button>
-              <button class="ttab" type="button" data-tasks-tab="delivery" role="tab" aria-selected="false" aria-controls="tasks-list">工程交付</button>
+              <button class="ttab active" type="button" data-tasks-tab="all" role="tab" aria-selected="true" aria-controls="tasks-pane-all">全部任务</button>
+              <button class="ttab" type="button" data-tasks-tab="accept" role="tab" aria-selected="false" aria-controls="tasks-pane-accept">待验收</button>
+              <button class="ttab" type="button" data-tasks-tab="bug" role="tab" aria-selected="false" aria-controls="tasks-pane-bug">Bug 中心</button>
+              <button class="ttab" type="button" data-tasks-tab="delivery" role="tab" aria-selected="false" aria-controls="tasks-pane-delivery">工程交付</button>
             </div>
-            <div class="tasks-tools">
-              <select class="filter" aria-label="负责人"><option>负责人：全部</option><option>我</option></select>
-              <select class="filter" aria-label="状态"><option>状态：全部</option><option>正在做</option><option>等你验收</option></select>
-              <select class="filter" aria-label="优先级"><option>优先级：全部</option><option>高</option></select>
+            <form id="task-filter-form" class="tasks-tools" data-testid="task-filter" aria-label="任务筛选">
+              <select id="task-filter-member" class="filter" aria-label="负责人">
+                <option value="">负责人：全部</option>
+                <option value="mine">只看我的</option>
+              </select>
+              <select id="task-filter-status" class="filter" aria-label="状态">
+                <option value="">状态：全部</option>
+                <option value="running">正在做</option>
+                <option value="awaiting_acceptance">等你验收</option>
+                <option value="accepted">已完成</option>
+              </select>
+              <select id="task-filter-priority" class="filter" aria-label="优先级">
+                <option value="">优先级：全部</option>
+                <option value="urgent">加急</option>
+                <option value="normal">普通</option>
+                <option value="background">后台</option>
+              </select>
+              <button type="submit" class="btn ghost">应用筛选</button>
               <button class="btn primary" id="new-item" type="button">新建 / 报问题</button>
-            </div>
-          </div>
-          <div class="tasks-list" id="tasks-list"></div>
-          <div id="human-task-groups" class="human-task-groups" aria-label="人话状态分组"></div>
-          <div id="task-pending-confirm" class="human-pending" hidden></div>
-
-          <section id="outcomes-pane" class="outcomes-pane" aria-label="成果与交付">
-            <p id="outcomes-summary" class="outcomes-summary muted"></p>
-            <ul id="outcome-list" class="outcome-list"></ul>
-            <div id="outcomes-empty" class="empty-state">暂时没有可展示的成果。</div>
-            <!-- 成果卡结构模板：仅作结构契约与 renderOutcomes 参照，不进入渲染树，不作为裸露按钮 -->
-            <template id="outcome-card-template">
-              <li class="outcome-card" data-testid="outcome-card">
-                <div class="outcome-plain">
-                  <p class="outcome-human-state" data-testid="outcome-human-state" data-human-state="等你验收">等你验收</p>
-                  <div class="delivery-summary" data-testid="delivery-summary"></div>
-                  <p class="outcome-risk-plain status-warning" data-testid="outcome-risk-plain" hidden></p>
-                </div>
-                <div class="outcome-actions" data-testid="outcome-actions">
-                  <button type="button" class="ghost compact" data-outcome-action="accept">确认满意</button>
-                  <button type="button" class="ghost compact" data-outcome-action="reject">打回重做</button>
-                  <button type="button" class="ghost compact" data-outcome-action="rollback">退回上一版</button>
-                  <button type="button" class="ghost compact" data-outcome-action="report">从成果一键报问题</button>
-                </div>
-                <div class="pro-detail outcome-evidence-detail" data-testid="outcome-evidence-detail">
-                  <p class="machine-line"><span class="machine-badge" data-testid="machine-status-badge"></span></p>
-                  <div class="delivery-stats" data-testid="delivery-stats"></div>
-                  <div class="release-history" data-testid="release-history"><h4>发布历史</h4></div>
-                  <div class="recovery-chain" data-testid="recovery-chain"><h4>恢复链</h4></div>
-                </div>
-              </li>
-            </template>
-            <div class="pro-detail outcome-rollback-detail" data-testid="outcome-rollback-detail" id="outcome-rollback-detail" hidden>
-              <form id="outcome-rollback-form">
-                <label class="field"><span>目标构建</span><input id="outcome-rollback-build"></label>
-                <label class="field"><span>目标环境</span><input id="outcome-rollback-env" value="staging"></label>
-                <label class="field"><span>退回原因</span><textarea id="outcome-rollback-reason" rows="2"></textarea></label>
-                <label class="field"><span>回滚引用</span><input id="outcome-rollback-ref"></label>
-              </form>
-            </div>
-          </section>
-
-          <section id="bugs-pane" class="bugs-pane" aria-label="报问题">
-            <form id="bug-report-form" class="bug-report-form">
-              <label class="field"><span>哪块出问题了</span><input id="bug-report-module" placeholder="如：登录页"></label>
-              <label class="field"><span>发生了什么</span><textarea id="bug-report-symptom" rows="2" placeholder="一句话描述看到的现象"></textarea></label>
-              <input type="hidden" id="bug-report-env" value="">
-              <p id="bug-report-source-hint" class="hint hidden">来源成果：<span id="bug-report-source-text"></span></p>
-              <button type="submit" class="btn primary">提交</button>
             </form>
-            <div class="bug-oneclick">
-              <button type="button" class="btn ghost" id="bug-oneclick-close">好了，关闭</button>
-              <button type="button" class="btn ghost" id="bug-oneclick-reopen">还有问题，重开</button>
+          </div>
+
+          <section id="tasks-pane-all" class="tasks-pane" data-tasks-pane="all" data-testid="task-board" aria-label="任务中台">
+            <div class="task-board-head">
+              <h3>任务中台</h3>
+              <p id="task-board-summary" class="result-summary" role="status">任务中台就绪。</p>
             </div>
-            <div class="pro-detail bug-retest-pro-detail" data-testid="bug-retest-pro-detail" id="bug-retest-pro-detail" hidden>
-              <h4>专业复测凭据</h4>
-              <label class="field"><span>修复任务 ID</span><input id="bug-retest-fix-task"></label>
-              <label class="field"><span>验证版本头（40 位 Commit）</span><input id="bug-retest-sha"></label>
-              <label class="field"><span>目标环境</span><input id="bug-retest-env" value="staging"></label>
-              <label class="field"><span>证据引用</span><input id="bug-retest-evidence"></label>
-              <label class="field"><span>证据哈希（64 位）</span><input id="bug-retest-evidence-sha"></label>
-              <select id="bug-retest-verdict"><option value="passed">通过</option><option value="failed">仍有问题</option></select>
+            <ul id="task-board-list" class="task-board-list" role="list" aria-label="任务卡列表"></ul>
+            <template id="task-card-template"><li class="task-card" data-testid="task-card" data-task-id="" data-revision-no="1" data-status="draft"></li></template>
+            <div class="task-intervention-row">
+              <select id="task-intervention-action" aria-label="选择干预动作">
+                <option value="pause">暂停</option>
+                <option value="resume">恢复</option>
+                <option value="cancel">取消</option>
+                <option value="ownership">找人接手</option>
+              </select>
+              <button type="button" id="task-intervention" class="ghost compact" data-testid="task-intervention" disabled>干预（暂停 / 恢复 / 取消）</button>
+              <span id="task-pending-confirm" class="task-pending-confirm hidden" data-testid="task-pending-confirm" role="status">操作已提交，等待服务端确认…</span>
             </div>
+            <div id="human-task-groups" class="human-task-groups" aria-label="人话状态分组"></div>
+            <div class="tasks-empty empty-state" id="tasks-empty">这里还没有任务。点右上角「新建 / 报问题」开始。</div>
           </section>
 
-          <div class="tasks-empty empty-state" id="tasks-empty">这里还没有任务。点右上角「新建 / 报问题」开始。</div>
+          <section id="tasks-pane-accept" class="tasks-pane" data-tasks-pane="accept" hidden aria-label="待验收">
+            <div id="acceptance-pane" class="acceptance-pane"></div>
+            <div class="empty-state" id="acceptance-empty">现在没有等你验收的任务。</div>
+          </section>
+
+          <section id="tasks-pane-bug" class="tasks-pane" data-tasks-pane="bug" hidden aria-label="Bug 中心">
+            <section id="bugs-pane" class="bugs-pane" aria-label="报问题">
+              <form id="bug-report-form" class="bug-report-form">
+                <label class="field"><span>哪块出问题了</span><input id="bug-report-module" placeholder="如：登录页"></label>
+                <label class="field"><span>发生了什么</span><textarea id="bug-report-symptom" rows="2" placeholder="一句话描述看到的现象"></textarea></label>
+                <input type="hidden" id="bug-report-env" value="">
+                <p id="bug-report-source-hint" class="hint hidden">来源成果：<span id="bug-report-source-text"></span></p>
+                <button type="submit" class="btn primary">提交</button>
+              </form>
+              <div class="bug-oneclick">
+                <button type="button" class="btn ghost" id="bug-oneclick-close">好了，关闭</button>
+                <button type="button" class="btn ghost" id="bug-oneclick-reopen">还有问题，重开</button>
+              </div>
+              <div class="pro-detail bug-retest-pro-detail" data-testid="bug-retest-pro-detail" id="bug-retest-pro-detail" hidden>
+                <h4>专业复测凭据</h4>
+                <label class="field"><span>修复任务 ID</span><input id="bug-retest-fix-task"></label>
+                <label class="field"><span>验证版本头（40 位 Commit）</span><input id="bug-retest-sha"></label>
+                <label class="field"><span>目标环境</span><input id="bug-retest-env" value="staging"></label>
+                <label class="field"><span>证据引用</span><input id="bug-retest-evidence"></label>
+                <label class="field"><span>证据哈希（64 位）</span><input id="bug-retest-evidence-sha"></label>
+                <select id="bug-retest-verdict"><option value="passed">通过</option><option value="failed">仍有问题</option></select>
+              </div>
+            </section>
+          </section>
+
+          <section id="tasks-pane-delivery" class="tasks-pane" data-tasks-pane="delivery" hidden aria-label="工程交付">
+            <section id="outcomes-pane" class="outcomes-pane" aria-label="成果与交付">
+              <p id="outcomes-summary" class="outcomes-summary muted"></p>
+              <ul id="outcome-list" class="outcome-list"></ul>
+              <div id="outcomes-empty" class="empty-state">暂时没有可展示的成果。</div>
+              <template id="outcome-card-template">
+                <li class="outcome-card" data-testid="outcome-card">
+                  <div class="outcome-plain">
+                    <p class="outcome-human-state" data-testid="outcome-human-state" data-human-state="等你验收">等你验收</p>
+                    <div class="delivery-summary" data-testid="delivery-summary"></div>
+                    <p class="outcome-risk-plain status-warning" data-testid="outcome-risk-plain" hidden></p>
+                  </div>
+                  <div class="outcome-actions" data-testid="outcome-actions">
+                    <button type="button" class="ghost compact" data-outcome-action="accept">确认满意</button>
+                    <button type="button" class="ghost compact" data-outcome-action="reject">打回重做</button>
+                    <button type="button" class="ghost compact" data-outcome-action="rollback">退回上一版</button>
+                    <button type="button" class="ghost compact" data-outcome-action="report">从成果一键报问题</button>
+                  </div>
+                  <div class="pro-detail outcome-evidence-detail" data-testid="outcome-evidence-detail">
+                    <p class="machine-line"><span class="machine-badge" data-testid="machine-status-badge"></span></p>
+                    <div class="delivery-stats" data-testid="delivery-stats"></div>
+                    <div class="release-history" data-testid="release-history"><h4>发布历史</h4></div>
+                    <div class="recovery-chain" data-testid="recovery-chain"><h4>恢复链</h4></div>
+                  </div>
+                </li>
+              </template>
+              <div class="pro-detail outcome-rollback-detail" data-testid="outcome-rollback-detail" id="outcome-rollback-detail" hidden>
+                <form id="outcome-rollback-form">
+                  <label class="field"><span>目标构建</span><input id="outcome-rollback-build"></label>
+                  <label class="field"><span>目标环境</span><input id="outcome-rollback-env" value="staging"></label>
+                  <label class="field"><span>退回原因</span><textarea id="outcome-rollback-reason" rows="2"></textarea></label>
+                  <label class="field"><span>回滚引用</span><input id="outcome-rollback-ref"></label>
+                </form>
+              </div>
+            </section>
+          </section>
         </div>
       </section>
 
@@ -475,6 +522,7 @@
         </div>
       </section>
 
+      </section>
     </main>
 
     <!-- 右侧通用三层详情抽屉 -->
@@ -520,16 +568,6 @@
               <span class="six neutral">构建 待同步</span><span class="six neutral">发布 待同步</span><span class="six neutral">验收 待同步</span>
             </div>
           </div>
-          <div class="d-sec"><h4>数据状态</h4>
-            <div class="state-skeleton">
-              <span class="state-loading" data-testid="state-loading" hidden role="status">加载中</span>
-              <span class="state-empty" data-testid="state-empty" hidden role="status">暂无数据</span>
-              <span class="state-partial" data-testid="state-partial" hidden role="status">部分可用</span>
-              <span class="state-forbidden" data-testid="state-forbidden" hidden role="alert">无权限</span>
-              <span class="state-stale" data-testid="state-stale" hidden role="alert">待同步</span>
-              <span class="state-retryable" data-testid="state-retryable" hidden role="alert">可重试</span>
-            </div>
-          </div>
           <button type="button" class="link" id="pro-detail-toggle">查看专业详情</button>
           <div class="pro-detail" id="pro-detail" hidden>
             <div id="status-grid"></div>
@@ -538,11 +576,24 @@
             <div id="tab-revisions"></div>
             <div id="tab-events"></div>
             <div id="tab-audit"></div>
-            <div id="task-graph-panel"></div>
-            <form id="task-link-form"></form>
             <select id="lifecycle-filter"></select>
             <button type="button" id="apply-filter">应用</button>
             <button type="button" id="reset-filter">重置</button>
+            <div id="task-graph-panel" class="task-graph" data-testid="task-graph" aria-label="任务图">
+              <ul id="task-graph-nodes" class="task-graph-nodes" role="list" aria-label="任务图节点"></ul>
+              <ul id="task-graph-edges" class="task-graph-edges" role="list" aria-label="任务图边"></ul>
+              <template id="task-graph-node-template"><li class="task-graph-node" data-testid="task-graph-node" data-task-id="" data-revision-no="1" data-status="draft" hidden></li></template>
+              <template id="task-graph-edge-template"><li class="task-graph-edge" data-testid="task-graph-edge" hidden></li></template>
+            </div>
+            <form id="task-link-form" class="filter-row wrap" aria-label="任务建链">
+              <input id="task-link-child" type="text" placeholder="子任务 ID" aria-label="子任务 ID" autocomplete="off">
+              <select id="task-link-kind" aria-label="任务边类型">
+                <option value="subtask">子任务</option>
+                <option value="dependency">依赖</option>
+                <option value="rework">返工</option>
+              </select>
+              <button type="submit" class="btn ghost">建立关联</button>
+            </form>
           </div>
         </section>
         <section class="drawer-pane" data-pane="trace" id="pane-trace" hidden>
@@ -613,6 +664,7 @@
 <script src="/assets/workbench.js"></script>
 <script src="/assets/drawer.js"></script>
 <script src="/assets/team_inbox.js"></script>
+<script src="/assets/tasks_center.js"></script>
 <script src="/assets/app.js"></script>
 </body>
 </html>

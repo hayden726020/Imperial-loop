@@ -29,6 +29,24 @@ const state = {
   messages: [],
   activeTask: null,
   tasks: [],
+  allTasks: [],
+  current: null,
+  boardTasks: [],
+  taskSnapshots: {},
+  staleTaskIds: {},
+  activeGraph: null,
+  isStale: false,
+  staleReason: "",
+  workbenchFilter: "all",
+  quickFilter: "all",
+  advancedLifecycle: "",
+  search: "",
+  revisions: [],
+  events: [],
+  audit: [],
+  delivery: null,
+  activity: [],
+  tab: "revisions",
   notifications: [],
   governancePendingTotal: 0,
   notificationsAfterSeq: 0,
@@ -388,6 +406,46 @@ function clearCrossContextState() {
   state.drawer = { open: false, tab: "effect", selection: null };
   try { renderHumanGroups(); } catch (_) { /* ignore */ }
   try { renderOutcomes({ items: [] }); } catch (_) { /* ignore */ }
+  /* 任务中台态与 DOM 同步清零：旧卡、旧图、旧快照与 stale 标记一律不得跨上下文残留。 */
+  state.allTasks = [];
+  state.current = null;
+  state.boardTasks = [];
+  state.taskSnapshots = {};
+  state.staleTaskIds = {};
+  state.activeGraph = null;
+  state.isStale = false;
+  state.staleReason = "";
+  try { clearTaskStale(); } catch (_) { /* ignore */ }
+  const traceList = $("drawer-trace-list");
+  if (traceList) clear(traceList);
+  try { renderTaskBoard([]); } catch (_) { /* ignore */ }
+  try { renderTaskList(); } catch (_) { /* ignore */ }
+  try {
+    if (typeof globalThis !== "undefined" && typeof globalThis.refreshAcceptancePane === "function") {
+      globalThis.refreshAcceptancePane();
+    } else {
+      const acceptPane = $("acceptance-pane");
+      if (acceptPane) clear(acceptPane);
+      setVisible($("acceptance-empty"), true);
+    }
+  } catch (_) { /* ignore */ }
+  const pendingConfirm = $("task-pending-confirm");
+  if (pendingConfirm) {
+    pendingConfirm.textContent = "";
+    setVisible(pendingConfirm, false);
+  }
+  const retryable = document.querySelector('[data-testid="state-retryable"]');
+  if (retryable) { retryable.hidden = true; retryable.classList.add("hidden"); }
+  try { renderWorkbench(); } catch (_) { /* ignore */ }
+  const graphPanel = $("task-graph-panel");
+  if (graphPanel && typeof graphPanel.removeAttribute === "function") {
+    graphPanel.removeAttribute("data-root-consistency-key");
+  }
+  const graphNodes = $("task-graph-nodes");
+  if (graphNodes) clear(graphNodes);
+  const graphEdges = $("task-graph-edges");
+  if (graphEdges) clear(graphEdges);
+  try { syncInterventionAvailability(); } catch (_) { /* ignore */ }
   state.activeBugCaseId = "";
   state.activeBugCaseVersion = 1;
   state.activeRetestId = "";
@@ -462,6 +520,9 @@ let projectsReqSeq = 0;
 let conversationsReqSeq = 0;
 let messagesReqSeq = 0;
 let tasksReqSeq = 0;
+let taskBoardReqSeq = 0;
+let selectTaskReqSeq = 0;
+let graphReqSeq = 0;
 
 function teamEpochNow() {
   if (typeof globalThis !== "undefined" && typeof globalThis.getTeamEpoch === "function") {
@@ -638,7 +699,7 @@ function switchView(view) {
 function onViewShown(view) {
   if (view === "workbench") { loadProjects().catch(showError); loadConversations().catch(showError); }
   else if (view === "team") { loadTeam().catch(showError); }
-  else if (view === "tasks") { loadTasks().catch(showError); }
+  else if (view === "tasks") { loadTasks().catch(showError); loadTaskBoard().catch(showError); }
   else if (view === "inbox") { loadInbox().catch(showError); }
   else if (view === "console") { loadConsole().catch(showError); }
   else if (view === "restricted") { loadBugCenter().catch(showError); }
@@ -649,7 +710,10 @@ function enterApp() {
   const gate = $("gate");
   const app = $("app");
   if (gate) gate.hidden = true;
-  if (app) app.hidden = false;
+  if (app) {
+    app.hidden = false;
+    if (app.style) app.style.display = "";
+  }
   try { document.body.dataset.auth = "in"; } catch (_) { /* ignore */ }
 }
 
@@ -657,7 +721,10 @@ function exitApp() {
   const gate = $("gate");
   const app = $("app");
   if (gate) gate.hidden = false;
-  if (app) app.hidden = true;
+  if (app) {
+    app.hidden = true;
+    if (app.style) app.style.display = "none";
+  }
   try { document.body.dataset.auth = "out"; } catch (_) { /* ignore */ }
 }
 
@@ -907,14 +974,95 @@ function renderDrawerEffect() {
 function renderDrawerTrace() {
   const list = $("drawer-trace-list");
   if (!list) return;
-  clear(list);
   const t = state.activeTask || {};
   const events = t.trace_events || t.events || [];
   if (!Array.isArray(events)) return;
+  if (!events.length) {
+    /* 仅当流转图根节点仍对应当前任务时保留摘要，否则清空，避免任务 A 的图跨任务残留。 */
+    const graph = state.activeGraph;
+    const root = graph && graph.root_consistency_key;
+    const rootId = root ? (root.task_id || graph.root_task_id || "") : "";
+    if (rootId && t.id && rootId === t.id) return;
+    clear(list);
+    return;
+  }
+  clear(list);
   events.forEach((ev) => {
     if (!ev) return;
     list.appendChild(node("li", "", ev.summary || ev.title || ev.label || ev.body || ""));
   });
+}
+
+/* 流转图在「执行与溯源」页签的只读摘要：节点与边在抽屉内同步可见，图面板本身仍留在 pro-detail 内。 */
+function renderGraphTraceSummary(graph, rootId) {
+  const list = $("drawer-trace-list");
+  if (!list) return;
+  clear(list);
+  list.appendChild(node("li", "", `当前任务：${rootId || ""}`));
+  const nodes = (graph && graph.nodes) || [];
+  const edges = (graph && graph.edges) || [];
+  if (!nodes.length) {
+    list.appendChild(node("li", "", "这个任务还没有关联流转节点。"));
+  } else {
+    nodes.forEach((item) => {
+      list.appendChild(node("li", "", `节点 ${item.label || item.node_id || item.task_id || ""} · ${item.lifecycle_status || "待同步"}`));
+    });
+  }
+  if (edges.length) {
+    list.appendChild(node("li", "", "关联 " + edges.length + " 条："
+      + edges.map((edge) => `${edge.source || ""} → ${edge.target || ""}`).join("，")));
+  }
+}
+
+/* 活跃流转图跟随权威快照：抽屉里对同一任务流转/改需求/选任务后，图根、图节点与摘要须同步最新版本，避免同源旧图误判 cross-view。 */
+function syncActiveGraphTask(task) {
+  if (!task) return;
+  const id = task.id || task.task_id || "";
+  if (!id) return;
+  const rev = task.current_revision_no;
+  const status = task.lifecycle_status || "";
+  let touched = false;
+  const graph = state.activeGraph;
+  if (graph) {
+    const root = graph.root_consistency_key;
+    const rootId = root ? (root.task_id || graph.root_task_id) : "";
+    if (root && rootId === id) {
+      if (typeof rev === "number") root.current_revision_no = rev;
+      if (status) root.lifecycle_status = status;
+      touched = true;
+    }
+    (graph.nodes || []).forEach((item) => {
+      if (item && item.node_type === "task" && (item.task_id || item.node_id) === id) {
+        if (typeof rev === "number") item.current_revision_no = rev;
+        if (status) item.lifecycle_status = status;
+        touched = true;
+      }
+    });
+  }
+  const panel = $("task-graph-panel");
+  const rootKey = panel && typeof panel.getAttribute === "function"
+    ? panel.getAttribute("data-root-consistency-key") : "";
+  if (panel && rootKey) {
+    const parts = String(rootKey).split("|");
+    if (parts[0] === id) {
+      panel.setAttribute("data-root-consistency-key",
+        `${id}|${typeof rev === "number" ? rev : parts[1]}|${status || parts[2] || ""}`);
+      touched = true;
+    }
+  }
+  const nodesList = $("task-graph-nodes");
+  if (nodesList && typeof nodesList.querySelectorAll === "function") {
+    nodesList.querySelectorAll("[data-task-id]").forEach((el) => {
+      const elType = el.getAttribute("data-node-type");
+      if (elType && elType !== "task") return;
+      if (el.getAttribute("data-task-id") === id) {
+        if (typeof rev === "number") el.setAttribute("data-revision-no", String(rev));
+        if (status) el.setAttribute("data-status", status);
+        touched = true;
+      }
+    });
+  }
+  if (touched && graph) renderGraphTraceSummary(graph, id);
 }
 
 function setDrawerActionState() {
@@ -1241,28 +1389,780 @@ function focusChatInput() {
   if (input && typeof input.focus === "function") input.focus();
 }
 
-function applyTaskResult(taskId, payload) {
-  const p = payload || {};
-  if (!state.taskSnapshots) state.taskSnapshots = {};
-  const snapshot = state.taskSnapshots[taskId] || { revision_no: 0 };
-  const incomingRevision = Number(p.revision_no != null ? p.revision_no : 0) || 0;
-  let rejectReason = "";
-  if (p.lease_valid === false) rejectReason = "lease_invalid";
-  else if (incomingRevision < (Number(snapshot.revision_no) || 0)) rejectReason = "stale_revision";
-  if (rejectReason) {
-    state.isStale = true;
-    state.staleReason = rejectReason;
-    const staleEl = document.querySelector('[data-testid="state-stale"]');
-    if (staleEl) { staleEl.hidden = false; staleEl.classList.remove("hidden"); }
-    const intervention = $("task-intervention");
-    if (intervention) intervention.disabled = true;
+/* ============================ 任务中台 / 流转图 / 权威快照门闩 ============================ */
+const TASK_STATUS_FIELDS = [
+  ["execution_status", "执行"],
+  ["test_status", "测试"],
+  ["merge_status", "合并"],
+  ["build_status", "构建"],
+  ["release_status", "发布"],
+  ["acceptance_status", "验收"]
+];
+const CANCELLATION_LABELS = {
+  none: "未取消",
+  cancel_requested: "已受理",
+  stopping: "正在停止",
+  terminated: "执行已终止",
+  cancelled: "执行已终止"
+};
+const INTERVENTION_ROUTES = ["/pause", "/resume", "/cancel", "/ownership"];
+
+function cancellationLabel(value) {
+  return CANCELLATION_LABELS[value] || "未取消";
+}
+
+function taskStatusTag(label, value) {
+  const tag = node("span", "status-tag neutral");
+  tag.textContent = label + " " + (value || "待同步");
+  return tag;
+}
+
+/* 跨任务切换只合并同一任务的字段，避免把旧任务的 version/cancellation_state 串写到新任务。 */
+function mergeCurrentTask(task) {
+  if (!task) return;
+  const id = task.id || task.task_id || "";
+  state.current = (state.current && state.current.id === id)
+    ? Object.assign({}, state.current, task)
+    : Object.assign({}, task);
+}
+
+function taskCard(task, onSelect) {
+  const item = task || {};
+  const card = node("button", "task-card");
+  card.type = "button";
+  card.setAttribute("data-task-id", item.id || item.task_id || "");
+  card.setAttribute("data-revision-no", String(item.current_revision_no || 0));
+  card.setAttribute("data-status", item.lifecycle_status || "");
+  card.appendChild(node("strong", "", item.title || item.id || item.task_id || ""));
+  const token = renderContextToken();
+  if (typeof onSelect === "function") {
+    card.addEventListener("click", guardByRenderContext(token, () => onSelect(item)));
+  }
+  return card;
+}
+
+function renderTaskCard(item) {
+  const row = item || {};
+  const card = node("div", "task-card");
+  card.setAttribute("data-testid", "task-card");
+  card.setAttribute("data-task-id", row.task_id || row.id || "");
+  card.setAttribute("data-revision-no", String(row.current_revision_no || 0));
+  card.setAttribute("data-status", row.lifecycle_status || "");
+  const head = node("div", "task-card-head");
+  head.appendChild(node("strong", "", row.title || row.task_id || row.id || ""));
+  head.appendChild(node("span", "hint", row.is_mine ? "我的任务" : "全局任务"));
+  card.appendChild(head);
+  const meta = node("div", "task-card-meta");
+  meta.appendChild(node("span", "", "优先级 " + (row.priority || "-")));
+  meta.appendChild(node("span", "", "当前版本 r" + (row.current_revision_no || 0)));
+  meta.appendChild(node("span", "", "取消态 " + cancellationLabel(row.cancellation_state)));
+  card.appendChild(meta);
+  const tags = node("div", "status-tags");
+  tags.appendChild(taskStatusTag("生命周期", row.lifecycle_status));
+  TASK_STATUS_FIELDS.forEach(([field, label]) => tags.appendChild(taskStatusTag(label, row[field])));
+  card.appendChild(tags);
+  const badges = node("div", "task-card-badges");
+  if (row.is_delivered) badges.appendChild(node("span", "pill ok", "已交付"));
+  else if (row.has_unaccepted_delivery) badges.appendChild(node("span", "pill warn", "已提交待验收"));
+  card.appendChild(badges);
+  const graphButton = node("button", "btn ghost compact", "查看流转图");
+  graphButton.type = "button";
+  const graphToken = renderContextToken();
+  graphButton.addEventListener("click", guardByRenderContext(graphToken, () => {
+    loadTaskGraph(row.task_id || row.id).catch(showError);
+  }));
+  card.appendChild(graphButton);
+  return card;
+}
+
+function renderTaskList() {
+  const list = $("task-list");
+  if (!list) return;
+  clear(list);
+  const items = state.tasks || [];
+  items.forEach((task) => {
+    list.appendChild(taskCard(task, (row) => selectTask(row.id).catch(showError)));
+  });
+}
+
+function renderWorkbench() {
+  const list = $("workbench-list");
+  if (!list) return;
+  clear(list);
+  const items = state.allTasks || [];
+  items.forEach((task) => {
+    list.appendChild(taskCard(task, (row) => selectTask(row.id).catch(showError)));
+  });
+}
+
+function renderTaskBoard(items) {
+  const list = $("task-board-list");
+  if (!list) return;
+  clear(list);
+  const rows = Array.isArray(items) ? items : [];
+  setVisible($("tasks-empty"), rows.length === 0);
+  if (!rows.length) {
+    list.appendChild(node("li", "empty", "当前筛选下暂无任务"));
+    return;
+  }
+  rows.forEach((item) => list.appendChild(renderTaskCard(item)));
+}
+
+function taskSnapshotFrom(source, taskId) {
+  const value = source || {};
+  const resolvedId = taskId || value.task_id || value.id || "";
+  const revision = typeof value.current_revision_no === "number"
+    ? value.current_revision_no
+    : (typeof value.revision_no === "number" ? value.revision_no : undefined);
+  return {
+    task_id: resolvedId,
+    revision_no: revision,
+    attempt_id: value.attempt_id || value.current_attempt_id || "",
+    lifecycle_status: value.lifecycle_status || "",
+    version: typeof value.version === "number" ? value.version : undefined,
+    lease_valid: value.lease_valid
+  };
+}
+
+function markTaskStale(reason) {
+  state.isStale = true;
+  state.staleReason = reason || "cross-view";
+  const stateStale = document.querySelector('[data-testid="state-stale"]');
+  if (stateStale) { stateStale.hidden = false; stateStale.classList.remove("hidden"); }
+  const summary = $("task-board-summary");
+  if (summary) {
+    summary.textContent = state.staleReason === "stale-result"
+      ? "待同步：已忽略过期结果，请以服务端当前状态为准"
+      : "待同步：三视图版本不一致，请以服务端为准";
+    summary.classList.add("state-stale-note");
+  }
+  syncInterventionAvailability();
+}
+
+function clearTaskStale() {
+  state.isStale = false;
+  state.staleReason = "";
+  state.staleTaskIds = {};
+  const stateStale = document.querySelector('[data-testid="state-stale"]');
+  if (stateStale) { stateStale.hidden = true; stateStale.classList.add("hidden"); }
+  const summary = $("task-board-summary");
+  if (summary) {
+    summary.textContent = "任务中台就绪。";
+    summary.classList.remove("state-stale-note");
+  }
+  syncInterventionAvailability();
+}
+
+function activeInterventionTarget() {
+  if (state.current) return state.current;
+  const view = state.activeGraph;
+  const root = view && view.root_consistency_key;
+  if (!root) return null;
+  return {
+    id: root.task_id || view.root_task_id,
+    current_revision_no: root.current_revision_no,
+    lifecycle_status: root.lifecycle_status,
+    cancellation_state: view.root_cancellation_state || "none"
+  };
+}
+
+function interventionBlocked(task) {
+  if (!task) return true;
+  return ["cancel_requested", "stopping", "terminated"].indexOf(task.cancellation_state || "") >= 0;
+}
+
+function syncInterventionAvailability() {
+  const linkForm = $("task-link-form");
+  if (linkForm && typeof linkForm.querySelector === "function") {
+    const linkSubmit = linkForm.querySelector('button[type="submit"]');
+    if (linkSubmit) linkSubmit.disabled = Boolean(state.isStale);
+  }
+  const intervention = $("task-intervention");
+  if (!intervention) return;
+  const target = activeInterventionTarget();
+  intervention.disabled = Boolean(state.isStale) || Boolean(state.staleReason)
+    || (target ? interventionBlocked(target) : false);
+}
+
+function recordViewSignature(seen, conflicts, source, taskId, revision, status) {
+  if (!taskId) return;
+  const signature = String(revision === undefined || revision === null ? "" : revision)
+    + "|" + String(status || "");
+  if (!seen.has(taskId)) {
+    seen.set(taskId, { signature, source });
+    return;
+  }
+  if (seen.get(taskId).signature !== signature) {
+    conflicts.push({ task_id: taskId, left: seen.get(taskId), right: { signature, source } });
+  }
+}
+
+function collectCardViewSignatures(seen, conflicts, containerId) {
+  const container = $(containerId);
+  if (!container || typeof container.querySelectorAll !== "function") return;
+  container.querySelectorAll("[data-task-id]").forEach((card) => {
+    recordViewSignature(seen, conflicts, containerId,
+      card.getAttribute("data-task-id"),
+      card.getAttribute("data-revision-no"),
+      card.getAttribute("data-status"));
+  });
+}
+
+function assertCrossViewConsistency(items) {
+  const seen = new Map();
+  const conflicts = [];
+  (items || []).forEach((item) => {
+    recordViewSignature(seen, conflicts, "snapshot", item.task_id,
+      item.current_revision_no, item.lifecycle_status);
+  });
+  ["workbench-list", "task-list", "task-board-list"].forEach((id) => {
+    collectCardViewSignatures(seen, conflicts, id);
+  });
+  const graphPanel = $("task-graph-panel");
+  if (graphPanel && typeof graphPanel.querySelectorAll === "function") {
+    graphPanel.querySelectorAll("[data-task-id]").forEach((graphNode) => {
+      const graphNodeType = graphNode.getAttribute("data-node-type");
+      if (graphNodeType && graphNodeType !== "task") return;
+      recordViewSignature(seen, conflicts, "task-graph",
+        graphNode.getAttribute("data-task-id"),
+        graphNode.getAttribute("data-revision-no"),
+        graphNode.getAttribute("data-status"));
+    });
+  }
+  const rootRaw = graphPanel ? graphPanel.getAttribute("data-root-consistency-key") : "";
+  if (rootRaw) {
+    const parts = String(rootRaw).split("|");
+    recordViewSignature(seen, conflicts, "graph-root", parts[0], parts[1], parts[2]);
+  }
+  const activeRoot = state.activeGraph && state.activeGraph.root_consistency_key;
+  if (activeRoot) {
+    recordViewSignature(seen, conflicts, "active-graph-root", activeRoot.task_id,
+      activeRoot.current_revision_no, activeRoot.lifecycle_status);
+  }
+  // 权威快照与当前详情必须纳入同一比对，避免只比 DOM 时同源旧卡被互相掩盖。
+  seen.forEach((_entry, taskId) => {
+    const snapshot = state.taskSnapshots ? state.taskSnapshots[taskId] : null;
+    if (snapshot) {
+      recordViewSignature(seen, conflicts, "task-snapshot", taskId,
+        snapshot.revision_no, snapshot.lifecycle_status);
+    }
+  });
+  if (state.current && state.current.id && seen.has(state.current.id)) {
+    recordViewSignature(seen, conflicts, "task-detail", state.current.id,
+      state.current.current_revision_no, state.current.lifecycle_status);
+  }
+  const hasStaleTasks = Boolean(state.staleTaskIds && Object.keys(state.staleTaskIds).length > 0);
+  const preserveStaleResult = state.staleReason === "stale-result" || hasStaleTasks;
+  if (conflicts.length || preserveStaleResult) {
+    markTaskStale(preserveStaleResult ? "stale-result" : "cross-view");
     return false;
   }
-  state.taskSnapshots[taskId] = Object.assign({}, snapshot, {
-    revision_no: Math.max(Number(snapshot.revision_no) || 0, incomingRevision),
-    attempt_id: p.attempt_id || snapshot.attempt_id,
-    lifecycle_status: p.lifecycle_status || snapshot.lifecycle_status
+  clearTaskStale();
+  return true;
+}
+
+// 旧结果拒渲染门闩：旧 attempt_id / 旧 revision_no / 失效 lease_valid 一律拒绝并切 state-stale
+function acceptTaskResult(currentSnapshot, incomingResult) {
+  const snapshot = currentSnapshot || {};
+  const incoming = incomingResult || {};
+  let stale = false;
+  if (incoming.lease_valid === false) stale = true;
+  const nowRevision = typeof incoming.revision_no === "number"
+    ? incoming.revision_no : incoming.current_revision_no;
+  const knownRevision = typeof snapshot.revision_no === "number"
+    ? snapshot.revision_no : snapshot.current_revision_no;
+  if (incoming.attempt_id && snapshot.attempt_id
+      && incoming.attempt_id !== snapshot.attempt_id
+      && !(typeof nowRevision === "number" && typeof knownRevision === "number"
+        && nowRevision > knownRevision)) stale = true;
+  if (typeof nowRevision === "number" && typeof knownRevision === "number"
+      && nowRevision < knownRevision) stale = true;
+  if (stale) {
+    markTaskStale("stale-result");
+    return false;
+  }
+  return true;
+}
+
+// 所有结果应用路径统一入口：被门闩拒绝的结果不覆盖权威快照
+function applyTaskResult(taskId, result) {
+  const resolvedId = taskId || (result && (result.task_id || result.id));
+  if (!resolvedId) return false;
+  if (!state.staleTaskIds) state.staleTaskIds = {};
+  if (!state.taskSnapshots) state.taskSnapshots = {};
+  const incoming = taskSnapshotFrom(result, resolvedId);
+  const snapshot = state.taskSnapshots[resolvedId] || {};
+  if (!acceptTaskResult(snapshot, incoming)) {
+    state.staleTaskIds[resolvedId] = true;
+    markTaskStale("stale-result");
+    return false;
+  }
+  state.taskSnapshots[resolvedId] = {
+    revision_no: incoming.revision_no,
+    attempt_id: incoming.attempt_id || snapshot.attempt_id || "",
+    lifecycle_status: incoming.lifecycle_status,
+    version: incoming.version !== undefined ? incoming.version : snapshot.version
+  };
+  delete state.staleTaskIds[resolvedId];
+  if (Object.keys(state.staleTaskIds).length === 0) clearTaskStale();
+  assertCrossViewConsistency([]);
+  return true;
+}
+
+async function reconcileTaskFromServer(taskId) {
+  if (!taskId) return null;
+  const ctx = captureAsyncContext();
+  let task;
+  try {
+    task = await api(`/api/v1/tasks/${taskId}`);
+  } catch (error) {
+    if (isAsyncContextStale(ctx)) return null;
+    showError(error);
+    return null;
+  }
+  if (isAsyncContextStale(ctx)) return null;
+  return task;
+}
+
+async function loadTaskBoard() {
+  if (!state.projectId) return;
+  const ctx = captureAsyncContext();
+  const seq = (taskBoardReqSeq += 1);
+  const params = [];
+  const addParam = (name, value) => {
+    if (value) params.push(encodeURIComponent(name) + "=" + encodeURIComponent(value));
+  };
+  const member = $("task-filter-member");
+  const profile = $("task-filter-profile");
+  const priority = $("task-filter-priority");
+  const status = $("task-filter-status");
+  const from = $("task-filter-from");
+  const to = $("task-filter-to");
+  if (member && member.value) {
+    addParam("member_id", member.value === "mine" ? currentActorKey() : member.value);
+  }
+  if (profile && profile.value) addParam("profile_id", profile.value);
+  if (priority && priority.value) addParam("priority", priority.value);
+  if (status && status.value) addParam("status", status.value);
+  if (from && from.value) addParam("time_from", from.value);
+  if (to && to.value) addParam("time_to", to.value);
+  const suffix = params.length ? "?" + params.join("&") : "";
+  let board;
+  try {
+    board = await api(`/api/v1/projects/${state.projectId}/task-board${suffix}`);
+  } catch (error) {
+    if (!isAsyncContextStale(ctx)) showError(error);
+    return;
+  }
+  if (isAsyncContextStale(ctx) || seq !== taskBoardReqSeq) return;
+  const items = (board && board.tasks) || [];
+  const unfiltered = suffix === "";
+  const accepted = [];
+  let rejectedCount = 0;
+  items.forEach((item) => {
+    if (applyTaskResult(item.task_id || item.id, item)) accepted.push(item);
+    else rejectedCount += 1;
   });
+  if (unfiltered && rejectedCount === 0) clearTaskStale();
+  state.boardTasks = accepted;
+  renderTaskBoard(accepted);
+  assertCrossViewConsistency([]);
+  if (typeof globalThis !== "undefined" && typeof globalThis.refreshAcceptancePane === "function") {
+    try { globalThis.refreshAcceptancePane(); } catch (_) { /* ignore */ }
+  }
+}
+
+async function loadTaskGraph(taskId, maxDepth) {
+  if (!taskId) return null;
+  const ctx = captureAsyncContext();
+  const seq = (graphReqSeq += 1);
+  const list = $("task-graph-nodes");
+  if (list) clear(list);
+  const edgeList = $("task-graph-edges");
+  if (edgeList) clear(edgeList);
+  let graph;
+  try {
+    const suffix = maxDepth ? `?max_depth=${Number(maxDepth)}` : "";
+    graph = await api(`/api/v1/tasks/${taskId}/graph${suffix}`);
+  } catch (error) {
+    if (!isAsyncContextStale(ctx)) showError(error);
+    return null;
+  }
+  if (isAsyncContextStale(ctx) || seq !== graphReqSeq) return null;
+  const root = (graph && graph.root_consistency_key) || {};
+  const rootId = root.task_id || graph.root_task_id || taskId;
+  const accepted = applyTaskResult(rootId, {
+    current_revision_no: root.current_revision_no,
+    lifecycle_status: root.lifecycle_status,
+    lease_valid: true
+  });
+  if (!accepted) return null;
+  const panel = $("task-graph-panel");
+  if (panel) {
+    panel.setAttribute("data-root-consistency-key",
+      `${rootId}|${root.current_revision_no}|${root.lifecycle_status || ""}`);
+  }
+  state.activeGraph = graph;
+  const nodes = (graph && graph.nodes) || [];
+  nodes.forEach((item) => {
+    if (!list) return;
+    const graphNode = node("li", "task-graph-node");
+    graphNode.setAttribute("data-testid", "task-graph-node");
+    const itemType = item.node_type || "";
+    graphNode.setAttribute("data-node-type", itemType);
+    graphNode.setAttribute("data-node-id", item.node_id || item.task_id || "");
+    if (itemType === "task") {
+      graphNode.setAttribute("data-task-id", item.task_id || item.node_id || "");
+      graphNode.setAttribute("data-revision-no", String(item.current_revision_no || 0));
+      graphNode.setAttribute("data-status", item.lifecycle_status || "");
+    }
+    graphNode.textContent = item.label || item.node_id || item.task_id || "";
+    list.appendChild(graphNode);
+  });
+  const edges = (graph && graph.edges) || [];
+  edges.forEach((edge) => {
+    if (!edgeList) return;
+    const row = node("li", "task-graph-edge");
+    row.setAttribute("data-testid", "task-graph-edge");
+    row.textContent = `${edge.source || ""} → ${edge.target || ""}`;
+    edgeList.appendChild(row);
+  });
+  const syncRow = (row) => (row && (row.task_id === rootId || row.id === rootId)
+    ? Object.assign({}, row, {
+        current_revision_no: (typeof root.current_revision_no === "number"
+          ? root.current_revision_no : row.current_revision_no),
+        lifecycle_status: root.lifecycle_status || row.lifecycle_status
+      }) : row);
+  if ((state.boardTasks || []).some((row) => row && (row.task_id === rootId || row.id === rootId))) {
+    state.boardTasks = state.boardTasks.map(syncRow);
+    if ($("task-board-list")) renderTaskBoard(state.boardTasks || []);
+    if (typeof globalThis !== "undefined" && typeof globalThis.refreshAcceptancePane === "function") {
+      try { globalThis.refreshAcceptancePane(); } catch (_) { /* ignore */ }
+    }
+  }
+  if ((state.allTasks || []).some((row) => row && (row.id === rootId || row.task_id === rootId))) {
+    state.allTasks = state.allTasks.map(syncRow);
+    if ($("workbench-list")) renderWorkbench();
+  }
+  if ((state.tasks || []).some((row) => row && (row.id === rootId || row.task_id === rootId))) {
+    state.tasks = state.tasks.map(syncRow);
+    if ($("task-list")) renderTaskList();
+  }
+  if (state.current && (state.current.id === rootId || state.current.task_id === rootId)) {
+    if (typeof root.current_revision_no === "number") state.current.current_revision_no = root.current_revision_no;
+    if (root.lifecycle_status) state.current.lifecycle_status = root.lifecycle_status;
+  }
+  assertCrossViewConsistency([]);
+  renderGraphTraceSummary(graph, rootId);
+  return graph;
+}
+
+async function submitTaskIntervention(action, targetTask) {
+  const target = targetTask || activeInterventionTarget();
+  if (!target || !target.id) return false;
+  if (state.isStale || state.staleReason) {
+    showError({ code: "state_stale", message: "三视图版本不一致，请以服务端为准" });
+    return false;
+  }
+  if (interventionBlocked(target)) return false;
+  const slot = `imperial-req-pending-intervention-${target.id}-${action}`;
+  let idem = null;
+  try { idem = sessionStorage.getItem(slot); } catch (_) { idem = null; }
+  if (!idem) { idem = key(); try { sessionStorage.setItem(slot, idem); } catch (_) { /* ignore */ } }
+  const confirmEl = $("task-pending-confirm");
+  if (confirmEl) {
+    confirmEl.textContent = "操作已提交，等待服务端确认…";
+    setVisible(confirmEl, true);
+  }
+  const ctx = captureAsyncContext();
+  try {
+    const payload = {
+      expected_version: Number(target.version != null ? target.version
+        : (target.owner_version != null ? target.owner_version : 1))
+    };
+    const response = await api(`/api/v1/tasks/${target.id}/${action}`, {
+      method: "POST",
+      headers: { "Idempotency-Key": idem },
+      body: JSON.stringify(payload)
+    });
+    if (isAsyncContextStale(ctx)) return false;
+    const task = (response && response.task) || response;
+    if (task && (task.id || task.task_id)) {
+      const normalized = Object.assign({}, task, {
+        id: task.id || task.task_id,
+        task_id: task.task_id || task.id
+      });
+      if (!applyTaskResult(normalized.id, normalized)) return false;
+      mergeCurrentTask(normalized);
+      const mergeRow = (row) => (row && row.id === normalized.id
+        ? Object.assign({}, row, normalized) : row);
+      state.allTasks = (state.allTasks || []).map(mergeRow);
+      state.tasks = (state.tasks || []).map(mergeRow);
+      if (!(state.allTasks || []).some((row) => row && row.id === normalized.id)) {
+        state.allTasks.push(normalized);
+      }
+      if (!(state.tasks || []).some((row) => row && row.id === normalized.id)) {
+        state.tasks.push(normalized);
+      }
+      if ($("task-list")) renderTaskList();
+      if ($("workbench-list")) renderWorkbench();
+      await loadTaskBoard();
+      if (isAsyncContextStale(ctx)) return false;
+      await loadTaskGraph(normalized.id);
+    }
+    if (isAsyncContextStale(ctx)) return false;
+    try { sessionStorage.removeItem(slot); } catch (_) { /* ignore */ }
+    if (confirmEl) {
+      confirmEl.textContent = "操作已提交，等待服务端确认…";
+      confirmEl.classList.add("hidden");
+      confirmEl.hidden = true;
+    }
+    syncInterventionAvailability();
+    return true;
+  } catch (error) {
+    if (isAsyncContextStale(ctx)) return false;
+    showError(error);
+    const retry = document.querySelector('[data-testid="state-retryable"]');
+    if (retry) { retry.hidden = false; retry.classList.remove("hidden"); }
+    if (confirmEl) {
+      confirmEl.textContent = "可重试：操作未完成，可直接再点一次";
+      setVisible(confirmEl, true);
+    }
+    syncInterventionAvailability();
+    return false;
+  }
+}
+
+async function submitTaskLink(taskId, childTaskId, linkKind) {
+  if (!taskId || !childTaskId) return false;
+  if (state.isStale || state.staleReason) {
+    showError({ code: "state_stale", message: "三视图版本不一致，请以服务端为准" });
+    return false;
+  }
+  const slot = `imperial-req-pending-task-link-${taskId}`;
+  let idem = null;
+  try { idem = sessionStorage.getItem(slot); } catch (_) { idem = null; }
+  if (!idem) { idem = key(); try { sessionStorage.setItem(slot, idem); } catch (_) { /* ignore */ } }
+  const ctx = captureAsyncContext();
+  try {
+    await api(`/api/v1/tasks/${taskId}/links`, {
+      method: "POST",
+      headers: { "Idempotency-Key": idem },
+      body: JSON.stringify({ child_task_id: childTaskId, link_kind: linkKind || "subtask" })
+    });
+    if (isAsyncContextStale(ctx)) return false;
+    try { sessionStorage.removeItem(slot); } catch (_) { /* ignore */ }
+    await loadTaskGraph(taskId);
+    return true;
+  } catch (error) {
+    if (isAsyncContextStale(ctx)) return false;
+    showError(error);
+    const retry = document.querySelector('[data-testid="state-retryable"]');
+    if (retry) { retry.hidden = false; retry.classList.remove("hidden"); }
+    return false;
+  }
+}
+
+async function selectTask(taskId, quiet = false) {
+  if (!taskId) return null;
+  if (typeof document !== "undefined" && document.activeElement) {
+    state.lastFocusBeforeInspector = document.activeElement;
+  }
+  const ctx = captureAsyncContext();
+  const seq = (selectTaskReqSeq += 1);
+  let task;
+  try {
+    task = await api(`/api/v1/tasks/${taskId}`);
+  } catch (error) {
+    if (isAsyncContextStale(ctx) || seq !== selectTaskReqSeq) return null;
+    showError(error);
+    return null;
+  }
+  if (isAsyncContextStale(ctx) || seq !== selectTaskReqSeq) return null;
+  if (task && task.task && !task.id) task = task.task;
+  if (!task || !(task.id || task.task_id)) return null;
+  if (!task.id) task.id = task.task_id;
+  if (!applyTaskResult(task.id, task)) return null;
+  const mergeRow = (row) => (row && row.id === task.id ? Object.assign({}, row, task) : row);
+  state.allTasks = (state.allTasks || []).map(mergeRow);
+  state.tasks = (state.tasks || []).map(mergeRow);
+  mergeCurrentTask(task);
+  if ($("task-list")) renderTaskList();
+  if ($("workbench-list")) renderWorkbench();
+  const hasBoardRow = (state.boardTasks || []).some((row) => row && (row.task_id === task.id || row.id === task.id));
+  if (hasBoardRow) {
+    const mergeBoardRow = (row) => (row && (row.task_id === task.id || row.id === task.id)
+      ? Object.assign({}, row, task) : row);
+    state.boardTasks = state.boardTasks.map(mergeBoardRow);
+    if ($("task-board-list")) renderTaskBoard(state.boardTasks || []);
+  }
+  if (typeof globalThis !== "undefined" && typeof globalThis.refreshAcceptancePane === "function") {
+    try { globalThis.refreshAcceptancePane(); } catch (_) { /* ignore */ }
+  }
+  if (state.activeGraph) syncActiveGraphTask(task);
+  assertCrossViewConsistency([{
+    task_id: task.id,
+    current_revision_no: task.current_revision_no,
+    lifecycle_status: task.lifecycle_status
+  }]);
+  if (!quiet && typeof globalThis !== "undefined" && typeof globalThis.openTaskDrawer === "function") {
+    try { globalThis.openTaskDrawer(task); } catch (_) { /* ignore */ }
+  }
+  return task;
+}
+
+async function performTransition(transition) {
+  if (state.isStale || state.staleReason) {
+    showError({ code: "state_stale", message: "三视图版本不一致，请以服务端为准" });
+    return false;
+  }
+  const task = state.current;
+  if (!task || !task.id) return false;
+  const risky = ["cancel", "merge", "user_accepted", "user_rejected"];
+  if (risky.indexOf(transition) >= 0 && typeof window !== "undefined"
+      && typeof window.confirm === "function"
+      && !window.confirm(`确认执行「${transition}」？该操作可能不可逆。`)) return false;
+  const ctx = captureAsyncContext();
+  let response;
+  try {
+    response = await api(`/api/v1/tasks/${task.id}/transitions`, {
+      method: "POST",
+      headers: { "Idempotency-Key": key() },
+      body: JSON.stringify({
+        transition: transition,
+        expected_version: Number(task.version != null ? task.version : 1)
+      })
+    });
+  } catch (error) {
+    if (!isAsyncContextStale(ctx)) showError(error);
+    return false;
+  }
+  if (isAsyncContextStale(ctx)) return false;
+  const next = (response && response.task) || null;
+  if (next) {
+    const nid = next.id || next.task_id;
+    if (!applyTaskResult(nid, next)) return false;
+    mergeCurrentTask(next);
+    const mergeRow = (row) => (row && row.id === nid
+      ? Object.assign({}, row, next) : row);
+    state.allTasks = (state.allTasks || []).map(mergeRow);
+    state.tasks = (state.tasks || []).map(mergeRow);
+    const mergeBoardRow = (row) => (row && (row.task_id === nid || row.id === nid)
+      ? Object.assign({}, row, next) : row);
+    state.boardTasks = (state.boardTasks || []).map(mergeBoardRow);
+    if ($("task-list")) renderTaskList();
+    if ($("workbench-list")) renderWorkbench();
+    if ($("task-board-list")) renderTaskBoard(state.boardTasks || []);
+    syncActiveGraphTask(next);
+    if (typeof globalThis !== "undefined" && typeof globalThis.refreshAcceptancePane === "function") {
+      try { globalThis.refreshAcceptancePane(); } catch (_) { /* ignore */ }
+    }
+    assertCrossViewConsistency([]);
+  }
+  return true;
+}
+
+async function patchTask(event) {
+  if (event && typeof event.preventDefault === "function") event.preventDefault();
+  if (state.isStale || state.staleReason) {
+    showError({ code: "state_stale", message: "三视图版本不一致，请以服务端为准" });
+    return false;
+  }
+  const task = state.current;
+  if (!task || !task.id) return false;
+  const titleEl = $("patch-title");
+  const patch = {};
+  if (titleEl && titleEl.value) patch.title = String(titleEl.value).trim();
+  if (!patch.title) {
+    showError({ code: "validation_error", message: "请先写清楚要改什么" });
+    return false;
+  }
+  const ctx = captureAsyncContext();
+  let response;
+  try {
+    response = await api(`/api/v1/tasks/${task.id}`, {
+      method: "PATCH",
+      headers: { "Idempotency-Key": key() },
+      body: JSON.stringify({
+        expected_revision_no: Number(task.current_revision_no != null ? task.current_revision_no : 1),
+        patch: patch
+      })
+    });
+  } catch (error) {
+    if (!isAsyncContextStale(ctx)) showError(error);
+    return false;
+  }
+  if (isAsyncContextStale(ctx)) return false;
+  const next = (response && response.task) || response;
+  if (next && (next.id || next.task_id)) {
+    const normalized = Object.assign({}, next, { id: next.id || next.task_id });
+    if (!applyTaskResult(normalized.id, normalized)) return false;
+    mergeCurrentTask(normalized);
+    const mergeRow = (row) => (row && row.id === normalized.id
+      ? Object.assign({}, row, normalized) : row);
+    state.allTasks = (state.allTasks || []).map(mergeRow);
+    state.tasks = (state.tasks || []).map(mergeRow);
+    const mergeBoardRow = (row) => (row && (row.task_id === normalized.id || row.id === normalized.id)
+      ? Object.assign({}, row, normalized) : row);
+    state.boardTasks = (state.boardTasks || []).map(mergeBoardRow);
+    if ($("task-list")) renderTaskList();
+    if ($("workbench-list")) renderWorkbench();
+    if ($("task-board-list")) renderTaskBoard(state.boardTasks || []);
+    syncActiveGraphTask(normalized);
+    if (typeof globalThis !== "undefined" && typeof globalThis.refreshAcceptancePane === "function") {
+      try { globalThis.refreshAcceptancePane(); } catch (_) { /* ignore */ }
+    }
+    assertCrossViewConsistency([]);
+  }
+  return true;
+}
+
+async function createTask(event) {
+  if (event && typeof event.preventDefault === "function") event.preventDefault();
+  if (state.isStale || state.staleReason) {
+    showError({ code: "state_stale", message: "三视图版本不一致，请以服务端为准" });
+    return false;
+  }
+  const field = (id) => {
+    const el = $(id);
+    return el ? String(el.value || "").trim() : "";
+  };
+  const title = field("task-title");
+  const goal = field("task-goal");
+  if (!title) {
+    showError({ code: "validation_error", message: "请填写任务标题" });
+    return false;
+  }
+  const ctx = captureAsyncContext();
+  let response;
+  try {
+    response = await api("/api/v1/tasks", {
+      method: "POST",
+      headers: { "Idempotency-Key": key() },
+      body: JSON.stringify({
+        project_id: state.projectId,
+        title: title,
+        goal: goal,
+        priority: field("task-priority") || "P2",
+        difficulty: field("task-difficulty") || "D2",
+        acceptance_criteria: field("task-acceptance") ? [field("task-acceptance")] : [],
+        constraints: field("task-constraints") ? [field("task-constraints")] : []
+      })
+    });
+  } catch (error) {
+    if (!isAsyncContextStale(ctx)) showError(error);
+    return false;
+  }
+  if (isAsyncContextStale(ctx)) return false;
+  const created = (response && response.task) || response;
+  if (created && (created.id || created.task_id)) {
+    const normalized = Object.assign({}, created, { id: created.id || created.task_id });
+    state.current = normalized;
+    state.allTasks = (state.allTasks || []).concat([normalized]);
+    state.tasks = (state.tasks || []).concat([normalized]);
+    if ($("task-list")) renderTaskList();
+    if ($("workbench-list")) renderWorkbench();
+  }
   return true;
 }
 
@@ -1406,7 +2306,7 @@ function reloadActiveView() {
   const view = state.view;
   if (view === "team" && typeof loadTeam === "function") { loadTeam().catch(showError); }
   else if (view === "inbox" && typeof loadInbox === "function") { loadInbox().catch(showError); }
-  else if (view === "tasks" && typeof loadTasks === "function") { loadTasks().catch(showError); }
+  else if (view === "tasks" && typeof loadTasks === "function") { loadTasks().catch(showError); loadTaskBoard().catch(showError); }
   else if ((view === "restricted" || state.restrictedTester) && typeof loadBugCenter === "function") { loadBugCenter().catch(showError); }
   else if (view === "workbench" && typeof loadConversations === "function") { loadConversations().catch(showError); }
   if (!state.restrictedTester && view !== "inbox") { refreshTodoCounts().catch(() => {}); }
@@ -2307,6 +3207,25 @@ function bind() {
   on("res-pass", "click", () => resSubmit(true));
   on("res-fail", "click", () => resSubmit(false));
   on("project-select", "change", (event) => { switchProject(event && event.target ? event.target.value : undefined); });
+  on("task-intervention", "click", () => {
+    const actionEl = $("task-intervention-action");
+    const action = actionEl && actionEl.value ? String(actionEl.value) : "pause";
+    submitTaskIntervention(action, state.current);
+  });
+  const taskLinkForm = $("task-link-form");
+  if (taskLinkForm) taskLinkForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const child = $("task-link-child");
+    const kind = $("task-link-kind");
+    submitTaskLink(state.current && state.current.id,
+      child ? String(child.value || "").trim() : "",
+      kind ? String(kind.value || "subtask") : "subtask");
+  });
+  const taskFilterForm = $("task-filter-form");
+  if (taskFilterForm) taskFilterForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    loadTaskBoard().catch(showError);
+  });
 
   const form = $("chat-form");
   if (form) form.addEventListener("submit", (event) => { event.preventDefault(); sendChat(); });
@@ -2340,6 +3259,23 @@ function bind() {
   if (typeof globalThis !== "undefined" && typeof globalThis.bindTeamInbox === "function") {
     try { globalThis.bindTeamInbox(); } catch (_) { /* ignore */ }
   }
+  if (typeof globalThis !== "undefined" && typeof globalThis.bindTasksCenter === "function") {
+    try { globalThis.bindTasksCenter(); } catch (_) { /* ignore */ }
+  }
+}
+
+/* 任务中台对外句柄：tasks_center.js 只读复用 state 与加载函数，不重复实现门闩。 */
+if (typeof globalThis !== "undefined") {
+  globalThis.IHTasksCenter = {
+    state: state,
+    loadTaskBoard: loadTaskBoard,
+    loadTaskGraph: loadTaskGraph,
+    selectTask: selectTask,
+    loadTasks: typeof loadTasks === "function" ? loadTasks : null,
+    loadBugCenter: typeof loadBugCenter === "function" ? loadBugCenter : null,
+    renderContextToken: renderContextToken,
+    guardByRenderContext: guardByRenderContext
+  };
 }
 
 /* ============================ 启动 ============================ */

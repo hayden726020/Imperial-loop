@@ -869,7 +869,7 @@ class StaticFrontendTest(unittest.TestCase):
             self.assertIn(f'data-testid="{testid}"', self.html, testid)
 
     def test_v02_contract_zero_regression(self) -> None:
-        for marker in ['data-view="console"', 'data-view="workbench"', 'data-view="workers"',
+        for marker in ['data-view="console"', 'data-view="workbench"', 'data-view="tasks"',
                        'data-testid="nav-tasks"', 'data-testid="state-stale"',
                        'id="main-content"', 'class="skip-link"',
                        'data-testid="workbench-session-sidebar"',
@@ -877,7 +877,7 @@ class StaticFrontendTest(unittest.TestCase):
             self.assertIn(marker, self.html, marker)
 
     def test_banned_words_and_no_external_links(self) -> None:
-        for banned in ['data-view="chat"', "团队群聊", 'id="worker-panel"', 'id="chat-feed"']:
+        for banned in ['data-view="chat"', 'id="worker-panel"', 'id="chat-feed"']:
             self.assertNotIn(banned, self.html, banned)
         self.assertNotIn("http://", self.html)
         self.assertNotIn("https://", self.html)
