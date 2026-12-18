@@ -1124,7 +1124,7 @@ class StaticFrontendContractTest(unittest.TestCase):
             self.assertIn(marker, self.js, f"app.js 未接通 {marker}")
         # 菜单隔离：读取 gui_capabilities 并隐藏未授权导航
         self.assertIn("gui_capabilities", self.js, "app.js 未读取 gui_capabilities 做菜单隔离")
-        for nav in ("nav-workbench", "nav-team", "nav-tasks", "nav-governance"):
+        for nav in ("nav-workbench", "nav-team", "nav-tasks", "nav-console"):
             self.assertIn(nav, self.html)
 
     def test_app_js_no_leases_substring_and_target_release_key_split(self) -> None:

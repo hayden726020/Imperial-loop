@@ -308,8 +308,23 @@
           </section>
 
           <section id="tasks-pane-bug" class="tasks-pane" data-tasks-pane="bug" hidden aria-label="Bug 中心">
-            <section id="bugs-pane" class="bugs-pane" aria-label="报问题">
-              <form id="bug-report-form" class="bug-report-form">
+            <section id="view-bugs" class="bugs-pane" aria-label="Bug 中心">
+              <div class="bug-domain">
+                <aside class="bug-list-pane" aria-label="Bug 列表">
+                  <div id="bug-center-list" class="bug-center-list" data-testid="bug-center-list" role="list"></div>
+                  <div class="empty-state" id="bug-center-empty">还没有 Bug。下方登记一条即可。</div>
+                  <template id="bug-card-template">
+                    <div class="bug-card" data-testid="bug-card" role="listitem">
+                      <span class="bug-card-title"></span>
+                      <span class="bug-status pill neutral" data-testid="bug-status"></span>
+                    </div>
+                  </template>
+                </aside>
+                <section class="bug-detail-pane" id="bug-detail" data-testid="bug-detail" aria-label="Bug 详情">
+                  <div id="bug-detail-body" class="bug-detail-body"></div>
+                </section>
+              </div>
+              <form id="bug-report-form" class="bug-report-form" data-testid="bug-report-form">
                 <label class="field"><span>哪块出问题了</span><input id="bug-report-module" placeholder="如：登录页"></label>
                 <label class="field"><span>发生了什么</span><textarea id="bug-report-symptom" rows="2" placeholder="一句话描述看到的现象"></textarea></label>
                 <input type="hidden" id="bug-report-env" value="">
@@ -317,17 +332,20 @@
                 <button type="submit" class="btn primary">提交</button>
               </form>
               <div class="bug-oneclick">
-                <button type="button" class="btn ghost" id="bug-oneclick-close">好了，关闭</button>
-                <button type="button" class="btn ghost" id="bug-oneclick-reopen">还有问题，重开</button>
+                <button type="button" class="btn ghost" id="bug-oneclick-close" disabled>好了，关闭</button>
+                <button type="button" class="btn ghost" id="bug-oneclick-reopen" disabled>还有问题，重开</button>
               </div>
               <div class="pro-detail bug-retest-pro-detail" data-testid="bug-retest-pro-detail" id="bug-retest-pro-detail" hidden>
-                <h4>专业复测凭据</h4>
-                <label class="field"><span>修复任务 ID</span><input id="bug-retest-fix-task"></label>
-                <label class="field"><span>验证版本头（40 位 Commit）</span><input id="bug-retest-sha"></label>
-                <label class="field"><span>目标环境</span><input id="bug-retest-env" value="staging"></label>
-                <label class="field"><span>证据引用</span><input id="bug-retest-evidence"></label>
-                <label class="field"><span>证据哈希（64 位）</span><input id="bug-retest-evidence-sha"></label>
-                <select id="bug-retest-verdict"><option value="passed">通过</option><option value="failed">仍有问题</option></select>
+                <form id="bug-retest-form" data-testid="bug-retest-form">
+                  <h4>专业复测凭据</h4>
+                  <label class="field"><span>修复任务 ID</span><input id="bug-retest-fix-task"></label>
+                  <label class="field"><span>验证版本头（40 位 Commit）</span><input id="bug-retest-sha"></label>
+                  <label class="field"><span>目标环境</span><input id="bug-retest-env" value="staging"></label>
+                  <label class="field"><span>证据引用</span><input id="bug-retest-evidence"></label>
+                  <label class="field"><span>证据哈希（64 位）</span><input id="bug-retest-evidence-sha"></label>
+                  <select id="bug-retest-verdict"><option value="passed">通过</option><option value="failed">仍有问题</option></select>
+                  <button type="button" class="btn primary" id="bug-retest-submit">提交复测</button>
+                </form>
               </div>
             </section>
           </section>
@@ -514,8 +532,8 @@
               <textarea id="res-feedback" rows="3" placeholder="记录你复测看到的情况（可选）"></textarea>
             </div>
             <div class="res-actions">
-              <button class="btn primary" id="res-pass" type="button">复测通过 · 结案</button>
-              <button class="btn ghost" id="res-fail" type="button">仍有问题 · 打回重修</button>
+              <button class="btn primary" id="res-pass" type="button" disabled>复测通过 · 结案</button>
+              <button class="btn ghost" id="res-fail" type="button" disabled>仍有问题 · 打回重修</button>
             </div>
             <p class="muted small" id="res-result" hidden></p>
           </section>

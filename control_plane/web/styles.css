@@ -748,7 +748,19 @@ body[data-restricted="true"] .restricted-id { display: inline; }
 .outcome-human-state { font-weight: 600; color: var(--gold); }
 .outcome-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .bug-report-form { display: grid; gap: 10px; padding: 14px 16px; }
-.bugs-pane { border-top: 1px solid var(--line); }
+.bugs-pane { border-top: 1px solid var(--line); display: grid; gap: 12px; }
+.bug-domain { display: grid; grid-template-columns: minmax(220px, 1fr) 2fr; gap: 12px; padding: 14px 16px 0; }
+.bug-list-pane { display: grid; align-content: start; gap: 8px; }
+.bug-center-list { display: grid; gap: 6px; }
+.bug-card {
+  display: flex; align-items: center; gap: 8px; justify-content: space-between;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-ctl);
+  background: var(--porcelain); cursor: pointer;
+}
+.bug-card-title { font-size: 13px; }
+.bug-detail-pane { border: 1px solid var(--line); border-radius: var(--radius-ctl); padding: 12px 14px; background: var(--surface); }
+.bug-detail-body { display: grid; gap: 6px; font-size: 13px; }
+.bug-detail-body h4 { font-size: 14px; }
 .bug-oneclick { display: flex; gap: 10px; padding: 0 16px 14px; }
 .resources-health-cards { display: flex; gap: 10px; flex-wrap: wrap; padding: 12px 14px; }
 .resources-health-card {
