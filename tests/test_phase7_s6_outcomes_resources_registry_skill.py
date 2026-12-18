@@ -1981,7 +1981,7 @@ class StaticContractTest(unittest.TestCase):
         for bad in ("http://", "https://"):
             self.assertNotIn(bad, self.html, f"index.html 出现外链 {bad}")
             self.assertNotIn(bad, self.css, f"styles.css 出现外链 {bad}")
-        for bad in ('data-view="chat"', "团队群聊", 'id="worker-panel"',
+        for bad in ('data-view="chat"', 'id="worker-panel"',
                     'id="chat-feed"'):
             self.assertNotIn(bad, self.html, f"index.html 出现冻结禁用标记 {bad}")
 

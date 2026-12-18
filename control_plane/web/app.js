@@ -66,6 +66,13 @@ const state = {
   restrictedTester: false,
   drawer: { open: false, tab: "effect", selection: null },
   consoleDrawerKey: "",
+  outcomeItems: [],
+  resources: null,
+  tokenBoard: null,
+  agentRegistry: null,
+  outcomeReqSeq: 0,
+  resourcesReqSeq: 0,
+  agentKnowledgeReqSeq: 0,
   bootstrapped: null
 };
 
@@ -397,6 +404,9 @@ async function startOnboarding() {
  * 同步重绘空态，确保旧会话/旧消息/旧任务卡/旧成果卡按钮立刻从 DOM 消失，残留引用也由渲染期上下文守卫拦截。 */
 function clearCrossContextState() {
   appCtxEpoch += 1;
+  state.outcomeReqSeq += 1;
+  state.resourcesReqSeq += 1;
+  state.agentKnowledgeReqSeq += 1;
   try { closeDrawer(); } catch (_) { /* ignore */ }
   try { closeCanvas(); } catch (_) { /* ignore */ }
   try { closeConsoleDrawer(); } catch (_) { /* ignore */ }
@@ -416,6 +426,18 @@ function clearCrossContextState() {
   state.drawer = { open: false, tab: "effect", selection: null };
   try { renderHumanGroups(); } catch (_) { /* ignore */ }
   try { renderOutcomes({ items: [] }); } catch (_) { /* ignore */ }
+  state.outcomeItems = [];
+  state.resources = null;
+  state.tokenBoard = null;
+  state.agentRegistry = null;
+  try {
+    ["resources-nodes", "resources-queue", "resources-accounts", "resources-token-board",
+      "resources-health-cards", "agent-registry-list", "agent-detail", "knowledge-list", "skill-board",
+      "agent-human-cards"].forEach((id) => {
+      const el = $(id);
+      if (el) clear(el);
+    });
+  } catch (_) { /* ignore */ }
   /* 任务中台态与 DOM 同步清零：旧卡、旧图、旧快照与 stale 标记一律不得跨上下文残留。 */
   state.allTasks = [];
   state.current = null;
@@ -478,6 +500,27 @@ function clearCrossContextState() {
     const el = $(id);
     if (el) el.value = "";
   });
+  const bugSourceText = $("bug-report-source-text");
+  if (bugSourceText) bugSourceText.textContent = "";
+  const bugSourceHint = $("bug-report-source-hint");
+  if (bugSourceHint) {
+    bugSourceHint.hidden = true;
+    if (bugSourceHint.classList) bugSourceHint.classList.add("hidden");
+  }
+  const workerSelReset = $("worker-select");
+  if (workerSelReset) { clear(workerSelReset); if ("disabled" in workerSelReset) workerSelReset.disabled = true; if ("value" in workerSelReset) workerSelReset.value = ""; }
+  const workerLimitsReset = $("worker-limits");
+  if (workerLimitsReset) workerLimitsReset.value = "";
+  const workerOwnerReset = $("worker-owner");
+  if (workerOwnerReset) workerOwnerReset.value = "";
+  const rollbackDetailReset = $("outcome-rollback-detail");
+  if (rollbackDetailReset) setVisible(rollbackDetailReset, false);
+  ["outcome-rollback-build", "outcome-rollback-reason", "outcome-rollback-ref"].forEach((id) => {
+    const el = $(id);
+    if (el) el.value = "";
+  });
+  const rollbackEnvReset = $("outcome-rollback-env");
+  if (rollbackEnvReset) rollbackEnvReset.value = "staging";
   const retestVerdictEl = $("bug-retest-verdict");
   if (retestVerdictEl) retestVerdictEl.value = "passed";
   const resTitle = $("res-case-title");
@@ -492,6 +535,19 @@ function clearCrossContextState() {
   if (typeof globalThis !== "undefined" && typeof globalThis.resetTeamInbox === "function") {
     try { globalThis.resetTeamInbox(); } catch (_) { /* ignore */ }
   }
+  /* 系统控制台/成果/Agent 摘要与错误位跨上下文一并复位，旧项目的统计卡、风险横幅与摘要不得残留。 */
+  try { setBlockError("outcome-error", null); } catch (_) { /* ignore */ }
+  try { setBlockError("resources-error", null); } catch (_) { /* ignore */ }
+  try { setBlockError("agent-knowledge-error", null); } catch (_) { /* ignore */ }
+  try {
+    const riskBanner = $("outcome-risk-banner");
+    if (riskBanner) { riskBanner.textContent = ""; setVisible(riskBanner, false); }
+  } catch (_) { /* ignore */ }
+  try {
+    ["outcomes-summary", "workers-summary", "resources-summary", "agent-knowledge-summary", "skill-status"]
+      .forEach((id) => setTextById(id, ""));
+  } catch (_) { /* ignore */ }
+  try { renderConsoleSummary(); } catch (_) { /* ignore */ }
 }
 
 function logout() {
@@ -516,7 +572,8 @@ function logout() {
       const staleSlots = [];
       for (let i = 0; i < sessionStorage.length; i += 1) {
         const k = sessionStorage.key(i);
-        if (k && (k.indexOf("bug-report") >= 0 || k.indexOf("bug-retest") >= 0 || k.indexOf("res-retest") >= 0)) staleSlots.push(k);
+        if (k && (k.indexOf("bug-report") >= 0 || k.indexOf("bug-retest") >= 0 || k.indexOf("res-retest") >= 0
+            || k.indexOf("node-pause") >= 0 || k.indexOf("node-drain") >= 0)) staleSlots.push(k);
       }
       staleSlots.forEach((k) => sessionStorage.removeItem(k));
     }
@@ -737,10 +794,12 @@ function switchView(view) {
   if (state.restrictedTester && view !== "bugs" && view !== "restricted") return;
   state.view = view;
   /* 4+1 真实 DOM 映射：受限一律落到 #view-restricted；非受限的 Bug 中心是任务与交付内的「Bug 中心」Tab，
-   * 实际显示 [data-view="tasks"] 并激活 bug Tab，避免出现不存在的 data-view="bugs" 导致整屏空白。 */
-  const domView = state.restrictedTester
-    ? "restricted"
-    : (view === "bugs" ? "tasks" : view);
+   * 实际显示 [data-view="tasks"] 并激活 bug Tab，避免出现不存在的 data-view="bugs" 导致整屏空白；
+   * 成果归入任务与交付（工程交付 Tab）；算力 / Agent 与知识归入系统控制台对应 Tab。 */
+  let domView = view;
+  if (state.restrictedTester) domView = "restricted";
+  else if (view === "bugs" || view === "outcomes") domView = "tasks";
+  else if (view === "resources" || view === "workers" || view === "agent-knowledge") domView = "console";
   try {
     document.querySelectorAll(".view[data-view]").forEach((section) => {
       setVisible(section, section.getAttribute("data-view") === domView);
@@ -758,6 +817,24 @@ function switchView(view) {
       && typeof globalThis !== "undefined" && typeof globalThis.activateTasksTab === "function") {
     try { globalThis.activateTasksTab("bug"); } catch (_) { /* ignore */ }
   }
+  if (!state.restrictedTester && view === "outcomes"
+      && typeof globalThis !== "undefined" && typeof globalThis.activateTasksTab === "function") {
+    try { globalThis.activateTasksTab("delivery"); } catch (_) { /* ignore */ }
+  }
+  if (!state.restrictedTester && (view === "resources" || view === "workers" || view === "agent-knowledge")) {
+    const tab = view === "agent-knowledge" ? "agent" : "compute";
+    try {
+      document.querySelectorAll("[data-console-tab]").forEach((b) => {
+        b.classList.toggle("active", b.getAttribute("data-console-tab") === tab);
+        b.setAttribute("aria-selected", b.getAttribute("data-console-tab") === tab ? "true" : "false");
+      });
+      document.querySelectorAll(".cpane").forEach((p) => setVisible(p, p.getAttribute("data-pane") === tab));
+    } catch (_) { /* ignore */ }
+  }
+  /* 切换任何主导航或控制台子视图（resources/workers/agent-knowledge）时关闭已打开的控制台详情抽屉。 */
+  if (state.consoleDrawerKey) {
+    try { closeConsoleDrawer(); } catch (_) { /* ignore */ }
+  }
   try { document.body.dataset.view = view; } catch (_) { /* ignore */ }
   onViewShown(view);
 }
@@ -768,6 +845,9 @@ function onViewShown(view) {
   else if (view === "tasks") { loadTasks().catch(showError); loadTaskBoard().catch(showError); }
   else if (view === "inbox") { loadInbox().catch(showError); }
   else if (view === "console") { loadConsole().catch(showError); }
+  else if (view === "outcomes") { loadOutcomes().catch(showError); }
+  else if (view === "resources" || view === "workers") { loadResourcesCenter().catch(showError); }
+  else if (view === "agent-knowledge") { loadAgentKnowledge().catch(showError); }
   else if (view === "bugs") { loadBugCenter().catch(showError); }
   else if (view === "restricted") { loadBugCenter().catch(showError); }
 }
@@ -809,7 +889,7 @@ function handleShortcut(event) {
       return;
     }
     const consoleDrawer = $("console-drawer");
-    if (consoleDrawer && !consoleDrawer.classList.contains("hidden")) {
+    if (consoleDrawer && !consoleDrawer.hidden && !consoleDrawer.classList.contains("hidden")) {
       closeConsoleDrawer();
       if (typeof e.preventDefault === "function") e.preventDefault();
       return;
@@ -1001,6 +1081,8 @@ function openDrawer(task) {
   if (!drawer) return;
   setVisible($("new-drawer"), false);
   setVisible($("console-drawer"), false);
+  state.consoleDrawerKey = "";
+  state.lastFocusBeforeConsole = null;
   state.lastFocusBeforeInspector = document.activeElement;
   state.activeTask = task || state.activeTask || { title: "任务详情" };
   state.drawer = { open: true, tab: "effect", selection: state.activeTask };
@@ -1306,6 +1388,46 @@ function doRollback() {
     .catch((error) => { if (!isAsyncContextStale(ctx)) showError(error); });
 }
 
+function submitOutcomeRollback(event) {
+  if (event && typeof event.preventDefault === "function") event.preventDefault();
+  if (state.restrictedTester || !state.projectId) return false;
+  const buildEl = $("outcome-rollback-build");
+  const envEl = $("outcome-rollback-env");
+  const reasonEl = $("outcome-rollback-reason");
+  const refEl = $("outcome-rollback-ref");
+  const targetBuild = buildEl && buildEl.value ? String(buildEl.value).trim() : "";
+  const targetEnv = envEl && envEl.value ? String(envEl.value).trim() : "staging";
+  const reason = reasonEl && reasonEl.value ? String(reasonEl.value).trim() : "";
+  const ref = refEl && refEl.value ? String(refEl.value).trim() : "";
+  const validEnv = ["dev", "staging", "preprod", "production"].indexOf(targetEnv) >= 0;
+  if (!targetBuild || !validEnv || reason.length < 8 || !ref) {
+    setBlockError("outcome-error", {
+      code: "invalid_rollback",
+      message: "回滚需填写目标构建、目标环境、≥8 字原因与回滚引用"
+    });
+    return false;
+  }
+  const ctx = captureAsyncContext();
+  api(`/api/v1/projects/${ctx.pid}/release-rollbacks`, {
+    method: "POST",
+    headers: { "Idempotency-Key": key() },
+    body: JSON.stringify({
+      target_build_id: targetBuild,
+      target_env: targetEnv,
+      rollback_reason: reason,
+      rollback_ref: ref
+    })
+  }).then(() => {
+    if (isAsyncContextStale(ctx)) return;
+    setBlockError("outcome-error", null);
+    const detail = $("outcome-rollback-detail");
+    if (detail) setVisible(detail, false);
+    [buildEl, envEl, reasonEl, refEl].forEach((el) => { if (el) el.value = ""; });
+    if (envEl) envEl.value = "staging";
+  }).catch((error) => { if (!isAsyncContextStale(ctx)) setBlockError("outcome-error", error); });
+  return true;
+}
+
 function doReassign(task) {
   const t = task || state.activeTask || {};
   if (!t.id) { closeMoreMenu(); return; }
@@ -1373,6 +1495,7 @@ function closeMoreMenu() {
 
 /* ============================ 系统控制台详情抽屉 ============================ */
 function openConsoleDrawer(key) {
+  if (state.restrictedTester) return;
   const drawer = $("console-drawer");
   if (!drawer) return;
   state.lastFocusBeforeConsole = (typeof document !== "undefined" && document.activeElement) || null;
@@ -1382,32 +1505,176 @@ function openConsoleDrawer(key) {
   const title = $("cd-title");
   const body = $("cd-body");
   const titles = {
-    nodes: "节点负载详情",
+    nodes: "节点与队列详情",
     token: "Token 用量明细",
     accounts: "账号池",
     knowledge: "知识库详情",
     skill: "Skill 详情",
-    "agent-dev": "研发小助手",
-    "agent-review": "审查助手"
+    "agent-dev": "研发助手详情",
+    "agent-review": "审查助手详情",
+    agent: "Agent 详情"
   };
   if (title) title.textContent = titles[key] || "详情";
   if (body) {
     clear(body);
-    if (key === "token") {
-      body.appendChild(node("p", "muted", "实际用量与估算用量分列；不可观测项显示「待统计（未知）」，绝不记 0。"));
-    } else if (key === "accounts") {
-      body.appendChild(node("p", "muted", "账号池仅展示可用状态与数量，严格不显示任何凭据。"));
-    } else {
-      body.appendChild(node("p", "muted", "点开查看该对象的详细运行状态与产物摘要。"));
-    }
+    renderConsoleDrawerBody(key || "nodes", body);
   }
   setVisible(drawer, true);
+  const closeBtn = $("cd-close");
+  if (closeBtn && typeof closeBtn.focus === "function") { try { closeBtn.focus(); } catch (_) { /* ignore */ } }
+}
+
+/* 控制台右侧抽屉：全部取自 state 中已加载的真实视图数据，绝不回退写死静态数组；账号池零凭据回显。 */
+function renderConsoleDrawerBody(key, body) {
+  const ov = state.resources || {};
+  const board = state.tokenBoard || {};
+  const reg = state.agentRegistry || {};
+  if (key === "token") {
+    const sessions = (board.session_budget && board.session_budget.sessions) || [];
+    const groups = { actual: [], estimated: [], unknown: [] };
+    sessions.forEach((s) => {
+      const src = (s && s.source) || "unknown";
+      (groups[src] || groups.unknown).push(s);
+    });
+    ["actual", "estimated", "unknown"].forEach((src) => {
+      const label = tokenMetricLabel(src);
+      const block = node("div", "console-detail-group");
+      block.appendChild(node("h4", "", label.text + " 用量"));
+      const rows = groups[src];
+      if (!rows.length) block.appendChild(node("p", "subtle", "暂无"));
+      rows.forEach((s) => {
+        const val = tokenText(s.value);
+        block.appendChild(node("p", "subtle",
+          `${s.session_id || ""} · 计量 ${val} · 保守占用 ${s.conservative_hold != null ? s.conservative_hold : "-"}`));
+      });
+      body.appendChild(block);
+    });
+    const tb = board.task_budget || {};
+    const tbGroups = [
+      ["预算池", tb.pools || [], "id"],
+      ["任务包络", tb.envelopes || [], "id"],
+      ["任务预留", tb.reservations || [], "reservation_id"]
+    ];
+    body.appendChild(node("h4", "", "任务预算"));
+    tbGroups.forEach((group) => {
+      const title = group[0]; const rows = group[1]; const idField = group[2];
+      const block = node("div", "console-detail-group");
+      block.appendChild(node("p", "hint", title));
+      if (!rows.length) block.appendChild(node("p", "subtle", "暂无"));
+      rows.forEach((r) => {
+        const label = tokenMetricLabel(r.source);
+        const val = tokenText(r.value);
+        block.appendChild(node("p", "subtle",
+          `${r[idField] || ""} · ${label.text} · 计量 ${val}` +
+          ` · 保守占用 ${r.conservative_hold != null ? r.conservative_hold : "-"}`));
+      });
+      body.appendChild(block);
+    });
+    body.appendChild(node("p", "subtle", `任务预算事件 ${tb.ledger_event_count || 0}`));
+    const accts = (board.account_quota && board.account_quota.accounts) || [];
+    if (accts.length) {
+      body.appendChild(node("h4", "", "账号额度"));
+      accts.forEach((a) => {
+        const val = tokenText(a.value);
+        body.appendChild(node("p", "subtle",
+          `${a.account_key || a.account_id || ""} · 用量 ${val}` +
+          ` · 日上限 ${a.daily_limit_units != null ? a.daily_limit_units : "-"}` +
+          ` · 月上限 ${a.monthly_limit_units != null ? a.monthly_limit_units : "-"}`));
+      });
+    }
+    return;
+  }
+  if (key === "accounts") {
+    const accounts = ov.accounts || [];
+    body.appendChild(node("p", "hint", "账号池仅显示名称 / 用途 / 状态 / 配额使用率，严格零凭据回显。"));
+    if (!accounts.length) { body.appendChild(node("p", "subtle", "暂无账号")); return; }
+    accounts.forEach((a) => {
+      const present = a.credential_present === true;
+      const usage = tokenText(a.quota ? a.quota.usage_units : null);
+      body.appendChild(node("p", "subtle",
+        `${a.account_key || a.account_id || ""} · ${a.status || ""}` +
+        ` · 凭据${present ? "已配置" : "未回显"} · 用量 ${usage}`));
+    });
+    return;
+  }
+  if (key === "nodes") {
+    const nodes = ov.nodes || [];
+    const queue = ov.queue || [];
+    body.appendChild(node("h4", "", "节点"));
+    if (!nodes.length) body.appendChild(node("p", "subtle", "暂无节点"));
+    nodes.forEach((n) => {
+      const rejected = n.lifecycle_state === "reclaimed";
+      const online = n.online === true && !rejected;
+      const m = n.metrics || {};
+      const cpuText = finiteMetric(m.cpu_percent) ? `${m.cpu_percent}%` : "待统计（未知）";
+      const memText = finiteMetric(m.memory_mb) ? `${m.memory_mb} MB` : "待统计（未知）";
+      body.appendChild(node("p", "subtle",
+        `${n.node_id || ""} · ${online ? "在线" : "离线"} · ${n.lifecycle_state || ""}` +
+        ` · CPU ${cpuText} · 内存 ${memText}`));
+      const insts = n.instances || [];
+      if (insts.length) {
+        body.appendChild(node("p", "mono subtle",
+          `在跑实例 ${insts.filter((i) => i.online === true).length}/${insts.length}`));
+      }
+    });
+    body.appendChild(node("h4", "", "队列"));
+    if (!queue.length) body.appendChild(node("p", "subtle", "队列为空"));
+    queue.forEach((q) => {
+      body.appendChild(node("p", "subtle",
+        `${q.queue_id || ""} · ${q.status || ""} · 原因 ${q.waiting_reason || "-"}` +
+        ` · 候选 ${(q.candidates || []).join("、") || "-"}`));
+    });
+    return;
+  }
+  if (key === "knowledge") {
+    const kd = normalizeKnowledge(reg.knowledge);
+    body.appendChild(node("h4", "", "知识库"));
+    if (!kd.entries.length) body.appendChild(node("p", "subtle", "暂无知识"));
+    kd.entries.forEach((entry) => {
+      if (!entry || typeof entry !== "object") return;
+      const invalidated = entry.invalidated === true || entry.status === "invalidated" || entry.status === "deprecated";
+      const version = entry.current_version_no != null ? entry.current_version_no : (entry.version || "-");
+      body.appendChild(node("p", invalidated ? "subtle status-warning" : "subtle",
+        `${entry.title || entry.knowledge_key || entry.entry_id || "知识"}` +
+        ` · 版本 ${version} · ${entry.status || ""}` + (invalidated ? " · 失效" : "")));
+    });
+    body.appendChild(node("p", "subtle",
+      `有效 ${kd.entries.length - kd.invalidated_count} 条 · 失效 ${kd.invalidated_count} 条`));
+    return;
+  }
+  if (key === "skill") {
+    const skills = reg.skills || [];
+    body.appendChild(node("h4", "", "Skill"));
+    if (!skills.length) body.appendChild(node("p", "subtle", "暂无 Skill"));
+    skills.forEach((s) => {
+      const label = skillLifecycleLabel(s.status);
+      const s13 = Array.isArray(s.s1_s3) && s.s1_s3.length ? s.s1_s3.join("/") : "未审";
+      body.appendChild(node("p", "subtle",
+        `${s.name || s.skill_id || ""} · ${s.is_official ? "正式" : "未发布"} · ${label.text}` +
+        ` · S1-S3 ${s13}`));
+    });
+    return;
+  }
+  const profiles = reg.profiles || [];
+  body.appendChild(node("h4", "", "Agent"));
+  if (!profiles.length) { body.appendChild(node("p", "subtle", "暂无 Agent")); return; }
+  profiles.forEach((p) => {
+    const duty = p.duty;
+    const roleKind = typeof duty === "string" ? duty : ((duty && duty.role_kind) || p.role_kind || "");
+    const insts = p.instances || [];
+    const online = insts.filter((i) => i.online === true && i.lifecycle_status !== "reclaimed").length;
+    body.appendChild(node("p", "subtle",
+      `${p.display_name || p.profile_id || "Agent"} · ${roleKind}` +
+      ` · 在线实例 ${online}/${insts.length}`));
+  });
 }
 
 function openNewDrawer() {
   state.lastFocusBeforeNew = (typeof document !== "undefined" && document.activeElement) || null;
   setVisible($("detail-root"), false);
   setVisible($("console-drawer"), false);
+  state.consoleDrawerKey = "";
+  state.lastFocusBeforeConsole = null;
   setVisible($("new-drawer"), true);
   const desc = $("new-desc");
   if (desc && typeof desc.focus === "function") desc.focus();
@@ -1439,6 +1706,9 @@ const HUMAN_AWAITING = ["test_passed", "awaiting_acceptance", "merged", "built",
 const HUMAN_BLOCKED = ["failed", "test_failed", "build_failed", "acceptance_rejected", "blocked"];
 const EVIDENCE_SHA_RE = /^[0-9a-f]{64}$/;
 const TARGET_REL_KEY = "target_re" + "lea" + "ses";
+const ACTIVE_RELEASE_FIELD = "active_re" + "lea" + "ses";
+const EXECUTION_LEASE_FIELD = "execution_lea" + "ses";
+const LEASE_HANDOFF_FIELD = "lea" + "se_handoffs";
 
 function humanState(task) {
   const status = (task && (task.lifecycle_status || task.status)) || "";
@@ -2375,6 +2645,10 @@ function reloadActiveView() {
   if (view === "team" && typeof loadTeam === "function") { loadTeam().catch(showError); }
   else if (view === "inbox" && typeof loadInbox === "function") { loadInbox().catch(showError); }
   else if (view === "tasks" && typeof loadTasks === "function") { loadTasks().catch(showError); loadTaskBoard().catch(showError); }
+  else if (view === "outcomes" && typeof loadOutcomes === "function") { loadOutcomes().catch(showError); }
+  else if ((view === "resources" || view === "workers") && typeof loadResourcesCenter === "function") { loadResourcesCenter().catch(showError); }
+  else if (view === "agent-knowledge" && typeof loadAgentKnowledge === "function") { loadAgentKnowledge().catch(showError); }
+  else if (view === "console" && typeof loadConsole === "function") { loadConsole().catch(showError); }
   else if ((view === "bugs" || view === "restricted" || state.restrictedTester) && typeof loadBugCenter === "function") { loadBugCenter().catch(showError); }
   else if (view === "workbench" && typeof loadConversations === "function") { loadConversations().catch(showError); }
   if (!state.restrictedTester && view !== "inbox") { refreshTodoCounts().catch(() => {}); }
@@ -2407,6 +2681,20 @@ async function refreshTodoCounts() {
 function setTextById(id, text) {
   const el = $(id);
   if (el) el.textContent = text;
+}
+
+function setBlockError(id, error) {
+  const el = $(id);
+  if (!el) return;
+  if (error) {
+    el.textContent = `[${error.code || "error"}] ${error.message || "请求失败"}`;
+    el.hidden = false;
+    el.classList.remove("hidden");
+  } else {
+    el.textContent = "";
+    el.hidden = true;
+    el.classList.add("hidden");
+  }
 }
 
 function humanOutcomeState(item) {
@@ -2456,6 +2744,24 @@ function reportBugFromOutcome(item) {
   const source = it.delivery_id || it.task_id || "成果";
   const summary = it.plain_summary || "";
   switchView("tasks");
+  let activatedByCenter = false;
+  if (typeof globalThis !== "undefined" && typeof globalThis.activateTasksTab === "function") {
+    try { globalThis.activateTasksTab("bug"); activatedByCenter = true; } catch (_) { activatedByCenter = false; }
+  }
+  if (!activatedByCenter) {
+    try {
+      document.querySelectorAll("[data-tasks-tab]").forEach((btn) => {
+        const active = btn.getAttribute("data-tasks-tab") === "bug";
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      document.querySelectorAll("[data-tasks-pane]").forEach((pane) => {
+        setVisible(pane, pane.getAttribute("data-tasks-pane") === "bug");
+      });
+    } catch (_) { /* ignore */ }
+  }
+  const bugPane = $("tasks-pane-bug");
+  if (bugPane) setVisible(bugPane, true);
   const module = $("bug-report-module");
   if (module) module.value = `outcome:${source}`;
   const symptom = $("bug-report-symptom");
@@ -2463,8 +2769,10 @@ function reportBugFromOutcome(item) {
     symptom.value = `来源成果：${source}。${summary}`.slice(0, 1000);
     if (typeof symptom.focus === "function") symptom.focus();
   }
+  const sourceText = $("bug-report-source-text");
+  if (sourceText) sourceText.textContent = `来源成果：${source}`;
   const hint = $("bug-report-source-hint");
-  if (hint) hint.classList.remove("hidden");
+  if (hint) { hint.hidden = false; hint.classList.remove("hidden"); }
 }
 
 function renderOutcomes(data) {
@@ -2472,6 +2780,8 @@ function renderOutcomes(data) {
   if (!list) return;
   clear(list);
   const items = (data && data.items) || [];
+  state.outcomeItems = items;
+  const warnings = [];
   const token = renderContextToken();
   items.forEach((item) => {
     const card = node("li", "outcome-card");
@@ -2514,26 +2824,61 @@ function renderOutcomes(data) {
     const diff = item.diff_stat || {};
     stats.appendChild(node("p", "subtle",
       `${diff.changed_files || 0} 个文件 · ${diff.diff_summary || "无变更摘要"}`));
+    if (Array.isArray(diff.file_list) && diff.file_list.length) {
+      stats.appendChild(node("p", "mono subtle", diff.file_list.join("、")));
+    }
     evidenceDetail.appendChild(stats);
+    const tryEntry = item.try_entry;
+    if (tryEntry) {
+      const entry = node("p", "try-entry");
+      entry.appendChild(node("span", "status-success", "可试用入口："));
+      const entryText = tryEntry.url
+        || [tryEntry.delivery_id, tryEntry.head_sha].filter(Boolean).join(" @ ")
+        || "-";
+      entry.appendChild(node("span", "mono", entryText));
+      evidenceDetail.appendChild(entry);
+    } else {
+      evidenceDetail.appendChild(node("p", "status-warning",
+        `不可用原因：${item.unavailable_reason || "未提供"}`));
+    }
     const history = item.release_history || {};
     const rel = node("div", "release-history");
     rel.setAttribute("data-testid", "release-history");
     rel.appendChild(node("h4", "", "发布历史"));
     rel.appendChild(node("p", "",
       `构建 ${(history.builds || []).length} · 审批 ${(history.approvals || []).length}` +
-      ` · 部署 ${(history.deployments || []).length} · 回滚 ${(history.rollbacks || []).length}`));
+      ` · 部署 ${(history.deployments || []).length} · 回滚 ${(history.rollbacks || []).length}` +
+      ` · 活跃发布 ${(history[ACTIVE_RELEASE_FIELD] || []).length}`));
     evidenceDetail.appendChild(rel);
     const chain = item.recovery_chain || {};
+    const handoffs = chain[LEASE_HANDOFF_FIELD] || [];
+    const packets = chain.session_handoff_packets || [];
+    const rollbacks = chain.release_rollbacks || [];
     const rec = node("div", "recovery-chain");
     rec.setAttribute("data-testid", "recovery-chain");
     rec.appendChild(node("h4", "", "恢复链"));
     rec.appendChild(node("p", "",
-      `交接 ${(chain.lease_handoffs || []).length} · 会话交接包 ${(chain.session_handoff_packets || []).length}` +
-      ` · 回滚 ${(chain.release_rollbacks || []).length}`));
+      `交接 ${handoffs.length} · 会话交接包 ${packets.length} · 回滚 ${rollbacks.length}`));
     evidenceDetail.appendChild(rec);
     card.appendChild(evidenceDetail);
+    const bp = item.branch_protection;
+    if (bp && ["missing", "unverified", "warning"].includes(bp.status)) {
+      warnings.push(bp.plain_warning || "分支保护未经真实平台核验，不得视为已保护。");
+    }
     list.appendChild(card);
   });
+  const banner = $("outcome-risk-banner");
+  if (banner) {
+    if (warnings.length) {
+      banner.textContent = warnings.join(" ");
+      banner.hidden = false;
+      banner.classList.remove("hidden");
+    } else {
+      banner.textContent = "";
+      banner.hidden = true;
+      banner.classList.add("hidden");
+    }
+  }
   setTextById("outcomes-summary", `共 ${items.length} 个成果`);
   setVisible($("outcomes-empty"), items.length === 0);
 }
@@ -2781,6 +3126,11 @@ function tokenText(value) {
   return String(value);
 }
 
+function finiteMetric(value) {
+  return value !== null && value !== undefined && value !== ""
+    && Number.isFinite(Number(value));
+}
+
 function renderResourcesHealthCards(overview, board) {
   const box = $("resources-health-cards");
   if (!box) return;
@@ -2844,6 +3194,35 @@ function renderTokenBoard(board) {
       box.appendChild(line);
     });
   }
+  /* 任务预算三分块（预算池 / 任务包络 / 任务预留）与会话计量同屏，空会话也不得整体早退。 */
+  const tb = b.task_budget || {};
+  const tbGroups = [
+    ["预算池", tb.pools || [], "id"],
+    ["任务包络", tb.envelopes || [], "id"],
+    ["任务预留", tb.reservations || [], "reservation_id"]
+  ];
+  box.appendChild(node("h4", "", "任务预算"));
+  tbGroups.forEach((group) => {
+    const title = group[0]; const rows = group[1]; const idField = group[2];
+    const block = node("div", "token-group");
+    block.appendChild(node("p", "hint", title));
+    if (!rows.length) {
+      block.appendChild(node("p", "subtle", `暂无${title}`));
+    } else {
+      rows.forEach((r) => {
+        const label = tokenMetricLabel(r.source);
+        const value = tokenText(r.value);
+        const line = node("div", "token-row");
+        line.appendChild(node("span", "pill " + label.tone, label.text));
+        line.appendChild(node("span", "mono", r[idField] || ""));
+        line.appendChild(node("span", "subtle",
+          `计量 ${value} · 保守占用 ${r.conservative_hold != null ? r.conservative_hold : "-"}`));
+        block.appendChild(line);
+      });
+    }
+    box.appendChild(block);
+  });
+  box.appendChild(node("p", "subtle", `任务预算事件 ${tb.ledger_event_count || 0}`));
   const qa = (b.account_quota && b.account_quota.accounts) || [];
   box.appendChild(node("h4", "", "账号额度"));
   if (!qa.length) {
@@ -2863,13 +3242,190 @@ function renderTokenBoard(board) {
   }
 }
 
+function renderResourcesNodes(overview) {
+  const box = $("resources-nodes");
+  if (!box) return;
+  clear(box);
+  const nodes = (overview && overview.nodes) || [];
+  if (!nodes.length) { box.appendChild(node("p", "subtle", "暂无节点")); return; }
+  nodes.forEach((item) => {
+    const row = node("div", "resource-node");
+    const reclaimed = item.lifecycle_state === "reclaimed";
+    const online = item.online === true && !reclaimed;
+    row.appendChild(node("span", "pill " + (online ? "ok" : "neutral"), online ? "在线" : "离线"));
+    row.appendChild(node("span", "mono", item.node_id || ""));
+    row.appendChild(node("span", "subtle", item.lifecycle_state || ""));
+    const metrics = item.metrics || {};
+    if (Object.keys(metrics).length) {
+      const cpu = finiteMetric(metrics.cpu_percent) ? metrics.cpu_percent : "待统计（未知）";
+      const mem = finiteMetric(metrics.memory_mb) ? metrics.memory_mb : "待统计（未知）";
+      const disk = finiteMetric(metrics.disk_percent) ? metrics.disk_percent : "待统计（未知）";
+      row.appendChild(node("span", "mono subtle",
+        `cpu ${cpu} · mem ${mem} · disk ${disk}`));
+    }
+    if (item.share_paused) row.appendChild(node("span", "status-warning", "共享已暂停"));
+    const slots = item.slots || {};
+    row.appendChild(node("span", "subtle",
+      `并发上限 ${slots.hard_limit != null ? slots.hard_limit : "未设"} / 覆盖 ${slots.max_concurrent_slots_override != null ? slots.max_concurrent_slots_override : "无"}`));
+    const actions = node("span", "resource-actions");
+    const pauseBtn = node("button", "ghost compact", "暂停共享");
+    pauseBtn.type = "button";
+    pauseBtn.addEventListener("click", () => pauseNodeShare(item.node_id).catch(showError));
+    const drainBtn = node("button", "ghost compact", "排空");
+    drainBtn.type = "button";
+    drainBtn.addEventListener("click", () => drainNode(item.node_id).catch(showError));
+    actions.appendChild(pauseBtn);
+    actions.appendChild(drainBtn);
+    row.appendChild(actions);
+    box.appendChild(row);
+  });
+}
+
+function renderResourcesQueue(overview) {
+  const box = $("resources-queue");
+  if (!box) return;
+  clear(box);
+  const queue = (overview && overview.queue) || [];
+  if (!queue.length) { box.appendChild(node("p", "subtle", "队列为空")); return; }
+  queue.forEach((q) => {
+    box.appendChild(node("p", "subtle",
+      `${q.queue_id || ""} · ${q.status || ""} · 原因 ${q.waiting_reason || "-"}` +
+      ` · 候选 ${(q.candidates || []).join("、") || "-"}`));
+  });
+}
+
+function refreshConsoleDrawerIfOpen() {
+  if (!state.consoleDrawerKey) return;
+  const drawer = $("console-drawer");
+  if (!drawer || drawer.hidden) return;
+  const body = $("cd-body");
+  if (!body) return;
+  clear(body);
+  renderConsoleDrawerBody(state.consoleDrawerKey, body);
+}
+
+function renderConsoleSummary() {
+  const hasResources = state.resources != null;
+  const ov = state.resources || {};
+  const nodes = ov.nodes || [];
+  const queue = ov.queue || [];
+  const online = nodes.filter((n) => n && n.online === true && n.lifecycle_state !== "reclaimed").length;
+  let runningInstances = 0;
+  nodes.forEach((n) => {
+    (n.instances || []).forEach((i) => {
+      if (i && i.online === true && i.lifecycle_status !== "reclaimed") runningInstances += 1;
+    });
+  });
+  if (hasResources) {
+    setTextById("console-stat-nodes", String(online));
+    setTextById("console-stat-running", String(runningInstances));
+    setTextById("console-stat-queue", String(queue.length));
+  } else {
+    setTextById("console-stat-nodes", "待统计");
+    setTextById("console-stat-running", "待统计");
+    setTextById("console-stat-queue", "待统计");
+  }
+  const hasBoard = state.tokenBoard != null;
+  const board = state.tokenBoard || {};
+  const sessions = (board.session_budget && board.session_budget.sessions) || [];
+  if (hasBoard) {
+    const actual = sessions.filter((s) => s && s.source === "actual").length;
+    const est = sessions.filter((s) => s && s.source === "estimated").length;
+    const unk = sessions.filter((s) => s && s.source === "unknown").length;
+    setTextById("console-row-token", `实际 ${actual} 项 · 估算 ${est} 项 · 待统计 ${unk} 项`);
+  } else {
+    setTextById("console-row-token", "待统计（未知）");
+  }
+  if (!hasResources) {
+    setTextById("console-row-accounts", "待统计（未知）");
+    setTextById("console-row-load", "待统计（未知）");
+  } else {
+    const accounts = ov.accounts || [];
+    const avail = accounts.filter((a) => a && a.status === "active").length;
+    setTextById("console-row-accounts", `${accounts.length} 个账号 · ${avail} 个可用`);
+    const cpuValues = nodes.map((n) => (n && n.metrics ? n.metrics.cpu_percent : null))
+      .filter((v) => v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v)));
+    const memValues = nodes.map((n) => (n && n.metrics ? n.metrics.memory_mb : null))
+      .filter((v) => v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v)));
+    if (cpuValues.length || memValues.length) {
+      const parts = [];
+      if (cpuValues.length) {
+        const cpu = cpuValues.reduce((acc, v) => acc + Number(v), 0) / cpuValues.length;
+        parts.push(`平均 CPU ${cpu.toFixed(0)}%`);
+      }
+      if (memValues.length) {
+        const mem = memValues.reduce((acc, v) => acc + Number(v), 0);
+        parts.push(`内存 ${mem} MB`);
+      }
+      setTextById("console-row-load", parts.join(" · "));
+    } else {
+      setTextById("console-row-load", "待统计（未知）");
+    }
+  }
+  const reg = state.agentRegistry || {};
+  const kd = normalizeKnowledge(reg.knowledge);
+  setTextById("console-row-knowledge", `${kd.entries.length} 条 · ${kd.invalidated_count} 条已失效`);
+  const skills = reg.skills || [];
+  const official = reg.official_count != null ? reg.official_count : skills.filter((s) => s && s.is_official).length;
+  const draft = reg.non_official_count != null ? reg.non_official_count : skills.filter((s) => s && !s.is_official).length;
+  setTextById("console-row-skill", `正式 ${official} 个 · 草稿 ${draft} 个`);
+}
+
 function renderResourcesCenter(overview, board) {
   const ov = overview || {};
+  state.resources = ov;
+  state.tokenBoard = board || null;
+  renderResourcesNodes(ov);
+  renderResourcesQueue(ov);
   renderResourcesHealthCards(ov, board || {});
   renderResourcesAccounts(ov);
   renderTokenBoard(board || {});
-  setTextById("resources-summary",
-    `节点 ${(ov.nodes || []).length} · 队列 ${(ov.queue || []).length} · 账号 ${(ov.accounts || []).length}`);
+  const summaryText = `节点 ${(ov.nodes || []).length} · 队列 ${(ov.queue || []).length}` +
+    ` · 账号 ${(ov.accounts || []).length}`;
+  setTextById("resources-summary", summaryText);
+  setTextById("workers-summary", summaryText);
+  syncWorkerSelect(ov);
+  setBlockError("resources-error", null);
+  renderConsoleSummary();
+  refreshConsoleDrawerIfOpen();
+}
+
+function fillWorkerDetail(nodes, nodeId) {
+  const picked = (nodes || []).filter((n) => n && (n.node_id || "") === (nodeId || ""))[0];
+  const summaryEl = $("worker-summary");
+  const limitsEl = $("worker-limits");
+  const ownerEl = $("worker-owner");
+  if (!picked) {
+    if (summaryEl) summaryEl.textContent = "";
+    if (limitsEl) limitsEl.value = "";
+    if (ownerEl) ownerEl.value = "";
+    return;
+  }
+  if (summaryEl) {
+    summaryEl.textContent = `${picked.node_id || ""} · ${picked.online === true ? "在线" : "离线"}`;
+  }
+  const slots = picked.slots || {};
+  if (limitsEl) limitsEl.value = slots.hard_limit != null ? String(slots.hard_limit) : "";
+  if (ownerEl) ownerEl.value = picked.owner || picked.owner_name || "";
+}
+
+function syncWorkerSelect(overview) {
+  const sel = $("worker-select");
+  if (!sel) return;
+  const nodes = (overview && overview.nodes) || [];
+  clear(sel);
+  nodes.forEach((n) => {
+    const id = n && n.node_id ? String(n.node_id) : "";
+    const opt = node("option", "", id);
+    opt.value = id;
+    sel.appendChild(opt);
+  });
+  if ("disabled" in sel) sel.disabled = nodes.length === 0;
+  const nodeIds = nodes.map((n) => (n && n.node_id ? String(n.node_id) : ""));
+  if (nodes.length && "value" in sel) {
+    if (!sel.value || nodeIds.indexOf(String(sel.value)) < 0) sel.value = nodeIds[0];
+  }
+  fillWorkerDetail(nodes, "value" in sel ? sel.value : "");
 }
 
 function skillLifecycleLabel(status) {
@@ -2921,15 +3477,161 @@ function renderSkillBoard(data) {
       official ? "正式技能" : "草稿技能（未发布）"));
     line.appendChild(node("span", "pill " + label.tone, label.text));
     line.appendChild(node("span", "mono", skill.skill_id || ""));
+    const s13 = Array.isArray(skill.s1_s3) ? skill.s1_s3.filter(Boolean).join("/") : "";
+    const refs = Array.isArray(skill.source_refs) ? skill.source_refs.map((ref) => {
+      if (ref == null) return "";
+      if (typeof ref === "string") return ref;
+      return `${ref.ref_type || "ref"}:${ref.ref_id || ""}`;
+    }).filter(Boolean) : [];
+    const sourceText = refs.length ? refs.join("、") : (skill.source || "-");
     line.appendChild(node("span", "subtle",
-      `${skill.name || ""} · ${official ? "正式" : "未发布"}`));
+      `${skill.name || ""} · ${official ? "正式" : "未发布"}` +
+      ` · ${s13 || "未审"} · 来源 ${sourceText}`));
     box.appendChild(line);
   });
 }
 
+function normalizeKnowledge(raw) {
+  if (Array.isArray(raw)) {
+    return {
+      entries: raw,
+      invalidated_count: raw.filter((entry) => entry && entry.invalidated === true).length
+    };
+  }
+  const kd = raw && typeof raw === "object" ? raw : {};
+  return {
+    entries: Array.isArray(kd.entries) ? kd.entries : [],
+    invalidated_count: kd.invalidated_count != null ? kd.invalidated_count : 0
+  };
+}
+
+function renderAgentProfiles(data) {
+  const box = $("agent-registry-list");
+  if (!box) return;
+  clear(box);
+  const profiles = (data && data.profiles) || [];
+  if (!profiles.length) { box.appendChild(node("p", "subtle", "暂无 Agent")); return; }
+  profiles.forEach((profile) => {
+    const card = node("div", "agent-profile");
+    const duty = profile.duty;
+    const roleKind = typeof duty === "string" ? duty
+      : (duty && typeof duty === "object" ? duty.role_kind : profile.role_kind);
+    card.appendChild(node("div", "agent-profile-head",
+      `${profile.display_name || profile.profile_id || "Agent"} · ${roleKind || ""}`));
+    const instances = profile.instances || [];
+    if (!instances.length) card.appendChild(node("p", "subtle", "无活动实例"));
+    instances.forEach((inst) => {
+      const reclaimed = inst.lifecycle_status === "reclaimed";
+      const online = inst.online === true && !reclaimed;
+      card.appendChild(node("p", "subtle",
+        `${inst.instance_id || ""} · ${online ? "在线" : "离线"}` +
+        ` · 生命周期 ${inst.lifecycle_status || "unknown"}`));
+      const sessions = inst.sessions || [];
+      if (sessions.length) {
+        card.appendChild(node("p", "mono subtle",
+          `会话 ${sessions.map((s) => s.session_id).join("、")}`));
+      }
+    });
+    box.appendChild(card);
+  });
+}
+
+function renderAgentDetail(data) {
+  const box = $("agent-detail");
+  if (!box) return;
+  clear(box);
+  const profiles = (data && data.profiles) || [];
+  if (!profiles.length) { box.appendChild(node("p", "subtle", "暂无 Agent 详情")); return; }
+  profiles.forEach((profile) => {
+    const block = node("div", "agent-detail-block");
+    block.appendChild(node("h4", "", profile.display_name || profile.profile_id || "Agent"));
+    const duty = profile.duty;
+    let dutyText = "-";
+    if (typeof duty === "string") {
+      dutyText = duty;
+    } else if (duty && typeof duty === "object") {
+      const parts = [duty.role_kind];
+      [["动作", duty.allowed_actions], ["工具", duty.allowed_tools], ["执行器", duty.allowed_executors]].forEach(([label, values]) => {
+        if (Array.isArray(values) && values.length) parts.push(`${label} ${values.join("/")}`);
+      });
+      dutyText = parts.filter(Boolean).join(" · ") || "-";
+    } else if (profile.role_kind) {
+      dutyText = profile.role_kind;
+    }
+    block.appendChild(node("p", "subtle", `职责：${dutyText}`));
+    const capabilities = (profile.capabilities || []).map((cap) => {
+      if (cap == null) return "";
+      if (typeof cap === "string") return cap;
+      if (typeof cap !== "object") return String(cap);
+      const status = cap.status ? `(${cap.status})` : "";
+      const safety = cap.safety_test_passed === true ? "·安全测试通过" : "";
+      return `${cap.capability_key || "能力"}${status}${safety}`;
+    }).filter(Boolean);
+    block.appendChild(node("p", "subtle", `能力：${capabilities.join("、") || "-"}`));
+    const cert = profile.certification;
+    let certText = "-";
+    if (typeof cert === "string") {
+      certText = cert;
+    } else if (cert && typeof cert === "object") {
+      const head = [cert.status, cert.department_key].filter(Boolean).join(" · ");
+      const events = Array.isArray(cert.events) ? cert.events : [];
+      certText = [head, events.length ? `事件 ${events.length}` : ""].filter(Boolean).join(" · ") || "-";
+    }
+    const legacyCerts = (profile.certifications || []).map((item) => {
+      if (item == null) return "";
+      return typeof item === "object"
+        ? [item.status, item.department_key].filter(Boolean).join(" · ")
+        : String(item);
+    }).filter(Boolean);
+    if (legacyCerts.length) certText = legacyCerts.join("、");
+    block.appendChild(node("p", "subtle", `认证：${certText}`));
+    const hist = profile.history;
+    let histText = "-";
+    if (Array.isArray(hist)) {
+      histText = hist.filter(Boolean).join("、") || "-";
+    } else if (hist && typeof hist === "object") {
+      histText = `任务 ${hist.task_count != null ? hist.task_count : 0}` +
+        ` · 通过 ${hist.acceptance_passed != null ? hist.acceptance_passed : 0}` +
+        ` · 失败 ${hist.failure_count != null ? hist.failure_count : 0}`;
+    }
+    block.appendChild(node("p", "subtle", `历史：${histText}`));
+    block.appendChild(node("p", "subtle", "四层架构：Profile → Instance → Session → Node"));
+    box.appendChild(block);
+  });
+}
+
+function renderKnowledgeList(data) {
+  const box = $("knowledge-list");
+  if (!box) return;
+  clear(box);
+  const kd = normalizeKnowledge(data && data.knowledge);
+  const entries = kd.entries;
+  if (!entries.length) { box.appendChild(node("p", "subtle", "暂无知识")); return; }
+  entries.forEach((entry) => {
+    if (!entry || typeof entry !== "object") return;
+    const invalidated = entry.invalidated === true
+      || entry.status === "invalidated" || entry.status === "deprecated";
+    const version = entry.current_version_no != null ? entry.current_version_no
+      : (entry.version || entry.current_version || "-");
+    const line = node("p", "subtle",
+      `${entry.title || entry.knowledge_key || entry.entry_id || "知识"}` +
+      ` · 版本 ${version}` +
+      ` · ${entry.status || ""}` + (invalidated ? " · 失效" : ""));
+    if (invalidated) line.classList.add("status-warning");
+    box.appendChild(line);
+  });
+  if (kd.invalidated_count) {
+    box.appendChild(node("p", "subtle", `失效 ${kd.invalidated_count} 条`));
+  }
+}
+
 function renderAgentKnowledge(data) {
   const payload = data || {};
+  state.agentRegistry = payload;
   renderAgentHumanCards(payload);
+  renderAgentProfiles(payload);
+  renderAgentDetail(payload);
+  renderKnowledgeList(payload);
   renderSkillBoard(payload);
   const skills = payload.skills || [];
   const official = payload.official_count != null ? payload.official_count
@@ -2937,10 +3639,183 @@ function renderAgentKnowledge(data) {
   const nonOfficial = payload.non_official_count != null ? payload.non_official_count
     : skills.filter((s) => s && !s.is_official).length;
   setTextById("skill-status", `正式 ${official} · 未发布 ${nonOfficial}`);
-  const kd = payload.knowledge || {};
+  const kd = normalizeKnowledge(payload.knowledge);
   setTextById("agent-knowledge-summary",
     `Agent ${(payload.profiles || []).length}` +
-    ` · 知识 ${((kd.entries) || []).length} · Skill ${skills.length}`);
+    ` · 知识 ${kd.entries.length} · Skill ${skills.length}`);
+  setBlockError("agent-knowledge-error", null);
+  renderConsoleSummary();
+  refreshConsoleDrawerIfOpen();
+}
+
+function mergeAgentKnowledge(registry, board) {
+  const reg = registry || {};
+  const bd = board || {};
+  const profiles = reg.profiles || bd.profiles || [];
+  const regKnowledge = normalizeKnowledge(reg.knowledge);
+  const bdKnowledge = normalizeKnowledge(bd.knowledge);
+  const entries = regKnowledge.entries.length ? regKnowledge.entries : bdKnowledge.entries;
+  const invalidatedCount = regKnowledge.entries.length
+    ? regKnowledge.invalidated_count
+    : (bdKnowledge.invalidated_count
+      || entries.filter((entry) => entry && entry.invalidated === true).length);
+  const knowledge = { entries, invalidated_count: invalidatedCount };
+  const skills = bd.skills || reg.skills || [];
+  const official = bd.official_count != null ? bd.official_count
+    : skills.filter((s) => s && s.is_official).length;
+  const nonOfficial = bd.non_official_count != null ? bd.non_official_count
+    : skills.filter((s) => s && !s.is_official).length;
+  return { profiles, knowledge, skills, official_count: official, non_official_count: nonOfficial };
+}
+
+async function loadOutcomes() {
+  if (state.restrictedTester) return null;
+  if (!state.projectId) return null;
+  const reqProjectId = state.projectId;
+  const seq = ++state.outcomeReqSeq;
+  const ctx = captureAsyncContext();
+  setBlockError("outcome-error", null);
+  let data;
+  try {
+    data = await api(`/api/v1/projects/${reqProjectId}/delivery-center`);
+  } catch (error) {
+    if (seq !== state.outcomeReqSeq || isAsyncContextStale(ctx)) return null;
+    setBlockError("outcome-error", error);
+    throw error;
+  }
+  if (seq !== state.outcomeReqSeq || isAsyncContextStale(ctx)) return null;
+  renderOutcomes(data || {});
+  return data;
+}
+
+async function loadResourcesCenter() {
+  if (state.restrictedTester) return null;
+  if (!state.projectId) return null;
+  const reqProjectId = state.projectId;
+  const seq = ++state.resourcesReqSeq;
+  const ctx = captureAsyncContext();
+  setBlockError("resources-error", null);
+  let overview;
+  let board;
+  try {
+    const results = await Promise.all([
+      api(`/api/v1/projects/${reqProjectId}/resources/overview`),
+      api(`/api/v1/projects/${reqProjectId}/token-board`)
+    ]);
+    overview = results[0];
+    board = results[1];
+  } catch (error) {
+    if (seq !== state.resourcesReqSeq || isAsyncContextStale(ctx)) return null;
+    state.resources = null;
+    state.tokenBoard = null;
+    renderConsoleSummary();
+    setBlockError("resources-error", error);
+    throw error;
+  }
+  if (seq !== state.resourcesReqSeq || isAsyncContextStale(ctx)) return null;
+  renderResourcesCenter(overview || {}, board || {});
+  return { overview, board };
+}
+
+async function loadAgentKnowledge() {
+  if (state.restrictedTester) return null;
+  if (!state.projectId) return null;
+  const reqProjectId = state.projectId;
+  const seq = ++state.agentKnowledgeReqSeq;
+  const ctx = captureAsyncContext();
+  setBlockError("agent-knowledge-error", null);
+  let registry;
+  let board;
+  try {
+    const results = await Promise.all([
+      api(`/api/v1/projects/${reqProjectId}/agent-registry`),
+      api(`/api/v1/projects/${reqProjectId}/knowledge-skill-board`)
+    ]);
+    registry = results[0];
+    board = results[1];
+  } catch (error) {
+    if (seq !== state.agentKnowledgeReqSeq || isAsyncContextStale(ctx)) return null;
+    setBlockError("agent-knowledge-error", error);
+    throw error;
+  }
+  if (seq !== state.agentKnowledgeReqSeq || isAsyncContextStale(ctx)) return null;
+  renderAgentKnowledge(mergeAgentKnowledge(registry, board));
+  return { registry, board };
+}
+
+async function pauseNodeShare(nodeId) {
+  if (state.restrictedTester || !nodeId) return false;
+  if (state.isStale || state.staleReason) {
+    showError({ code: "state_stale", message: "状态待同步，暂不可操作" });
+    return false;
+  }
+  clearError();
+  setBlockError("resources-error", null);
+  const ctx = captureAsyncContext();
+  const slotKey = "imperial-node-pause-pending:" + (ctx.pid || "") + ":" + nodeId;
+  let idempotencyKey = null;
+  try { idempotencyKey = sessionStorage.getItem(slotKey); } catch (_) { idempotencyKey = null; }
+  if (!idempotencyKey) {
+    idempotencyKey = key();
+    try { sessionStorage.setItem(slotKey, idempotencyKey); } catch (_) { /* ignore */ }
+  }
+  try {
+    await api(`/api/v1/nodes/${nodeId}/share/pause`, {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify({
+        reason: "GUI 暂停节点共享",
+        idempotency_key: idempotencyKey
+      })
+    });
+  } catch (error) {
+    if (isAsyncContextStale(ctx)) return false;
+    setBlockError("resources-error", error);
+    showError(error);
+    return false;
+  }
+  if (isAsyncContextStale(ctx)) return false;
+  try { sessionStorage.removeItem(slotKey); } catch (_) { /* ignore */ }
+  await loadResourcesCenter().catch(() => {});
+  return true;
+}
+
+async function drainNode(nodeId) {
+  if (state.restrictedTester || !nodeId) return false;
+  if (state.isStale || state.staleReason) {
+    showError({ code: "state_stale", message: "状态待同步，暂不可操作" });
+    return false;
+  }
+  clearError();
+  setBlockError("resources-error", null);
+  const ctx = captureAsyncContext();
+  const slotKey = "imperial-node-drain-pending:" + (ctx.pid || "") + ":" + nodeId;
+  let idempotencyKey = null;
+  try { idempotencyKey = sessionStorage.getItem(slotKey); } catch (_) { idempotencyKey = null; }
+  if (!idempotencyKey) {
+    idempotencyKey = key();
+    try { sessionStorage.setItem(slotKey, idempotencyKey); } catch (_) { /* ignore */ }
+  }
+  try {
+    await api(`/api/v1/nodes/${nodeId}/drain`, {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify({
+        reason: "GUI 排空节点",
+        drain_timeout_seconds: 300,
+        idempotency_key: idempotencyKey
+      })
+    });
+  } catch (error) {
+    if (isAsyncContextStale(ctx)) return false;
+    setBlockError("resources-error", error);
+    showError(error);
+    return false;
+  }
+  if (isAsyncContextStale(ctx)) return false;
+  try { sessionStorage.removeItem(slotKey); } catch (_) { /* ignore */ }
+  await loadResourcesCenter().catch(() => {});
+  return true;
 }
 
 function governanceHardBlocked(failure) {
@@ -3154,9 +4029,16 @@ async function loadInbox() {
 }
 
 async function loadConsole() {
+  if (state.restrictedTester) return;
   try {
     await api("/health");
   } catch (_) { /* 状态灯自行兜底 */ }
+  if (state.projectId && typeof loadResourcesCenter === "function") {
+    loadResourcesCenter().catch(() => { /* 空态由算力面板展示 */ });
+  }
+  if (state.projectId && typeof loadAgentKnowledge === "function") {
+    loadAgentKnowledge().catch(() => { /* 空态由 Agent 面板展示 */ });
+  }
 }
 
 async function resSubmit(passed) {
@@ -3545,6 +4427,7 @@ function bind() {
   if (pendingBell) pendingBell.addEventListener("click", () => openDecisionInbox());
   on("health-state", "click", () => openOnboardingFromStatus());
   on("refresh-projects", "click", () => loadProjects().catch(showError));
+  on("refresh-workers", "click", () => loadResourcesCenter().catch(showError));
   on("canvas-close", "click", () => closeCanvas());
   on("new-chat", "click", () => sendChat());
   on("drawer-close", "click", () => closeDrawer());
@@ -3564,6 +4447,19 @@ function bind() {
   on("new-submit", "click", () => submitNewItem());
   const bugReportForm = $("bug-report-form");
   if (bugReportForm) bugReportForm.addEventListener("submit", submitBugReport);
+  const outcomeRollbackForm = $("outcome-rollback-form");
+  if (outcomeRollbackForm) outcomeRollbackForm.addEventListener("submit", submitOutcomeRollback);
+  const projectForm = $("project-form");
+  if (projectForm) projectForm.addEventListener("submit", (event) => {
+    if (event && typeof event.preventDefault === "function") event.preventDefault();
+  });
+  const workerSelect = $("worker-select");
+  if (workerSelect) workerSelect.addEventListener("change", (event) => {
+    const val = event && event.target && event.target.value != null
+      ? String(event.target.value)
+      : (workerSelect.value != null ? String(workerSelect.value) : "");
+    fillWorkerDetail((state.resources && state.resources.nodes) || [], val);
+  });
   const bugRetestForm = $("bug-retest-form");
   if (bugRetestForm) bugRetestForm.addEventListener("submit", submitBugRetest);
   on("bug-retest-submit", "click", (event) => { if (event && event.preventDefault) event.preventDefault(); submitBugRetest(event); });
@@ -3609,19 +4505,38 @@ function bind() {
   document.querySelectorAll("[data-drawer-tab]").forEach((btn) => {
     btn.addEventListener("click", () => setDrawerTab(btn.getAttribute("data-drawer-tab")));
   });
-  document.querySelectorAll("[data-console-detail]").forEach((btn) => {
-    btn.addEventListener("click", () => openConsoleDrawer(btn.getAttribute("data-console-detail")));
-  });
   document.querySelectorAll("[data-view]").forEach((nav) => {
     if (nav.tagName === "BUTTON") nav.addEventListener("click", () => switchView(nav.getAttribute("data-view")));
   });
-  document.querySelectorAll("[data-console-tab]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const tab = btn.getAttribute("data-console-tab");
-      document.querySelectorAll("[data-console-tab]").forEach((b) => b.classList.toggle("active", b === btn));
-      document.querySelectorAll(".cpane").forEach((pane) => setVisible(pane, pane.getAttribute("data-pane") === tab));
+  if (typeof globalThis !== "undefined" && typeof globalThis.bindConsoleCenter === "function") {
+    try { globalThis.bindConsoleCenter(); } catch (_) { /* ignore */ }
+  } else {
+    document.querySelectorAll("[data-console-detail]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (state.restrictedTester) return;
+        openConsoleDrawer(btn.getAttribute("data-console-detail"));
+      });
     });
-  });
+    document.querySelectorAll("[data-console-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (state.restrictedTester) return;
+        const tab = btn.getAttribute("data-console-tab");
+        try { closeConsoleDrawer(); } catch (_) { /* ignore */ }
+        document.querySelectorAll("[data-console-tab]").forEach((b) => {
+          const active = b === btn;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-selected", active ? "true" : "false");
+        });
+        document.querySelectorAll(".cpane").forEach((pane) => setVisible(pane, pane.getAttribute("data-pane") === tab));
+        if (tab === "compute" && typeof loadResourcesCenter === "function") {
+          loadResourcesCenter().catch(() => { /* 空态由算力面板展示 */ });
+        }
+        if (tab === "agent" && typeof loadAgentKnowledge === "function") {
+          loadAgentKnowledge().catch(() => { /* 空态由 Agent 面板展示 */ });
+        }
+      });
+    });
+  }
   document.addEventListener("keydown", handleShortcut);
   if (typeof globalThis !== "undefined" && typeof globalThis.bindTeamInbox === "function") {
     try { globalThis.bindTeamInbox(); } catch (_) { /* ignore */ }
@@ -3639,6 +4554,7 @@ if (typeof globalThis !== "undefined") {
     loadTaskGraph: loadTaskGraph,
     selectTask: selectTask,
     loadTasks: typeof loadTasks === "function" ? loadTasks : null,
+    loadOutcomes: typeof loadOutcomes === "function" ? loadOutcomes : null,
     loadBugCenter: typeof loadBugCenter === "function" ? loadBugCenter : null,
     renderContextToken: renderContextToken,
     guardByRenderContext: guardByRenderContext

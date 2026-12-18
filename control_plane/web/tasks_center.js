@@ -47,8 +47,15 @@
       globalThis.loadTaskBoard().catch(function () { /* 状态由任务中台横幅呈现 */ });
     } else if (tab === "bug" && typeof globalThis.loadBugCenter === "function") {
       globalThis.loadBugCenter().catch(function () { /* 空态由 Bug 中心展示 */ });
-    } else if (tab === "delivery" && typeof globalThis.loadTasks === "function") {
-      globalThis.loadTasks().catch(function () { /* 空态由成果列表展示 */ });
+    } else if (tab === "delivery") {
+      if (typeof globalThis.loadOutcomes === "function") {
+        globalThis.loadOutcomes().catch(function () { /* 空态由成果列表展示 */ });
+      } else if (typeof globalThis.IHTasksCenter !== "undefined"
+          && typeof globalThis.IHTasksCenter.loadOutcomes === "function") {
+        globalThis.IHTasksCenter.loadOutcomes().catch(function () { /* 空态由成果列表展示 */ });
+      } else if (typeof globalThis.loadTasks === "function") {
+        globalThis.loadTasks().catch(function () { /* 空态由成果列表展示 */ });
+      }
     }
   }
 

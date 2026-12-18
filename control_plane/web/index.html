@@ -351,8 +351,10 @@
           </section>
 
           <section id="tasks-pane-delivery" class="tasks-pane" data-tasks-pane="delivery" hidden aria-label="工程交付">
-            <section id="outcomes-pane" class="outcomes-pane" aria-label="成果与交付">
-              <p id="outcomes-summary" class="outcomes-summary muted"></p>
+            <section id="view-outcomes" class="outcomes-pane" aria-label="成果与交付">
+              <p id="outcomes-summary" class="outcomes-summary muted" aria-live="polite"></p>
+              <p id="outcome-error" class="block-error" role="alert" hidden></p>
+              <div id="outcome-risk-banner" class="risk-banner" role="alert" hidden></div>
               <ul id="outcome-list" class="outcome-list"></ul>
               <div id="outcomes-empty" class="empty-state">暂时没有可展示的成果。</div>
               <template id="outcome-card-template">
@@ -382,6 +384,7 @@
                   <label class="field"><span>目标环境</span><input id="outcome-rollback-env" value="staging"></label>
                   <label class="field"><span>退回原因</span><textarea id="outcome-rollback-reason" rows="2"></textarea></label>
                   <label class="field"><span>回滚引用</span><input id="outcome-rollback-ref"></label>
+                  <button type="submit" id="outcome-rollback-submit" class="btn ghost compact">确认退回</button>
                 </form>
               </div>
             </section>
@@ -400,87 +403,100 @@
           </div>
           <div class="console-body">
             <section class="cpane" data-pane="compute" id="pane-compute">
-              <div class="stat-row">
-                <button class="stat stat-btn" type="button" data-console-detail="nodes" aria-label="查看节点在线详情">
-                  <span class="stat-num">5</span><span class="stat-label">节点在线</span><span class="stat-go" aria-hidden="true">›</span>
-                </button>
-                <button class="stat stat-btn" type="button" data-console-detail="nodes" aria-label="查看运行中详情">
-                  <span class="stat-num">2</span><span class="stat-label">运行中</span><span class="stat-go" aria-hidden="true">›</span>
-                </button>
-                <button class="stat stat-btn" type="button" data-console-detail="nodes" aria-label="查看队列等待详情">
-                  <span class="stat-num">3</span><span class="stat-label">队列等待</span><span class="stat-go" aria-hidden="true">›</span>
-                </button>
-              </div>
-              <div class="panel">
-                <button class="panel-row row-btn" type="button" data-console-detail="token">
-                  <span>Token 用量</span>
-                  <span class="row-right"><span class="muted">实际 12.4 万 · 估算 1.8 万 · <span class="pill">待统计 1 项</span></span><span class="row-go" aria-hidden="true">›</span></span>
-                </button>
-                <button class="panel-row row-btn" type="button" data-console-detail="accounts">
-                  <span>账号池</span>
-                  <span class="row-right"><span class="muted">3 个账号 · 2 个可用</span><span class="row-go" aria-hidden="true">›</span></span>
-                </button>
-                <button class="panel-row row-btn" type="button" data-console-detail="nodes">
-                  <span>节点负载</span>
-                  <span class="row-right"><span class="muted">CPU 42% · 内存 58%</span><span class="row-go" aria-hidden="true">›</span></span>
-                </button>
-              </div>
-              <div class="panel">
-                <p id="resources-plain-guide" class="hint">机器忙不忙、有没有排队、额度还剩多少，一眼看清。</p>
-                <div class="resources-health-cards" data-testid="resources-health-cards">
-                  <div class="resources-health-card"><h4>机器忙不忙</h4><p>共 5 台 · 在线 5 台</p></div>
-                  <div class="resources-health-card"><h4>有没有在排队</h4><p>现在没有排队</p></div>
-                  <div class="resources-health-card"><h4>额度还剩多少</h4><p>待统计（未知）</p></div>
+              <section id="view-workers" class="workers-view" aria-label="算力与配额">
+                <p id="workers-summary" class="block-summary muted" aria-live="polite"></p>
+                <p id="resources-error" class="block-error" role="alert" hidden></p>
+                <div class="stat-row">
+                  <button class="stat stat-btn" type="button" data-console-detail="nodes" aria-label="查看节点在线详情">
+                    <span class="stat-num" id="console-stat-nodes">0</span><span class="stat-label">节点在线</span><span class="stat-go" aria-hidden="true">›</span>
+                  </button>
+                  <button class="stat stat-btn" type="button" data-console-detail="nodes" aria-label="查看运行中详情">
+                    <span class="stat-num" id="console-stat-running">0</span><span class="stat-label">运行中</span><span class="stat-go" aria-hidden="true">›</span>
+                  </button>
+                  <button class="stat stat-btn" type="button" data-console-detail="nodes" aria-label="查看队列等待详情">
+                    <span class="stat-num" id="console-stat-queue">0</span><span class="stat-label">队列等待</span><span class="stat-go" aria-hidden="true">›</span>
+                  </button>
                 </div>
-                <div class="pro-detail worker-pro-config" data-testid="worker-pro-config">
-                  <h4>专业配置</h4>
-                  <label class="field"><span>并发硬上限</span><input id="worker-limits" placeholder="并发硬上限"></label>
-                  <label class="field"><span>节点负责人</span><input id="worker-owner" placeholder="节点负责人"></label>
+                <div class="panel">
+                  <button class="panel-row row-btn" type="button" data-console-detail="token">
+                    <span>Token 用量</span>
+                    <span class="row-right"><span class="muted" id="console-row-token">待统计（未知）</span><span class="row-go" aria-hidden="true">›</span></span>
+                  </button>
+                  <button class="panel-row row-btn" type="button" data-console-detail="accounts">
+                    <span>账号池</span>
+                    <span class="row-right"><span class="muted" id="console-row-accounts">待统计</span><span class="row-go" aria-hidden="true">›</span></span>
+                  </button>
+                  <button class="panel-row row-btn" type="button" data-console-detail="nodes">
+                    <span>节点负载</span>
+                    <span class="row-right"><span class="muted" id="console-row-load">待统计（未知）</span><span class="row-go" aria-hidden="true">›</span></span>
+                  </button>
                 </div>
-                <div id="resources-token-board" class="resources-token-board"></div>
-                <div id="resources-accounts" class="resources-accounts"></div>
-              </div>
+                <div class="panel">
+                  <p id="resources-plain-guide" class="hint">机器忙不忙、有没有排队、额度还剩多少，一眼看清。</p>
+                  <div class="resources-health-cards" id="resources-health-cards" data-testid="resources-health-cards">
+                    <div class="resources-health-card"><h4>机器忙不忙</h4><p>待统计</p></div>
+                    <div class="resources-health-card"><h4>有没有在排队</h4><p>待统计</p></div>
+                    <div class="resources-health-card"><h4>额度还剩多少</h4><p>待统计（未知）</p></div>
+                  </div>
+                  <div class="worker-ops">
+                    <button id="refresh-workers" type="button" class="ghost compact">刷新节点</button>
+                    <select id="worker-select" aria-label="选择节点"></select>
+                    <p id="worker-summary" class="subtle"></p>
+                    <div id="worker-instances" class="worker-instances"></div>
+                    <div id="worker-create-advanced" class="worker-create-advanced" hidden></div>
+                  </div>
+                  <div class="pro-detail worker-pro-config" data-testid="worker-pro-config">
+                    <h4>专业配置</h4>
+                    <div id="worker-form" class="worker-form">
+                      <label class="field"><span>并发硬上限</span><input id="worker-limits" placeholder="并发硬上限" disabled readonly></label>
+                      <label class="field"><span>节点负责人</span><input id="worker-owner" placeholder="节点负责人" disabled readonly></label>
+                    </div>
+                  </div>
+                  <div class="resources-lists">
+                    <div id="resources-nodes" class="resources-nodes" data-testid="resources-nodes"></div>
+                    <div id="resources-queue" class="resources-queue" data-testid="resources-queue"></div>
+                    <div id="resources-token-board" class="resources-token-board" data-testid="resources-token-board"></div>
+                    <div id="resources-accounts" class="resources-accounts" data-testid="resources-accounts"></div>
+                  </div>
+                </div>
+              </section>
             </section>
             <section class="cpane" data-pane="agent" id="pane-agent" hidden>
-              <div class="panel">
-                <button class="panel-row row-btn" type="button" data-console-detail="agent-dev">
-                  <span>研发小助手</span>
-                  <span class="row-right"><span class="muted">在线 · 2 个运行实例</span><span class="row-go" aria-hidden="true">›</span></span>
-                </button>
-                <button class="panel-row row-btn" type="button" data-console-detail="agent-review">
-                  <span>审查助手</span>
-                  <span class="row-right"><span class="muted">在线 · 1 个运行实例</span><span class="row-go" aria-hidden="true">›</span></span>
-                </button>
-              </div>
-              <div class="panel">
-                <button class="panel-row row-btn" type="button" data-console-detail="knowledge">
-                  <span>知识库</span>
-                  <span class="row-right"><span class="muted">12 条 · 1 条已失效</span><span class="row-go" aria-hidden="true">›</span></span>
-                </button>
-                <button class="panel-row row-btn" type="button" data-console-detail="skill">
-                  <span>Skill</span>
-                  <span class="row-right"><span class="muted">正式 4 个 · 草稿 2 个</span><span class="row-go" aria-hidden="true">›</span></span>
-                </button>
-              </div>
-              <div class="panel">
-                <div class="agent-human-cards" data-testid="agent-human-cards">
-                  <div class="agent-human-card"><h4>研发小助手</h4><p class="hint">擅长：developer_agent</p><p class="subtle">现在 2 个实例在线</p></div>
-                  <div class="agent-human-card"><h4>审查助手</h4><p class="hint">擅长：review</p><p class="subtle">现在 1 个实例在线</p></div>
+              <section id="view-agent-knowledge" class="agent-knowledge-view" aria-label="Agent 与知识">
+                <p id="agent-knowledge-summary" class="block-summary muted" aria-live="polite"></p>
+                <p id="agent-knowledge-error" class="block-error" role="alert" hidden></p>
+                <div class="panel">
+                  <button class="panel-row row-btn" type="button" data-console-detail="agent">
+                    <span>Agent 注册表</span>
+                    <span class="row-right"><span class="muted">点击查看在线实例与权责</span><span class="row-go" aria-hidden="true">›</span></span>
+                  </button>
+                  <button class="panel-row row-btn" type="button" data-console-detail="knowledge">
+                    <span>知识库</span>
+                    <span class="row-right"><span class="muted" id="console-row-knowledge">待统计</span><span class="row-go" aria-hidden="true">›</span></span>
+                  </button>
+                  <button class="panel-row row-btn" type="button" data-console-detail="skill">
+                    <span>Skill</span>
+                    <span class="row-right"><span class="muted" id="console-row-skill">待统计</span><span class="row-go" aria-hidden="true">›</span></span>
+                  </button>
                 </div>
-                <div class="pro-detail agent-pro-detail" data-testid="agent-pro-detail">
-                  <h4>专业架构与版本详情</h4>
-                  <div id="agent-detail"></div>
-                  <div id="knowledge-list"></div>
-                  <div id="skill-board"></div>
-                  <p id="skill-status" class="subtle">正式 4 · 未发布 2</p>
+                <div class="panel">
+                  <div class="agent-human-cards" id="agent-human-cards" data-testid="agent-human-cards"></div>
+                  <div id="agent-registry-list" class="agent-registry-list" data-testid="agent-registry-list"></div>
+                  <div class="pro-detail agent-pro-detail" data-testid="agent-pro-detail">
+                    <h4>专业架构与版本详情</h4>
+                    <div id="agent-detail" data-testid="agent-detail"></div>
+                    <div id="knowledge-list" data-testid="knowledge-list"></div>
+                    <div id="skill-board" data-testid="skill-board"></div>
+                    <p id="skill-status" class="subtle" data-testid="skill-status"></p>
+                  </div>
                 </div>
-              </div>
+              </section>
             </section>
             <section class="cpane" data-pane="perm" id="pane-perm" hidden>
               <div class="panel">
-                <div class="panel-row"><span>团队成员</span><span class="muted">5 人</span></div>
-                <div class="panel-row"><span>受限测试员</span><span class="muted">1 人 · 仅可复测</span></div>
-                <div class="panel-row"><span>临时授权</span><span class="muted">2 项 · 到期自动收回</span></div>
+                <div class="panel-row"><span>团队成员</span><span class="muted">待统计（未知）</span></div>
+                <div class="panel-row"><span>受限测试员</span><span class="muted">待统计（未知）</span></div>
+                <div class="panel-row"><span>临时授权</span><span class="muted">待统计（未知）</span></div>
               </div>
               <form id="project-form" class="panel stack" aria-label="新建项目">
                 <label class="field" for="project-name"><span>新建项目</span>
@@ -489,7 +505,7 @@
                 <label class="field" for="project-description"><span>描述（可选）</span>
                   <input id="project-description" type="text" placeholder="一句话说明">
                 </label>
-                <button type="submit" class="btn ghost">创建项目</button>
+                <button type="button" id="project-create-btn" class="btn ghost" disabled>创建项目（待连接）</button>
               </form>
             </section>
             <section class="cpane" data-pane="sec" id="pane-sec" hidden>
@@ -683,6 +699,7 @@
 <script src="/assets/drawer.js"></script>
 <script src="/assets/team_inbox.js"></script>
 <script src="/assets/tasks_center.js"></script>
+<script src="/assets/console.js"></script>
 <script src="/assets/app.js"></script>
 </body>
 </html>
